@@ -108,10 +108,10 @@ building the slice.
 ## Running
 
 ```sh
-.tools/xsht check projects/xpg/src/pg.xsh projects/xpg/src/mock_server.xsh projects/xpg/tests/integration.xsh
-cd projects/xpg && ../../.tools/xsht test
+bin=$(dev/acquire)
+export PATH="$bin:$PATH" XSH_MODULE_PATH='' XSH_PREPARED_CACHE=off
+xsht check projects/xpg/src/pg.xsh projects/xpg/src/mock_server.xsh projects/xpg/tests/integration.xsh
+cd projects/xpg && xsht test
 ```
 
-Use only the pinned `.tools/xsh` / `.tools/xsht`
-(`release-8a71ca7db861e02176a6e5151621bd10395ed588`). No
-network access, credentials, or production data are involved.
+No network access, credentials, or production data are involved.

@@ -110,8 +110,7 @@ A plain Int return with `Call(idx) => items[idx]` and `Nop => 0` passes too.
 The failing case needs neither imports nor nested indexing. In the real
 validator at 3f9e804, remove `let call_idx = idx` in the decode.Call arm
 and use `m.types[m.func_types[idx]]` directly. Run
-`xsht check src/validate.xsh` from the lane. Keep the local binding until
-both cases lower on an admitted pair.
+`xsht check src/validate.xsh` from the lane. [XSH #930](https://github.com/laputa-systems/xsh/pull/930) fixed the verifier. Both cases lower with `release-7c95adff24bae1f83d050945f2c0d57d4fd6b5cb`. The validator and interpreter now use the index directly.
 
 ## F8 — `else` must be on the same line as the closing `}` — tooling
 

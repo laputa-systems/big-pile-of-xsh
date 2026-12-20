@@ -6,8 +6,8 @@ lane's `FEEDBACK.md`; this index deduplicates across lanes. No entry here is
 an upstream issue until a producer owner accepts it — duplicates are merged,
 not refiled.
 
-Runtime pin for all entries: `release-8a71ca7db861e02176a6e5151621bd10395ed588`
-(xsh + xsht, `sources.lock.json`). Initial reports 2026-12-20 on
+Original reproduction pin `release-8a71ca7db861e02176a6e5151621bd10395ed588`
+(xsh + xsht). See [the root lock](../sources.lock.json) for the current pair. Initial reports 2026-12-20 on
 aarch64-apple-darwin unless noted. Integration owner: coordinator.
 
 ## Consolidated findings
@@ -22,16 +22,16 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-6 | No task/channel/shared-mutable-state primitive (`par-map` only, captured writes rejected) | xnats | missing primitive | high | — | recorded, unfiled |
 | FB-7 | No HTTP/2 substrate in XSH (`net` is HTTP/1.1 + raw TCP) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
-| FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | merged, release qualification pending |
+| FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | consumed in `7c95adff2` |
 | FB-10 | Explicit call plus implicit invocation of main, top level runs once | xnats | usage | closed | — | withdrawn after control run |
-| FB-11 | Qualified enum pattern with two bindings | xgrpc, xwasm | tooling | medium | [XSH #931](https://github.com/laputa-systems/xsh/pull/931) | merged, release qualification pending |
+| FB-11 | Qualified enum pattern with two bindings | xgrpc, xwasm | tooling | medium | [XSH #931](https://github.com/laputa-systems/xsh/pull/931) | consumed in `7c95adff2` |
 | FB-12 | `?`/`??` and error-family strictness friction; `with` requires `fs` effect | xnats, xpg, xwasm | tooling | low | — | recorded, unfiled |
-| FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | merged, release qualification pending |
+| FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | consumed in `7c95adff2` |
 | FB-14 | Only `recv` lacks explicit timeout-0 poll wording. `accept` and EOF are documented | xnats | docs | medium | — | recorded, unfiled |
 
 ## Release comparison on Linux arm64 musl
 
-The locked pair and [release-2c2d92ae](https://github.com/laputa-systems/xsh/releases/tag/release-2c2d92ae5abc81c2e9e00796193e5fa0a4efe237)
+The baseline pair and [release-2c2d92ae](https://github.com/laputa-systems/xsh/releases/tag/release-2c2d92ae5abc81c2e9e00796193e5fa0a4efe237)
 both fail the standalone FB-9 and FB-13 checks linked above. Run
 `xsht check` separately on each script with an empty XSH_MODULE_PATH
 and XSH_PREPARED_CACHE=off. FB-9 reports `compact.indexed-build`.
@@ -82,7 +82,7 @@ On macOS arm64, remove the validator binding as described under
 [FB-9](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering)
 and run `xsht check src/validate.xsh` followed by `xsht test` in xwasm.
 The baseline pin fails lowering. The candidate passes all 142 tests.
-The downstream binding remains until a qualified release passes.
+The released pair now lowers the direct index in both the validator and interpreter.
 
 Use the [corrected FB-13 script](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion). Narrowing both output errors to
 MessageError still gives a type mismatch by design. The unconstrained
@@ -105,9 +105,8 @@ now covers both signs of binary32 overflow.
 
 ## Producer review order
 
-1. Qualify and repin a release containing both #930 fixes. Rerun the
-   probes, all lanes and external comparisons before retiring workarounds.
-2. Prioritize FB-1 through FB-5 together. On the locked Darwin arm64 pair
+1. Qualify the signed and float conversions from #932 on the next release.
+2. Prioritize FB-1 through FB-5 together. On the original Darwin arm64 pair
    run `xsht api method:Int.bit_and`, `xsht api api:bytes.pack_le`,
    `xsht api search:pack_float` and `xsht api method:Str.parse_uint`.
    Nonnegative masks work. The float lookup returns only unpacking.
@@ -139,4 +138,5 @@ now covers both signs of binary32 overflow.
 
 | Date | Release | Findings affected | Result |
 |------|---------|------------------|--------|
-| 2026-12-20 | `release-8a71ca7db861e02176a6e5151621bd10395ed588` (baseline) | all | baseline only; no fix consumed yet |
+| 2026-12-20 | `release-8a71ca7db861e02176a6e5151621bd10395ed588` (baseline) | all | baseline |
+| 2026-12-20 | [`7c95adff2`](https://github.com/laputa-systems/xsh/releases/tag/release-7c95adff24bae1f83d050945f2c0d57d4fd6b5cb) | FB-9, FB-11, FB-13 | The same three scripts changed from lowering, parser and inference errors to successful checks and execution on macOS arm64 and isolated Linux arm64 musl. Removed two Wasm index bindings. The Protobuf simplifications already worked on the original release. |

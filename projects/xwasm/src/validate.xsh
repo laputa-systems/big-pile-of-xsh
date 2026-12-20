@@ -361,8 +361,7 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
       }
       decode.Call(idx) => {
         return Err(CallIndex(idx)) when idx < 0 or idx >= m.func_types.len()
-        let call_idx = idx
-        let cft = m.types[m.func_types[call_idx]]
+        let cft = m.types[m.func_types[idx]]
         var a: Int = cft.params.len() - 1
         while a >= 0 {
           stack = pop_expect(stack, frames, cft.params[a])?

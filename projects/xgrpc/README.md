@@ -31,9 +31,11 @@ parsing or `.proto` parsing, no code generation, no RPC runtime yet — see
 ## Quick start
 
 ```sh
+bin=$(dev/acquire)
+export PATH="$bin:$PATH" XSH_MODULE_PATH='' XSH_PREPARED_CACHE=off
 cd projects/xgrpc
-../../.tools/xsht check .        # clean
-../../.tools/xsht test           # 46 passed
+xsht check .
+xsht test
 ```
 
 ## Design notes

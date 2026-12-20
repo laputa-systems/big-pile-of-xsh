@@ -24,15 +24,17 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 ## Run
 
 ```sh
-.tools/xsh projects/xnats/src/server.xsh serve 127.0.0.1 0   # prints READY <port>
-.tools/xsh projects/xnats/src/client_demo.xsh demo 127.0.0.1 <port>
+bin=$(dev/acquire)
+export PATH="$bin:$PATH" XSH_MODULE_PATH='' XSH_PREPARED_CACHE=off
+xsh projects/xnats/src/server.xsh serve 127.0.0.1 0   # prints READY <port>
+xsh projects/xnats/src/client_demo.xsh demo 127.0.0.1 <port>
 ```
 
 Tests (from `projects/xnats`):
 
 ```sh
-../../.tools/xsht check src/ tests/ probes/
-../../.tools/xsht test          # 50 tests
+xsht check src/ tests/ probes/
+xsht test
 ```
 
 ## L0 findings (see `FEEDBACK.md`)

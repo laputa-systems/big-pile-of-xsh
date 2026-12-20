@@ -24,14 +24,15 @@ multi-memory, tables, globals, WASI, or float arithmetic execution
 ## Running
 
 ```sh
+bin=$(dev/acquire)
+export PATH="$bin:$PATH" XSH_MODULE_PATH='' XSH_PREPARED_CACHE=off
 cd projects/xwasm
-../../.tools/xsht check src/*.xsh tests/*.xsh
-../../.tools/xsht test
-../../.tools/xsh src/main.xsh fixtures/add.wasm
+xsht check src/*.xsh tests/*.xsh
+xsht test
+xsh src/main.xsh fixtures/add.wasm
 ```
 
-Only the pinned `.tools/xsh` / `.tools/xsht` are used
-(`release-8a71ca7db861e02176a6e5151621bd10395ed588`).
+The repository lock selects the exact runtime and test runner.
 
 ## Fixtures
 

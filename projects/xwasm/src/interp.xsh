@@ -693,9 +693,8 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
         return ok_result(results)
       }
       decode.Call(idx) => {
-        let call_idx = idx
-        if call_idx < 0 or call_idx >= inst.module.bodies.len() { return trap_result(BadFuncIndex(call_idx)) }
-        let cft = inst.module.types[inst.module.func_types[call_idx]]
+        return trap_result(BadFuncIndex(idx)) when idx < 0 or idx >= inst.module.bodies.len()
+        let cft = inst.module.types[inst.module.func_types[idx]]
         var cargs: List[Value] = []
         var a: Int = cft.params.len() - 1
         while a >= 0 {
@@ -705,7 +704,7 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
           a = a - 1
         }
 
-        let sub = execute(inst, call_idx, cargs, remaining, depth + 1)
+        let sub = execute(inst, idx, cargs, remaining, depth + 1)
         match sub.trap {
           null => {
             for v in sub.values { stack = push_val(stack, v) }

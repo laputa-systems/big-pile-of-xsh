@@ -24,17 +24,19 @@ no subprocess or foreign codec is used at runtime.
 
 ## Run
 
-From this directory, with the pinned toolchain at the repo root:
+From the repository root
 
 ```sh
-../../.tools/xsht check .
-../../.tools/xsht test
+bin=$(dev/acquire)
+export PATH="$bin:$PATH" XSH_MODULE_PATH='' XSH_PREPARED_CACHE=off
+cd projects/xarrow
+xsht check .
+xsht test
 python3 fixtures/verify.py fixtures/expected_stream.hex
 python3.14 fixtures/interop.py
 ```
 
-Do not use an ambient `xsh`/`xsht`; only `.tools/xsh` and `.tools/xsht`
-(`release-8a71ca7db861e02176a6e5151621bd10395ed588`) are qualified.
+Use `dev/check oracle-xarrow` at the root to acquire the locked PyArrow wheel.
 
 ## Scope
 
