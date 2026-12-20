@@ -79,15 +79,15 @@ proc main(...argv: List[Str]) {
   assert typed_null.result.columns[0].type_oid == 23
   assert typed_null.result.rows[0][0] == null
 
-  let bounded = pg.query_params(typed_null.conn, "SELECT i FROM generate_series(1, 5) AS i", [], 2)?
+  let bounded = pg.query_params(typed_null.conn, "SELECT i FROM generate_series(1, 5) AS i ORDER BY i", [], 2)?
   assert bounded.suspended == true
   assert bounded.result.rows.len() == 2
   assert bounded.result.rows[0][0] == "1"
   assert bounded.result.columns[0].name == "i"
-  let exact = pg.query_params(bounded.conn, "SELECT i FROM generate_series(1, 5) AS i", [], 5)?
+  let exact = pg.query_params(bounded.conn, "SELECT i FROM generate_series(1, 5) AS i ORDER BY i", [], 5)?
   assert exact.suspended and exact.result.rows.len() == 5
   assert exact.result.command_tag == ""
-  let complete = pg.query_params(exact.conn, "SELECT i FROM generate_series(1, 5) AS i", [], 6)?
+  let complete = pg.query_params(exact.conn, "SELECT i FROM generate_series(1, 5) AS i ORDER BY i", [], 6)?
   assert complete.suspended == false
   assert complete.result.rows.len() == 5
   assert complete.result.rows[4][0] == "5"

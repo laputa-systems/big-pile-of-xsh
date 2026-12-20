@@ -19,6 +19,13 @@ test strict_ready_status {
   assert pg.status_char(b"IT") is Err(_)
 }
 
+test extended_rejects_invalid_text_and_excess_payload {
+  assert pg.parse_message("SELECT 1\0SELECT 2") is Err(_)
+  assert pg.bind_message(["x\0y"]) is Err(_)
+  let half = b"z".repeat(8388608)?.utf8()?
+  assert pg.bind_message([half, half]) is Err(_)
+}
+
 test extended_message_encoding {
   assert pg.parse_message("SELECT 1")?.hex() == "50000000100053454c4543542031000000"
   assert pg.parse_message("SELECT $1::text AS value")?.hex() == "50000000200053454c4543542024313a3a746578742041532076616c7565000000"

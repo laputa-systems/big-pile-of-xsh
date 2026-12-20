@@ -80,7 +80,7 @@ packet regression also runs in the ordinary `xsh ../../dev/test.xsh` suite.
 `pg.query_params` implements one unnamed extended-query exchange:
 Parse (zero parameter type OIDs, server-inferred), Bind (text formats,
 nullable UTF-8 text parameters), Describe portal, Execute with a
-`1..MAX_EXTENDED_ROWS` row bound, and Sync. A PortalSuspended reply
+`1..MAX_EXTENDED_ROWS` row bound, and Sync. Parse and Bind reject embedded NULs and bodies over 16 MiB before sending. A PortalSuspended reply
 returns `suspended: true` with the partial rows and no command tag;
 Sync completes to ReadyForQuery. ErrorResponse drains through
 ReadyForQuery before `PgError.Server` is returned.

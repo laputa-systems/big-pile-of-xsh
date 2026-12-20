@@ -97,6 +97,8 @@ export const DEFAULT_PORT = 5432
 ## Upper bound on rows requested from one bounded extended query.
 export const MAX_EXTENDED_ROWS = 1024
 
+const MAX_BODY = 16777216
+
 ## The int4 Oid for `int4`.
 export const OID_INT4 = 23
 
@@ -282,6 +284,8 @@ export pure query_message(sql: Str) -> Result[Bytes, PgError] {
 
 ## Parse message for an unnamed statement with server-inferred parameter types.
 export pure parse_message(sql: Str) -> Result[Bytes, PgError] {
+  fail .Protocol("NUL in query text") when "\0" in sql
+  fail .Protocol("Parse exceeds 16 MiB guard") when sql.byte_len() > MAX_BODY - 4
   let payload = bytes.concat([zero_byte()?, text_bytes(sql)?, zero_byte()?, i16_bytes(0)?])
   framed_message("P", payload)
 }
@@ -289,17 +293,25 @@ export pure parse_message(sql: Str) -> Result[Bytes, PgError] {
 ## Bind message for the unnamed portal and statement. All parameters and
 ## result columns use text format; null entries are wire NULLs (-1 length).
 export pure bind_message(params: List[Str?]) -> Result[Bytes, PgError] {
+  fail .Protocol("too many Bind parameters") when params.len() > 65535
+  var remaining = MAX_BODY - 8 - 4 * params.len()
+  for param in params {
+    if let value = param {
+      fail .Protocol("Bind exceeds 16 MiB guard") when value.byte_len() > remaining
+      fail .Protocol("NUL in text parameter") when "\0" in value
+      remaining = remaining - value.byte_len()
+    }
+  }
+
   let parts = collect {
     yield @[zero_byte()?, zero_byte()?]
     yield @[i16_bytes(0)?, i16_bytes(params.len())?]
     for param in params {
-      match param {
-        null => yield i32_signed_bytes(-1)?
-        value => {
-          let text = value ?? ""
-          let encoded = text_bytes(text)?
-          yield @[i32_signed_bytes(encoded.len())?, encoded]
-        }
+      if let text = param {
+        let encoded = text_bytes(text)?
+        yield @[i32_signed_bytes(encoded.len())?, encoded]
+      } else {
+        yield i32_signed_bytes(-1)?
       }
     }
 
@@ -541,7 +553,7 @@ export proc read_message(conn: PgConn) -> Result[WireMessage, PgError] {
   let length = be32_signed_at(head, 1)?
   fail .Protocol(f"message length {length} is below minimum 4") when length < 4
 
-  if length - 4 > 16777216 {
+  if length - 4 > MAX_BODY {
     fail .Protocol(f"message length {length} exceeds 16 MiB guard")
   }
 
