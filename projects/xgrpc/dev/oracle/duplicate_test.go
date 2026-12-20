@@ -34,3 +34,19 @@ func TestDuplicateSingular(t *testing.T) {
 		}
 	}
 }
+
+func TestRepeatedPackedRegardlessOfPreference(t *testing.T) {
+	for _, wire := range []string{"520201025003", "500152020203"} {
+		input, err := hex.DecodeString(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := new(descriptorpb.FileDescriptorProto)
+		if err := proto.Unmarshal(input, msg); err != nil {
+			t.Fatal(err)
+		}
+		if len(msg.PublicDependency) != 3 || msg.PublicDependency[0] != 1 || msg.PublicDependency[1] != 2 || msg.PublicDependency[2] != 3 {
+			t.Fatalf("%s: public dependency = %v", wire, msg.PublicDependency)
+		}
+	}
+}
