@@ -100,7 +100,7 @@ xgeo)
     (cd "$project" && xsh reference/inspect.xsh "$work/ids") > actual
     cmp expected actual
     cc -std=c11 -O3 -Ibuild/src/h3lib/include "$project/reference/geometry.c" build/lib/libh3.a -lm -o geometry
-    cc -std=c11 -O3 -Ibuild/src/h3lib/include "$project/reference/centers.c" build/lib/libh3.a -lm -o centers
+    cc -std=c11 -Wall -Wextra -Werror -O3 -Ibuild/src/h3lib/include "$project/reference/centers.c" build/lib/libh3.a -lm -o centers
     ./centers generate > center-ids
     (cd "$project" && xsh reference/centers.xsh "$work/center-ids") > centers.out
     ./centers < centers.out

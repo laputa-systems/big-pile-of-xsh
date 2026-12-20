@@ -571,7 +571,8 @@ test reject_invalid_encode_inputs { |ctx|
     dependencies: [],
     edits: change.ScalarEdits("x", [write]),
   )
-  assert change.encode(valid)?.is_empty() == false
+  let parent = change.decode(change.encode(valid)?)?
+  assert change.encode(change.ChangeSpec(actor: 1, seq: 2, timestamp:, dependencies: [], edits: valid.edits)) is Err(_)
   assert change.encode_first(-1, "x", "v", timestamp) is Err(_)
   assert change.encode_first(256, "x", "v", timestamp) is Err(_)
   assert change.encode(change.ChangeSpec(actor: 1, seq: 0, timestamp:, dependencies: [], edits: valid.edits)) is Err(_)
@@ -602,7 +603,7 @@ test reject_invalid_encode_inputs { |ctx|
       actor: 1,
       seq: 2,
       timestamp:,
-      dependencies: [],
+      dependencies: [parent.hash],
       edits: change.ScalarEdits("x", [write, self_pred]),
     ),
   ) is Err(_)
@@ -617,7 +618,7 @@ test reject_invalid_encode_inputs { |ctx|
       actor: 1,
       seq: 2,
       timestamp:,
-      dependencies: [],
+      dependencies: [parent.hash],
       edits: change.ScalarEdits("x", [write, foreign_pred]),
     ),
   ) is Err(_)
@@ -632,7 +633,7 @@ test reject_invalid_encode_inputs { |ctx|
       actor: 1,
       seq: 2,
       timestamp:,
-      dependencies: [],
+      dependencies: [parent.hash],
       edits: change.ScalarEdits("x", [write, repeated]),
     ),
   ) is Err(_)
@@ -649,7 +650,7 @@ test reject_invalid_encode_inputs { |ctx|
       actor: 1,
       seq: 2,
       timestamp:,
-      dependencies: [],
+      dependencies: [parent.hash],
       edits: change.ScalarEdits("x", [three, another, descending]),
     ),
   ) is Err(_)

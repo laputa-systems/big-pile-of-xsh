@@ -1036,10 +1036,12 @@ pure encode_key_column(value: Str, count: Int) -> Result[Bytes, Error] {
 ## starting at the first write counter, no other actors, no message, empty or
 ## 32-byte lowercase hex dependency digests and same-actor predecessors sorted
 ## by ascending counter. Unsupported or unbounded inputs return an error and
-## the result is validated through the shared decoder.
+## the result is validated through the shared decoder. Later changes require
+## dependencies. Only import can verify continuity against actual history.
 export pure encode(spec: ChangeSpec) -> Result[Bytes, Error] {
   return Err(error.failure("invalid actor id")) when spec.actor < 0 or spec.actor > 255
   return Err(error.failure("invalid actor sequence")) when spec.seq <= 0
+  return Err(error.failure("missing actor history")) when spec.seq > 1 and spec.dependencies.is_empty()
   let edits = spec.edits
   return Err(error.failure("key limit exceeded")) when edits.key.byte_len() > MAX_STRING_BYTES
   return Err(error.failure("change has no operations")) when edits.writes.is_empty()

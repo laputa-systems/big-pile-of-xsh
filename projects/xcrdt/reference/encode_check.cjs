@@ -24,10 +24,14 @@ function xshChain(actor, key, first, second, timestamp) {
       env: { ...process.env, XSH_MODULE_PATH: "", XSH_PREPARED_CACHE: "off" },
     },
   );
+  if (result.error) throw result.error;
   assert.equal(result.status, 0, `xsh encoding failed: ${result.stderr}`);
   const lines = result.stdout.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0);
   assert.equal(lines.length, 2, `expected two encoded changes, got ${lines.length}`);
-  return lines.map(line => Buffer.from(line, "hex"));
+  return lines.map(line => {
+    assert.match(line, /^(?:[0-9a-f]{2})+$/);
+    return Buffer.from(line, "hex");
+  });
 }
 
 function automergeChain(actor, key, first, second, timestamp) {
@@ -143,5 +147,5 @@ for (const item of cases) {
 }
 
 console.log(
-  `XSH-encoded bytes matched ${cases.length} equivalent Automerge 3.6.0 changes and imported cleanly`,
+  `XSH-encoded bytes matched ${cases.length} equivalent Automerge 3.6.0 change pairs and imported cleanly`,
 );
