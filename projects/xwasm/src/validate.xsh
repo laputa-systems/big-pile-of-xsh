@@ -288,98 +288,29 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
       decode.I64Const(_) => stack = push(stack, Known(.I64))
       decode.F32Const(_) => stack = push(stack, Known(.F32))
       decode.F64Const(_) => stack = push(stack, Known(.F64))
-      decode.I32Load(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I32))
-      }
-      decode.I32Load8U(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I32))
-      }
-      decode.I32Load8S(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I32))
-      }
-      decode.I32Load16U(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I32))
-      }
-      decode.I32Load16S(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I32))
-      }
-      decode.I64Load(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I64))
-      }
-      decode.I64Load8U(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I64))
-      }
-      decode.I64Load8S(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I64))
-      }
-      decode.I64Load16U(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I64))
-      }
-      decode.I64Load16S(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I64))
-      }
-      decode.I64Load32U(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I64))
-      }
-      decode.I64Load32S(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.I64))
-      }
-      decode.F32Load(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.F32))
-      }
-      decode.F64Load(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = push(stack, Known(.F64))
-      }
-      decode.I32Store(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = pop_expect(stack, .I32)?
-      }
-      decode.I32Store8(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = pop_expect(stack, .I32)?
-      }
-      decode.I32Store16(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = pop_expect(stack, .I32)?
-      }
-      decode.I64Store(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = pop_expect(stack, .I64)?
-      }
-      decode.I64Store8(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = pop_expect(stack, .I32)?
-      }
-      decode.I64Store16(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = pop_expect(stack, .I32)?
-      }
-      decode.I64Store32(_) => {
-        stack = pop_expect(stack, .I32)?
-        stack = pop_expect(stack, .I32)?
-      }
-      decode.F32Store(_) => {
-        stack = pop_expect(stack, .F32)?
-        stack = pop_expect(stack, .I32)?
-      }
-      decode.F64Store(_) => {
-        stack = pop_expect(stack, .F64)?
-        stack = pop_expect(stack, .I32)?
-      }
+      decode.I32Load(_) => stack = validate_load(stack, m.memories, .I32)?
+      decode.I32Load8U(_) => stack = validate_load(stack, m.memories, .I32)?
+      decode.I32Load8S(_) => stack = validate_load(stack, m.memories, .I32)?
+      decode.I32Load16U(_) => stack = validate_load(stack, m.memories, .I32)?
+      decode.I32Load16S(_) => stack = validate_load(stack, m.memories, .I32)?
+      decode.I64Load(_) => stack = validate_load(stack, m.memories, .I64)?
+      decode.I64Load8U(_) => stack = validate_load(stack, m.memories, .I64)?
+      decode.I64Load8S(_) => stack = validate_load(stack, m.memories, .I64)?
+      decode.I64Load16U(_) => stack = validate_load(stack, m.memories, .I64)?
+      decode.I64Load16S(_) => stack = validate_load(stack, m.memories, .I64)?
+      decode.I64Load32U(_) => stack = validate_load(stack, m.memories, .I64)?
+      decode.I64Load32S(_) => stack = validate_load(stack, m.memories, .I64)?
+      decode.F32Load(_) => stack = validate_load(stack, m.memories, .F32)?
+      decode.F64Load(_) => stack = validate_load(stack, m.memories, .F64)?
+      decode.I32Store(_) => stack = validate_store(stack, m.memories, .I32)?
+      decode.I32Store8(_) => stack = validate_store(stack, m.memories, .I32)?
+      decode.I32Store16(_) => stack = validate_store(stack, m.memories, .I32)?
+      decode.I64Store(_) => stack = validate_store(stack, m.memories, .I64)?
+      decode.I64Store8(_) => stack = validate_store(stack, m.memories, .I64)?
+      decode.I64Store16(_) => stack = validate_store(stack, m.memories, .I64)?
+      decode.I64Store32(_) => stack = validate_store(stack, m.memories, .I64)?
+      decode.F32Store(_) => stack = validate_store(stack, m.memories, .F32)?
+      decode.F64Store(_) => stack = validate_store(stack, m.memories, .F64)?
       decode.I32Add => stack = binop(stack, .I32, .I32)?
       decode.I32Sub => stack = binop(stack, .I32, .I32)?
       decode.I32Mul => stack = binop(stack, .I32, .I32)?
@@ -501,6 +432,25 @@ pure expect_any_at(st: List[StackVal], idx: Int, want: decode.ValType) -> Bool {
     Unknown => true
     Known(t) => t == want
   }
+}
+
+pure validate_load(
+  st: List[StackVal],
+  memories: List[decode.Memory],
+  result: decode.ValType,
+) -> Result[List[StackVal], ValidateError] {
+  return Err(MemoryIndex(0)) when memories.is_empty()
+  unop(st, .I32, result)
+}
+
+pure validate_store(
+  st: List[StackVal],
+  memories: List[decode.Memory],
+  value: decode.ValType,
+) -> Result[List[StackVal], ValidateError] {
+  return Err(MemoryIndex(0)) when memories.is_empty()
+  let address = pop_expect(st, value)?
+  pop_expect(address, .I32)
 }
 
 pure binop(st: List[StackVal], inp: decode.ValType, out: decode.ValType) -> Result[List[StackVal], ValidateError] {

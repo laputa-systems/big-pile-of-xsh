@@ -24,9 +24,20 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
 | Module indices (types, funcs, bodies, exports, memory limits) | yes | done | `validate_add/sum/mem/div/spin` |
-| Stack-type discipline (unknown = Any), control frames, block results | yes | done | validator `validate_body`; all 5 fixtures validate |
-| Local/call/branch index checks | yes | done | validator; negative cases not yet pinned by tests (see below) |
-| Negative validation cases (bad type index, stack underflow, bad branch) | yes | partial | validator emits the errors; dedicated negative tests are a gap — the fixtures are all valid modules. Recorded as a follow-up, not claimed. |
+| Stack-type discipline, control frames, block results | yes | partial | Five valid programs plus `tests/body_test.xsh`. Local reads still push an unknown type. |
+| Local/call/branch index checks | yes | partial | `unknown_local`, `unknown_function`, `unknown_label` cover out-of-range operands. Function-label branches remain open. |
+| Negative validation cases | yes | partial | Missing operands, extra results, missing end, missing memory and wrong store types. Bad type index remains open. |
+
+For the store comparisons, build the same WABT revision below with targets
+`wat2wasm wasm-validate`. Run `wat2wasm --no-check case.wat -o case.wasm`
+then `wasm-validate case.wasm`. Use
+`(module (memory 1) (func i32.const 0 i64.const 0 i64.store))` with
+`i64.store`, `i64.store8`, `i64.store16` and `i64.store32`. All four pass.
+Changing the value to i32 fails for every width. Reversing the operands
+of the full store fails too. Without a memory, both the full store and
+`(module (func i32.const 0 i32.load drop))` fail. The native body tests
+use the corresponding binary encodings for nine store cases and decoded
+instructions for the two missing-memory cases.
 
 The memory maximum boundary cases in `tests/memory_limits_test.xsh` encode
 `(memory 0 65536)` and `(memory 0 65537)` from the pinned official
@@ -38,7 +49,7 @@ then `cmake --build build --target wast2json wasm-validate`. Run
 The entries at lines 9 and 65 produce memory.6.wasm and memory.23.wasm.
 Check both hashes in reference.lock.json. `wasm-validate` accepts the former
 and rejects the latter for exceeding 65536 pages. The native tests read
-these exact binaries. Only these two cases were compared.
+these exact binaries. These are the two official corpus cases compared.
 
 ## L3 — interpreter (scoped core)
 
