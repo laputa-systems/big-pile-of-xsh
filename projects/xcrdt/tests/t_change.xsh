@@ -315,3 +315,131 @@ test reject_malformed_changes { |ctx|
   let signed_negative_overlong = replace_range(body, 5, 5, bytes.from_ints([255, 127])?)?
   assert change.decode(rechunk(signed_negative_overlong)?) is Err(_)
 }
+
+test import_list_creation_and_concurrent_inserts { |ctx|
+  let create = (ctx.core_dir / p"fixtures/changes/list_create.bin").read_bytes()?
+  let left = (ctx.core_dir / p"fixtures/changes/list_left.bin").read_bytes()?
+  let right = (ctx.core_dir / p"fixtures/changes/list_right.bin").read_bytes()?
+  let after = (ctx.core_dir / p"fixtures/changes/list_after.bin").read_bytes()?
+  let create_decoded = change.decode(create)?
+  assert create_decoded.key == "items"
+  assert create_decoded.creates_list
+  assert create_decoded.list_object == document.Id(actor: 5, counter: 1)
+  assert create_decoded.writes == []
+  assert create_decoded.inserts == []
+  assert create_decoded.actor == 5
+  assert create_decoded.seq == 1
+  assert create_decoded.dependencies == []
+  let left_decoded = change.decode(left)?
+  assert ! left_decoded.creates_list
+  assert left_decoded.list_object == document.Id(actor: 5, counter: 1)
+  assert left_decoded.writes == []
+  assert left_decoded.inserts.len() == 2
+  assert left_decoded.inserts[0] == document.ListInsert(actor: 5, counter: 2, after: null, value: "a1")
+  assert left_decoded.inserts[1] == document.ListInsert(actor: 5, counter: 3, after: null, value: "a2")
+  assert left_decoded.dependencies == [create_decoded.hash]
+  let right_decoded = change.decode(right)?
+  assert right_decoded.list_object == document.Id(actor: 5, counter: 1)
+  assert right_decoded.inserts.len() == 1
+  assert right_decoded.inserts[0] == document.ListInsert(actor: 6, counter: 2, after: null, value: "b1")
+  assert right_decoded.dependencies == [create_decoded.hash]
+  let after_decoded = change.decode(after)?
+  assert after_decoded.list_object == document.Id(actor: 5, counter: 1)
+  assert after_decoded.inserts.len() == 1
+  assert after_decoded.inserts[0] == document.ListInsert(
+    actor: 7,
+    counter: 4,
+    after: document.Id(actor: 5, counter: 3),
+    value: "tail",
+  )
+  assert left_decoded.hash in after_decoded.dependencies
+  assert right_decoded.hash in after_decoded.dependencies
+  let empty = change.empty()
+  let base = change.import_change(empty, create)?
+  assert change.list_values(base, "items") == []
+  assert change.import_change(empty, left) is Err(_)
+  let forward = change.import_changes(base, [left, right])?
+  let backward = change.import_changes(base, [right, left])?
+  assert change.list_values(forward, "items") == ["a2", "b1", "a1"]
+  assert change.list_values(backward, "items") == ["a2", "b1", "a1"]
+  assert document.list_order(change.list(forward, "items")) == document.list_order(change.list(backward, "items"))
+  assert change.register(forward, "items").writes == []
+  let replayed = change.import_change(forward, left)?
+  assert replayed == forward
+  assert change.import_changes(base, [left, right, left])? == forward
+  let final_forward = change.import_change(forward, after)?
+  let final_backward = change.import_change(backward, after)?
+  assert change.list_values(final_forward, "items") == ["a2", "tail", "b1", "a1"]
+  assert change.list_values(final_backward, "items") == ["a2", "tail", "b1", "a1"]
+  assert document.list_order(change.list(final_forward, "items")) == document.list_order(
+    change.list(final_backward, "items"),
+  )
+  assert change.import_change(base, after) is Err(_)
+  assert change.import_change(final_forward, after)? == final_forward
+  assert change.import_changes(base, [left, right, left, after, right, after])? == final_forward
+}
+
+test list_keys_integrate_with_map_registers { |ctx|
+  let first = (ctx.core_dir / p"fixtures/changes/single_first.bin").read_bytes()?
+  let second = (ctx.core_dir / p"fixtures/changes/single_second.bin").read_bytes()?
+  let create = (ctx.core_dir / p"fixtures/changes/list_create.bin").read_bytes()?
+  let left = (ctx.core_dir / p"fixtures/changes/list_left.bin").read_bytes()?
+  let right = (ctx.core_dir / p"fixtures/changes/list_right.bin").read_bytes()?
+  let empty = change.empty()
+  let state = change.import_changes(empty, [create, first, left, second, right])?
+  assert state.registers.len() == 1
+  assert state.lists.len() == 1
+  assert state.list_objects.len() == 1
+  let x_doc = change.register(state, "x")
+  assert x_doc.writes.len() == 2
+  assert document.conflicts(x_doc).len() == 2
+  assert document.winner(x_doc) == change.decode(second)?.writes[0]
+  assert change.list_values(state, "items") == ["a2", "b1", "a1"]
+  assert change.register(state, "items").writes == []
+  assert change.list(state, "x").inserts == []
+  let replayed = change.import_changes(state, [left, second, first])?
+  assert replayed == state
+}
+
+test reject_unsupported_list_formats { |ctx|
+  let create = (ctx.core_dir / p"fixtures/changes/list_create.bin").read_bytes()?
+  let left = (ctx.core_dir / p"fixtures/changes/list_left.bin").read_bytes()?
+  let right = (ctx.core_dir / p"fixtures/changes/list_right.bin").read_bytes()?
+  let after = (ctx.core_dir / p"fixtures/changes/list_after.bin").read_bytes()?
+  let create_body = body_of(create)?
+  let create_action = create_body.find(bytes.from_ints([127, 2, 127, 0, 127, 0])?)
+  assert create_action != null
+  let create_action_offset = create_action + 1
+  let map_body = replace_byte(create_body, create_action_offset, 0)?
+  assert change.decode(rechunk(map_body)?) is Err(_)
+  let text_body = replace_byte(create_body, create_action_offset, 4)?
+  assert change.decode(rechunk(text_body)?) is Err(_)
+  let right_body = body_of(right)?
+  let insert_action = right_body.find(bytes.from_ints([127, 1, 127, 38])?)
+  assert insert_action != null
+  let insert_action_offset = insert_action + 1
+  let delete_body = replace_byte(right_body, insert_action_offset, 3)?
+  assert change.decode(rechunk(delete_body)?) is Err(_)
+  let invalid_utf8_at = right_body.find(bytes.from_text("b1"))
+  assert invalid_utf8_at != null
+  let value_offset = invalid_utf8_at
+  assert change.decode(rechunk(replace_byte(right_body, value_offset, 255)?)?) is Err(_)
+  assert change.decode(rechunk(replace_byte(right_body, value_offset - 1, 21)?)?) is Err(_)
+  assert change.decode(rechunk(replace_byte(right_body, value_offset + 3, 1)?)?) is Err(_)
+  let empty = change.empty()
+  let base = change.import_change(empty, create)?
+  let obj_at = right_body.find(bytes.from_ints([127, 1, 127, 0])?)
+  assert obj_at != null
+  let obj_offset = obj_at + 1
+  let unknown_object = replace_byte(right_body, obj_offset, 2)? |> rechunk(_)?
+  assert change.decode(unknown_object)?.list_object == document.Id(actor: 5, counter: 2)
+  assert change.import_change(base, unknown_object) is Err(_)
+  let siblings = change.import_changes(base, [left, right])?
+  let after_body = body_of(after)?
+  let key_at = after_body.find(bytes.from_ints([127, 3, 0, 1])?)
+  assert key_at != null
+  let key_offset = key_at + 1
+  let missing_parent = replace_byte(after_body, key_offset, 1)? |> rechunk(_)?
+  assert change.decode(missing_parent)?.inserts[0].after == document.Id(actor: 5, counter: 1)
+  assert change.import_change(siblings, missing_parent) is Err(_)
+}
