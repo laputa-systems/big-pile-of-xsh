@@ -856,18 +856,14 @@ proc serve_connection(conn: TcpConnection) -> Result[Unit, MockError] {
               extended_failed = true
             } else {
               var sent = 0
-              var hit_limit = false
               for row in plan.rows {
-                if executed.max_rows > 0 and sent >= executed.max_rows {
-                  hit_limit = true
-                  break
-                }
+                break when executed.max_rows > 0 and sent >= executed.max_rows
 
                 send_all(conn, data_row_frame(row)?)
                 sent += 1
               }
 
-              if hit_limit {
+              if executed.max_rows > 0 and sent == executed.max_rows {
                 send_all(conn, portal_suspended_frame()?)
               } else {
                 send_all(conn, command_complete_frame(plan.tag)?)

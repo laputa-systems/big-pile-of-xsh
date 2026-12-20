@@ -368,7 +368,10 @@ test extended_bounded_execute_suspends_and_recovers { |ctx|
   assert partial.result.command_tag == "", "no command tag when suspended"
   assert partial.result.columns[0].name == "n", "column name"
   assert partial.result.columns[0].type_oid == 23, "int4 oid"
-  let full = pg.query_params(partial.conn, sql, [], 5)?
+  let exact = pg.query_params(partial.conn, sql, [], 5)?
+  assert exact.suspended and exact.result.rows.len() == 5
+  assert exact.result.command_tag == ""
+  let full = pg.query_params(exact.conn, sql, [], 6)?
   assert full.suspended == false, "full result completes"
   assert full.result.rows.len() == 5, "five rows"
   assert full.result.rows[4][0] == "5", "last row"

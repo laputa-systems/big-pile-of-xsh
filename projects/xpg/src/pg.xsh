@@ -696,29 +696,40 @@ export proc query_params(
   var rows: List[Row] = []
   var command_tag = ""
   var suspended = false
+  var complete = false
   loop {
     let msg = read_message(working)?
+    if complete and msg.kind not in ["Z", "N", "S", "A", "E"] {
+      fail .Protocol("unexpected response after Execute completion")
+    }
+
     match msg.kind {
-      "1" | "2" | "3" | "t" => {}
+      "1" | "2" => {}
       "n" => columns = []
       "T" => columns = parse_row_description(msg.body)?
       "D" => {
+        fail .Protocol("server exceeded Execute row limit") when rows.len() >= max_rows
         let row = parse_data_row(msg.body, columns.len())?
         rows += [row]
       }
       "C" => {
         let tag_parsed = cstr_at(msg.body, 0)?
         command_tag = tag_parsed.value
+        complete = true
       }
-      "s" => suspended = true
-      "I" => {}
+      "s" => {
+        fail .Protocol("invalid suspension") unless rows.len() == max_rows and msg.body.is_empty()
+        suspended = true
+        complete = true
+      }
+      "I" => complete = true
       "E" => {
         let pending_error = parse_error_response(msg.body)?
         let _ = drain_to_ready(working)?
         return Err(pending_error)
       }
-      "R" => let _ = parse_authentication(msg.body)?
       "Z" => {
+        fail .Protocol("missing Execute completion") unless complete
         working.transaction_status = status_char(msg.body)?
         let result = QueryResult(command_tag:, columns:, rows:)
         return Ok(ExtendedOutcome(conn: working, result:, suspended:))

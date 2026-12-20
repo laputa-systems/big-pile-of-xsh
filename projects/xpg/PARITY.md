@@ -98,15 +98,16 @@ Native mock evidence (`tests/integration.xsh`, `tests/row_test.xsh`):
 `tests/postgres_check.xsh` and
 `reference/postgres_test.go::TestExtendedParameterBinding` now also
 cover bound quotes, NULL/empty text, typed 22P02 error then reuse, and
-the bounded portal check against the pinned server. Those real-server
-additions have not been run in this worktree; the mock suite is the
-passed native evidence here.
+the bounded portal check against the pinned server. PostgreSQL 20devel
+and the mock both suspend a five-row query at limits two and five.
+A limit of six yields CommandComplete with the SELECT 5 tag.
+The pgx comparison covers bound values and reuse after a type error.
 
 ## L2 denominator (partial)
 
 | Feature | Status | Evidence |
 | --- | --- | --- |
-| Bounded unnamed Parse/Bind/Describe portal/Execute/Sync with nullable text parameters | PASS (mock); real-server checks extended, pending rerun | `extended_*` tests in `tests/integration.xsh` and `tests/row_test.xsh` |
+| Bounded unnamed Parse/Bind/Describe portal/Execute/Sync with nullable text parameters | PASS (mock and pinned 20devel) | `extended_*` tests in `tests/integration.xsh` and `tests/row_test.xsh` |
 | Named/prepared statements and statement reuse | NOT IMPLEMENTED | Unnamed statement/portal only; Parse always sends an empty name |
 | Resumable portals after PortalSuspended and Close | NOT IMPLEMENTED | `suspended` is reported after Sync; no resume or Close message |
 | Binary parameter or result formats | NOT IMPLEMENTED | Bind sends text format codes only; RowDescription tests assert text |

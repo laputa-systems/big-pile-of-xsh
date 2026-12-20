@@ -84,7 +84,10 @@ proc main(...argv: List[Str]) {
   assert bounded.result.rows.len() == 2
   assert bounded.result.rows[0][0] == "1"
   assert bounded.result.columns[0].name == "i"
-  let complete = pg.query_params(bounded.conn, "SELECT i FROM generate_series(1, 5) AS i", [], 5)?
+  let exact = pg.query_params(bounded.conn, "SELECT i FROM generate_series(1, 5) AS i", [], 5)?
+  assert exact.suspended and exact.result.rows.len() == 5
+  assert exact.result.command_tag == ""
+  let complete = pg.query_params(exact.conn, "SELECT i FROM generate_series(1, 5) AS i", [], 6)?
   assert complete.suspended == false
   assert complete.result.rows.len() == 5
   assert complete.result.rows[4][0] == "5"
