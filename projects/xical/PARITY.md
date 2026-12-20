@@ -23,8 +23,8 @@ for byte and rejected the 5 malformed cases exercised by `reference/check.c`.
 The cases cover parameter-free properties, `VALUE=DATE`, quoted parameter
 delimiters, multivalued and empty parameters, an unquoted parameter with a
 space, and RFC 5545 TEXT escapes including UTF-8 text. Configure the source
-archive using CMake and Ninja with LIBICAL_GOBJECT_INTROSPECTION and
-LIBICAL_GLIB disabled, then build target ical. With ref set to the absolute
+archive using CMake and Ninja with LIBICAL_GOBJECT_INTROSPECTION,
+LIBICAL_GLIB_BUILD_DOCS and LIBICAL_GLIB disabled, then build target ical. With ref set to the absolute
 build directory under the source tree, run in the lane
 
 ```sh

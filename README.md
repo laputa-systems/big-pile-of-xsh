@@ -25,14 +25,14 @@ Foreign tools stay outside the production import path.
 
 | Lane | Native tests | Comparison |
 |---|---:|---|
-| [xnats](projects/xnats/PARITY.md) | 23 | Pinned nats-server and nats.go, including binary publish, queue delivery and request/reply |
-| [xarrow](projects/xarrow/PARITY.md) | 57 | Five primitive columns in both directions with PyArrow 26.0.1 |
-| [xgrpc](projects/xgrpc/PARITY.md) | 36 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases, no RPC transport |
-| [xpg](projects/xpg/PARITY.md) | 12 | PostgreSQL 16.16 and pinned 20devel, simple query, NULL and error recovery |
-| [xwasm](projects/xwasm/PARITY.md) | 55 | Two official memory bounds and 11 synthetic load/store cases checked with pinned WABT |
-| [xcrdt](projects/xcrdt/PARITY.md) | 5 | Automerge 3.6.0 register winners, concurrent values and causal overwrite |
-| [xical](projects/xical/PARITY.md) | 5 | Two parameter-free property round trips with pinned libical |
-| [xgeo](projects/xgeo/PARITY.md) | 3 | Eight H3 cases, including pentagons and malformed IDs, checked with pinned C library |
+| [xnats](projects/xnats/PARITY.md) | 40 | Pinned nats-server and nats.go, including queues, request/reply and a stalled subscriber |
+| [xarrow](projects/xarrow/PARITY.md) | 65 | Five primitive columns in both directions with PyArrow 26.0.1, plus sliced input batches |
+| [xgrpc](projects/xgrpc/PARITY.md) | 40 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries, no RPC transport |
+| [xpg](projects/xpg/PARITY.md) | 16 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of multiple results and error recovery on 20devel |
+| [xwasm](projects/xwasm/PARITY.md) | 76 | Two official memory bounds, 11 load/store and 15 local cases, plus select execution with pinned WABT |
+| [xcrdt](projects/xcrdt/PARITY.md) | 10 | Automerge 3.6.0 register conflicts, causal overwrite, branch merges and replay |
+| [xical](projects/xical/PARITY.md) | 12 | Pinned libical, 11 serialized content lines and five malformed cases |
+| [xgeo](projects/xgeo/PARITY.md) | 7 | 3,968 cell IDs across all base cells and resolutions checked with pinned H3 C library |
 
 See the [feedback index](docs/feedback-index.md) for reproductions and
 producer priorities. No upstream fix has been consumed.

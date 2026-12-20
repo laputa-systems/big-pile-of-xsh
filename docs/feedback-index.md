@@ -24,10 +24,47 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
 | FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | XSH lowering | standalone and validator reproduced, unfiled |
 | FB-10 | Explicit call plus implicit invocation of main, top level runs once | xnats | usage | closed | — | withdrawn after control run |
-| FB-11 | Cross-module enum pattern parsing / constructor name collisions | xgrpc, xwasm | tooling | medium | — | recorded, unfiled |
+| FB-11 | Qualified enum pattern with two bindings | xgrpc, xwasm | tooling | medium | XSH parser | reproduced, unfiled |
 | FB-12 | `?`/`??` and error-family strictness friction; `with` requires `fs` effect | xnats, xpg, xwasm | tooling | low | — | recorded, unfiled |
 | FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | XSH checker | reproduced, unfiled |
 | FB-14 | Only `recv` lacks explicit timeout-0 poll wording. `accept` and EOF are documented | xnats | docs | medium | — | recorded, unfiled |
+
+## Release comparison on Linux arm64 musl
+
+The locked pair and [release-2c2d92ae](https://github.com/laputa-systems/xsh/releases/tag/release-2c2d92ae5abc81c2e9e00796193e5fa0a4efe237)
+both fail the standalone FB-9 and FB-13 checks linked above. Run
+`xsht check` separately on each script with an empty XSH_MODULE_PATH
+and XSH_PREPARED_CACHE=off. FB-9 reports `compact.indexed-build`.
+Rebinding the index before subscripting passes. FB-13 reports
+`check.local-inference` with `Build(RecoveryType)` and type mismatches.
+This comparison tests released binaries only. Neither result establishes
+the behavior of producer head.
+
+For FB-11 save the following as `pair.xsh`.
+
+```xsh
+export enum Value { Both(Int, Int), Single(Int) }
+```
+
+Save this sibling as `variants.xsh` and run `xsht check variants.xsh`.
+
+```xsh
+use pair
+pure total(v: pair.Value) -> Int {
+  match v {
+    pair.Both(a, b) => a + b,
+    pair.Single(a) => a
+  }
+}
+assert total(pair.Both(1, 2)) == 3
+```
+
+Both pairs report `parse.expected-token` at the comma in the pattern.
+Moving the enum into the script and removing qualification passes.
+Matching just `pair.Single(a)` with an `else` arm also passes.
+[XSH #364](https://github.com/laputa-systems/xsh/issues/364) concerned
+unqualified imported patterns. Confirm the intended syntax with the
+producer before filing. Constructor name collisions remain unverified.
 
 ## Producer review order
 
@@ -50,7 +87,7 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
    ownership model and existing HTTP/2 producer before requesting APIs.
    For FB-8, `xsht api search:tls` lists server acceptance and HTTP
    facilities. The raw client upgrade and PBKDF2 probes remain unresolved.
-   FB-11, FB-12 and FB-14 need narrower tooling or documentation review.
+   Confirm FB-11 on producer head. Review the tooling and docs for FB-12 and FB-14.
 
 ## Recording rules
 
