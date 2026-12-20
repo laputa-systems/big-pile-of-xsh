@@ -69,20 +69,14 @@ The pinned Python implementation ran against the official test message
 and descriptor schemas. See PARITY.md for the exact build. This was an
 environment gap, not a producer deficiency.
 
-## F-06 — Cross-module enum patterns need a workaround
+## F-06 — Explicit module names in constructor patterns
 
-- **Expected:** `match value { wire.Varint(hi, lo) => … }` (as
-  suggested by the checker's own help text).
-- **Observed:** qualified constructor patterns with multiple
-  bindings fail to parse (`expected ')' after constructor pattern`
-  at the comma); `is wire.Varint(_, _)` fails identically. Bare
-  names fail with "needs qualification". The only working forms
-  are single-binding patterns or accessor functions. Worked
-  around with `wire.varint_pair_of` etc. in wire.xsh (same-module
-  patterns work fine).
-- **Classification:** bug or language-design (parser/checker).
-  This is the most surprising finding; same-module enums match
-  normally.
+On the baseline pair, matching `wire.Varint(hi, lo)` fails at the
+comma. The original report overlooked `.Varint(hi, lo)`. This inferred
+form works for the imported enum on the same release and is preferred
+by lint. The message decoder uses it directly. The four optional
+wire accessors are removed. [XSH #931](https://github.com/laputa-systems/xsh/pull/931)
+adds the explicit syntax tested by the [FB-11 probe](../../docs/feedback-index.md#release-comparison-on-linux-arm64-musl).
 
 ## F-07 — Enum/error constructors collide with builtin names
 

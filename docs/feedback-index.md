@@ -47,6 +47,9 @@ the behavior of producer head.
 For FB-11 save the following as `pair.xsh`.
 
 ```xsh
+##! Constructor pattern probe.
+
+## Either two integers or one.
 export enum Value { Both(Int, Int), Single(Int) }
 ```
 
@@ -91,6 +94,8 @@ and [the parser](https://github.com/laputa-systems/xsh/blob/16dc0dd38f8d2a865b64
 The owner approved the extension. The #931 candidate at `bfd33d594`
 shares the constructor pattern parser and updates both Lean productions.
 The pair example now runs. Three bindings still fail arity checking.
+The original pin already accepts `.Varint(hi, lo)` with an inferred
+variant. The xgrpc decoder uses this form, as recommended by lint.
 
 The owner also approved generic binary conversion work. Testing the
 FB-3 candidate against the two wire libraries exposed the same wrong

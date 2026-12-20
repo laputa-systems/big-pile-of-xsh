@@ -382,7 +382,7 @@ pure decode_field_value(field: FieldDesc, raw: wire.Field) -> Result[Value, Mess
 }
 
 pure decode_packed(field: FieldDesc, raw: wire.Field) -> Result[Value, MessageError] {
-  if let payload = wire.payload_of(raw.wire) {
+  if let .Payload(payload) = raw.wire {
     let width = expected_wire(field.kind)
     return decode_packed_varints(field, payload) when width == 0
     return decode_packed_fixed32(field, payload) when width == 5
@@ -545,21 +545,21 @@ pure decode_scalar(field: FieldDesc, raw: wire.Field) -> Result[Value, MessageEr
 }
 
 pure wire_pair(raw: wire.Field) -> Result[wire.ZigzagPair, MessageError] {
-  if let pair = wire.varint_pair_of(raw.wire) { return Ok(pair) }
+  if let .Varint(hi, lo) = raw.wire { return Ok(wire.ZigzagPair(hi:, lo:)) }
   Err(.WrongWireType(field: "", expected: 0, actual: wire.wire_type_of(raw.wire)))
 }
 
 pure fixed32_bits(raw: wire.Field) -> Result[Int, MessageError] {
-  if let bits = wire.fixed32_bits_of(raw.wire) { return Ok(bits) }
+  if let .Fixed32(bits) = raw.wire { return Ok(bits) }
   Err(.WrongWireType(field: "", expected: 5, actual: wire.wire_type_of(raw.wire)))
 }
 
 pure fixed64_pair(raw: wire.Field) -> Result[wire.ZigzagPair, MessageError] {
-  if let pair = wire.fixed64_pair_of(raw.wire) { return Ok(pair) }
+  if let .Fixed64(hi, lo) = raw.wire { return Ok(wire.ZigzagPair(hi:, lo:)) }
   Err(.WrongWireType(field: "", expected: 1, actual: wire.wire_type_of(raw.wire)))
 }
 
 pure payload_bytes(raw: wire.Field) -> Result[Bytes, MessageError] {
-  if let data = wire.payload_of(raw.wire) { return Ok(data) }
+  if let .Payload(data) = raw.wire { return Ok(data) }
   Err(.WrongWireType(field: "", expected: 2, actual: wire.wire_type_of(raw.wire)))
 }

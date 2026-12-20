@@ -501,39 +501,3 @@ export pure wire_type_of(value: WireValue) -> Int {
     Payload(_) => 2
   }
 }
-
-## The (hi, lo) pair of a varint value, or null for other kinds.
-export pure varint_pair_of(value: WireValue) -> ZigzagPair? {
-  if let Varint(hi, lo) = value {
-    ZigzagPair(hi:, lo:)
-  } else {
-    null
-  }
-}
-
-## The bit pattern of a fixed32 value, or null for other kinds.
-export pure fixed32_bits_of(value: WireValue) -> Int? {
-  if let Fixed32(bits) = value {
-    bits
-  } else {
-    null
-  }
-}
-
-## The (hi, lo) pair of a fixed64 value, or null for other kinds.
-export pure fixed64_pair_of(value: WireValue) -> ZigzagPair? {
-  if let Fixed64(hi, lo) = value {
-    ZigzagPair(hi:, lo:)
-  } else {
-    null
-  }
-}
-
-## The payload of a length-delimited value, or null for other kinds.
-export pure payload_of(value: WireValue) -> Bytes? {
-  if let Payload(data) = value {
-    data
-  } else {
-    null
-  }
-}
