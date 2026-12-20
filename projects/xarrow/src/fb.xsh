@@ -216,21 +216,49 @@ export pure fb_root(data: Bytes) -> Result[Int, Error] {
   fb_read_u32(data, 0)
 }
 
-## Read a table field: returns Ok(null) when absent, Ok(some target) when present.
-export pure fb_table_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int?, Error] {
+# Read a table field of a known inline width: returns Ok(null) when absent,
+# Ok(some slot) when present, and fails when vtable or table metadata lies
+# outside the metadata buffer or the field overruns its declared table object.
+pure fb_table_field_with_width(
+  data: Bytes,
+  table_pos: Int,
+  field_id: Int,
+  field_width: Int,
+) -> Result[Int?, Error] {
   let vtable_pos = fb_resolve_soff(data, table_pos)?
+  if vtable_pos < 0 or vtable_pos + 4 > data.len() {
+    return Err(error.failure("flatbuffer vtable out of range"))
+  }
+
   let vtable_size = fb_read_u16(data, vtable_pos)?
+  let object_size = fb_read_u16(data, vtable_pos + 2)?
+  if vtable_size < 4 or vtable_size % 2 != 0 or vtable_pos + vtable_size > data.len() {
+    return Err(error.failure("invalid flatbuffer vtable size"))
+  }
+
+  if object_size < 4 or table_pos < 0 or table_pos + object_size > data.len() {
+    return Err(error.failure("flatbuffer table out of range"))
+  }
+
   return Ok(null) when vtable_size < 4 + field_id * 2 + 2
 
   let offset = fb_read_u16(data, vtable_pos + 4 + field_id * 2)?
   return Ok(null) when offset == 0
+  if offset < 4 or offset + field_width > object_size {
+    return Err(error.failure("flatbuffer field offset out of table"))
+  }
 
   Ok(table_pos + offset)
 }
 
+## Read a table field: returns Ok(null) when absent, Ok(some slot) when present.
+export pure fb_table_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int?, Error] {
+  fb_table_field_with_width(data, table_pos, field_id, 1)
+}
+
 ## Read a uoffset field: returns Ok(null) when absent, else the target position.
 export pure fb_uoffset_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int?, Error] {
-  let slot = fb_table_field(data, table_pos, field_id)?
+  let slot = fb_table_field_with_width(data, table_pos, field_id, 4)?
   if slot == null {
     Ok(null)
   } else {
@@ -258,7 +286,7 @@ export pure fb_string_field(data: Bytes, table_pos: Int, field_id: Int) -> Resul
 
 ## Read a bool field with default false.
 export pure fb_bool_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Bool, Error] {
-  let slot = fb_table_field(data, table_pos, field_id)?
+  let slot = fb_table_field_with_width(data, table_pos, field_id, 1)?
   if slot == null {
     Ok(false)
   } else {
@@ -269,7 +297,7 @@ export pure fb_bool_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[
 
 ## Read an i32 field with default 0.
 export pure fb_i32_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int, Error] {
-  let slot = fb_table_field(data, table_pos, field_id)?
+  let slot = fb_table_field_with_width(data, table_pos, field_id, 4)?
   if slot == null {
     Ok(0)
   } else {
@@ -279,7 +307,7 @@ export pure fb_i32_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[I
 
 ## Read an i64 field with default 0.
 export pure fb_i64_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int, Error] {
-  let slot = fb_table_field(data, table_pos, field_id)?
+  let slot = fb_table_field_with_width(data, table_pos, field_id, 8)?
   if slot == null {
     Ok(0)
   } else {
@@ -289,7 +317,7 @@ export pure fb_i64_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[I
 
 ## Read an i16 field with default 0.
 export pure fb_i16_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int, Error] {
-  let slot = fb_table_field(data, table_pos, field_id)?
+  let slot = fb_table_field_with_width(data, table_pos, field_id, 2)?
   if slot == null {
     Ok(0)
   } else {
@@ -332,7 +360,7 @@ export pure fb_finish(builder: FbBuilder) -> Result[Bytes, Error] {
 
 ## Read a one-byte union discriminator.
 export pure fb_u8_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int, Error] {
-  let slot = fb_table_field(data, table_pos, field_id)?
+  let slot = fb_table_field_with_width(data, table_pos, field_id, 1)?
   if slot == null {
     Ok(0)
   } else if let value = data.byte_at(slot) {
