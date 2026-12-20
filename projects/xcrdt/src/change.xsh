@@ -1,0 +1,691 @@
+##! Bounded Automerge binary change import for root scalar string writes.
+##! Decodes the columnar change chunk emitted by Automerge getChanges. The
+##! supported subset is one or more root map puts of scalar string values in
+##! a single change; list elements, objects, counters, marks, compressed
+##! chunks and other value types are rejected with an error.
+use document
+
+const MAX_CHANGE_BYTES = 1048576
+const MAX_OPERATIONS = 256
+const MAX_DEPENDENCIES = 1024
+const MAX_ACTORS = 256
+const MAX_COLUMNS = 32
+const MAX_STRING_BYTES = 4096
+const MAX_PREDECESSORS = 16
+
+const COL_OBJ_ACTOR = 1
+const COL_OBJ_COUNTER = 2
+const COL_KEY_ACTOR = 17
+const COL_KEY_COUNTER = 19
+const COL_KEY_STRING = 21
+const COL_INSERT = 52
+const COL_ACTION = 66
+const COL_VALUE_META = 86
+const COL_VALUE = 87
+const COL_PRED_COUNT = 112
+const COL_PRED_ACTOR = 113
+const COL_PRED_COUNTER = 115
+const COL_EXPAND = 148
+const COL_MARK_NAME = 165
+
+## A decoded change projected to the single root map property it writes.
+export type Decoded = {key: Str, writes: List[document.Write]}
+
+type IntRead = {value: Int, next: Int}
+
+type BytesRead = {value: Bytes, next: Int}
+
+type TextRead = {value: Str, next: Int}
+
+type SpecLen = {spec: Int, length: Int}
+
+type Column = {spec: Int, data: Bytes}
+
+pure empty_bytes() -> Bytes {
+  bytes.from_text("")
+}
+
+pure pow2(n: Int) -> Int {
+  var result = 1
+  var i = 0
+  while i < n {
+    result = result * 2
+    i = i + 1
+  }
+
+  result
+}
+
+pure add_checked(a: Int, b: Int) -> Result[Int, Error] {
+  return Err(error.failure("integer overflow")) when b > 0 and a > 9223372036854775807 - b
+  return Err(error.failure("integer overflow")) when b < 0 and a < -9223372036854775807 - 1 - b
+  Ok(a + b)
+}
+
+pure read_byte(data: Bytes, pos: Int) -> Result[Int, Error] {
+  let value = data.byte_at(pos)
+  if value == null {
+    Err(error.failure("truncated change"))
+  } else {
+    Ok(value)
+  }
+}
+
+pure read_uleb(data: Bytes, pos: Int) -> Result[IntRead, Error] {
+  var result = 0
+  var shift = 0
+  var i = pos
+  loop {
+    let b = read_byte(data, i)?
+    i = i + 1
+    let payload = b.bit_and(127)
+    if shift > 56 {
+      guard payload == 0 else {
+        return Err(error.failure("leb128 overflow"))
+      }
+    } else {
+      result = result + payload * pow2(shift)
+    }
+
+    shift = shift + 7
+    break when b.bit_and(128) == 0
+    return Err(error.failure("leb128 overflow")) when shift > 63
+  }
+
+  Ok({value: result, next: i})
+}
+
+pure read_sleb(data: Bytes, pos: Int) -> Result[IntRead, Error] {
+  var result = 0
+  var shift = 0
+  var i = pos
+  var last = 0
+  loop {
+    let b = read_byte(data, i)?
+    i = i + 1
+    last = b
+    let payload = b.bit_and(127)
+    if shift <= 56 {
+      result = result + payload * pow2(shift)
+    } else if shift == 63 {
+      if payload == 127 {
+        result = result + (-9223372036854775807 - 1)
+      } else if payload != 0 {
+        return Err(error.failure("leb128 overflow"))
+      }
+    } else {
+      return Err(error.failure("leb128 overflow"))
+    }
+
+    shift = shift + 7
+    break when b.bit_and(128) == 0
+    return Err(error.failure("leb128 overflow")) when shift > 70
+  }
+
+  if shift <= 63 and last.bit_and(64) != 0 {
+    if shift == 63 {
+      result = result + (-9223372036854775807 - 1)
+    } else {
+      result = result - pow2(shift)
+    }
+  }
+
+  Ok({value: result, next: i})
+}
+
+pure read_length_bytes(data: Bytes, pos: Int, max_length: Int) -> Result[BytesRead, Error] {
+  let length = read_uleb(data, pos)?
+  return Err(error.failure("length limit exceeded")) when length.value > max_length
+  return Err(error.failure("truncated change")) when length.next > data.len() or length.value > data.len() - length.next
+  Ok({value: data.slice(length.next, length.value), next: length.next + length.value})
+}
+
+pure read_single_actor(data: Bytes, pos: Int) -> Result[IntRead, Error] {
+  let length = read_uleb(data, pos)?
+  return Err(error.failure("unsupported actor id")) when length.value != 1
+  let actor = read_byte(data, length.next)?
+  Ok({value: actor, next: length.next + 1})
+}
+
+pure read_string(data: Bytes, pos: Int, max_bytes: Int) -> Result[TextRead, Error] {
+  let length = read_uleb(data, pos)?
+  return Err(error.failure("string limit exceeded")) when length.value > max_bytes
+  return Err(error.failure("truncated change")) when length.next > data.len() or length.value > data.len() - length.next
+  let raw = data.slice(length.next, length.value)
+  if let Ok(text) = raw.utf8() {
+    Ok({value: text, next: length.next + length.value})
+  } else {
+    Err(error.failure("invalid UTF-8 string"))
+  }
+}
+
+pure find_column(columns: List[Column], spec: Int) -> Bytes? {
+  for column in columns {
+    return column.data when column.spec == spec
+  }
+
+  null
+}
+
+pure known_column(spec: Int) -> Bool {
+  spec == COL_OBJ_ACTOR
+    or spec == COL_OBJ_COUNTER
+    or spec == COL_KEY_ACTOR
+    or spec == COL_KEY_COUNTER
+    or spec == COL_KEY_STRING
+    or spec == COL_INSERT
+    or spec == COL_ACTION
+    or spec == COL_VALUE_META
+    or spec == COL_VALUE
+    or spec == COL_PRED_COUNT
+    or spec == COL_PRED_ACTOR
+    or spec == COL_PRED_COUNTER
+    or spec == COL_EXPAND
+    or spec == COL_MARK_NAME
+}
+
+pure null_ints(count: Int) -> List[Int?] {
+  let out: List[Int?] = collect {
+    var i = 0
+    while i < count {
+      yield null
+      i = i + 1
+    }
+  }
+  out
+}
+
+pure null_strings(count: Int) -> List[Str?] {
+  let out: List[Str?] = collect {
+    var i = 0
+    while i < count {
+      yield null
+      i = i + 1
+    }
+  }
+  out
+}
+
+pure decode_rle_uint(data: Bytes, max_values: Int) -> Result[List[Int?], Error] {
+  var out: List[Int?] = []
+  var pos = 0
+  while pos < data.len() {
+    let count = read_sleb(data, pos)?
+    pos = count.next
+    if count.value > 0 {
+      let room = max_values - out.len()
+      return Err(error.failure("column limit exceeded")) when count.value > room
+      let item = read_uleb(data, pos)?
+      pos = item.next
+      var j = 0
+      while j < count.value {
+        out += [item.value]
+        j = j + 1
+      }
+    } else if count.value < 0 {
+      let room = max_values - out.len()
+      return Err(error.failure("column limit exceeded")) when count.value < -room
+      let total = -count.value
+      var j = 0
+      while j < total {
+        let item = read_uleb(data, pos)?
+        pos = item.next
+        out += [item.value]
+        j = j + 1
+      }
+    } else {
+      let run_value = read_uleb(data, pos)?
+      pos = run_value.next
+      let room = max_values - out.len()
+      return Err(error.failure("column limit exceeded")) when run_value.value > room
+      var j = 0
+      while j < run_value.value {
+        out += [null]
+        j = j + 1
+      }
+    }
+  }
+
+  Ok(out)
+}
+
+pure decode_rle_signed(data: Bytes, max_values: Int) -> Result[List[Int?], Error] {
+  var out: List[Int?] = []
+  var pos = 0
+  while pos < data.len() {
+    let count = read_sleb(data, pos)?
+    pos = count.next
+    if count.value > 0 {
+      let room = max_values - out.len()
+      return Err(error.failure("column limit exceeded")) when count.value > room
+      let item = read_sleb(data, pos)?
+      pos = item.next
+      var j = 0
+      while j < count.value {
+        out += [item.value]
+        j = j + 1
+      }
+    } else if count.value < 0 {
+      let room = max_values - out.len()
+      return Err(error.failure("column limit exceeded")) when count.value < -room
+      let total = -count.value
+      var j = 0
+      while j < total {
+        let item = read_sleb(data, pos)?
+        pos = item.next
+        out += [item.value]
+        j = j + 1
+      }
+    } else {
+      let run_value = read_uleb(data, pos)?
+      pos = run_value.next
+      let room = max_values - out.len()
+      return Err(error.failure("column limit exceeded")) when run_value.value > room
+      var j = 0
+      while j < run_value.value {
+        out += [null]
+        j = j + 1
+      }
+    }
+  }
+
+  Ok(out)
+}
+
+pure decode_rle_string(data: Bytes, max_values: Int) -> Result[List[Str?], Error] {
+  var out: List[Str?] = []
+  var pos = 0
+  while pos < data.len() {
+    let count = read_sleb(data, pos)?
+    pos = count.next
+    if count.value > 0 {
+      let room = max_values - out.len()
+      return Err(error.failure("column limit exceeded")) when count.value > room
+      let item = read_string(data, pos, MAX_STRING_BYTES)?
+      pos = item.next
+      var j = 0
+      while j < count.value {
+        out += [item.value]
+        j = j + 1
+      }
+    } else if count.value < 0 {
+      let room = max_values - out.len()
+      return Err(error.failure("column limit exceeded")) when count.value < -room
+      let total = -count.value
+      var j = 0
+      while j < total {
+        let item = read_string(data, pos, MAX_STRING_BYTES)?
+        pos = item.next
+        out += [item.value]
+        j = j + 1
+      }
+    } else {
+      let run_value = read_uleb(data, pos)?
+      pos = run_value.next
+      let room = max_values - out.len()
+      return Err(error.failure("column limit exceeded")) when run_value.value > room
+      var j = 0
+      while j < run_value.value {
+        out += [null]
+        j = j + 1
+      }
+    }
+  }
+
+  Ok(out)
+}
+
+pure decode_boolean(data: Bytes, max_values: Int) -> Result[List[Bool], Error] {
+  var out = []
+  var pos = 0
+  var current = false
+  while pos < data.len() {
+    let count = read_uleb(data, pos)?
+    pos = count.next
+    let room = max_values - out.len()
+    return Err(error.failure("column limit exceeded")) when count.value > room
+    var j = 0
+    while j < count.value {
+      out += [current]
+      j = j + 1
+    }
+
+    current = ! current
+  }
+
+  Ok(out)
+}
+
+pure decode_uint_column(column: Bytes?, row_count: Int) -> Result[List[Int?], Error] {
+  guard column != null else {
+    return Ok(null_ints(row_count))
+  }
+
+  let values = decode_rle_uint(column, row_count)?
+  return Err(error.failure("column row count mismatch")) when values.len() != row_count
+  Ok(values)
+}
+
+pure decode_delta_column(column: Bytes?, row_count: Int) -> Result[List[Int?], Error] {
+  guard column != null else {
+    return Ok(null_ints(row_count))
+  }
+
+  let deltas = decode_rle_signed(column, row_count)?
+  return Err(error.failure("column row count mismatch")) when deltas.len() != row_count
+  var absolute = 0
+  let out: List[Int?] = collect {
+    for delta in deltas {
+      if delta == null {
+        yield null
+      } else {
+        absolute = add_checked(absolute, delta)?
+        yield absolute
+      }
+    }
+  }
+
+  Ok(out)
+}
+
+pure decode_string_column(column: Bytes?, row_count: Int) -> Result[List[Str?], Error] {
+  guard column != null else {
+    return Ok(null_strings(row_count))
+  }
+
+  let values = decode_rle_string(column, row_count)?
+  return Err(error.failure("column row count mismatch")) when values.len() != row_count
+  Ok(values)
+}
+
+pure resolve_actor(index: Int, author: Int, others: List[Int]) -> Result[Int, Error] {
+  return Ok(author) when index == 0
+  return Err(error.failure("invalid actor index")) when index < 0 or index > others.len()
+  Ok(others[index - 1])
+}
+
+## Decode one uncompressed Automerge change chunk containing only root map
+## scalar string puts. Returns the property key and writes in operation order.
+export pure decode(data: Bytes) -> Result[Decoded, Error] {
+  return Err(error.failure("change limit exceeded")) when data.len() > MAX_CHANGE_BYTES
+  return Err(error.failure("truncated change header")) when data.len() < 10
+  let bad_magic = (data.byte_at(0) ?? -1) != 133
+    or (data.byte_at(1) ?? -1) != 111
+    or (data.byte_at(2) ?? -1) != 74
+    or (data.byte_at(3) ?? -1) != 131
+  return Err(error.failure("invalid change magic")) when bad_magic
+  return Err(error.failure("unsupported chunk type")) when (data.byte_at(8) ?? -1) != 1
+
+  let length = read_uleb(data, 9)?
+  return Err(error.failure("change limit exceeded")) when length.value > MAX_CHANGE_BYTES or length.next > data.len()
+  return Err(error.failure("change length mismatch")) when length.value != data.len() - length.next
+  let checksum = data.slice(4, 4).hex()
+  let digest = data.slice(8, data.len() - 8).sha256().hex()
+  return Err(error.failure("invalid change checksum")) when checksum != digest.byte_slice(0, 8)
+
+  let body = data.slice(length.next, length.value)
+  var pos = 0
+  let dependencies = read_uleb(body, pos)?
+  return Err(error.failure("dependency limit exceeded")) when dependencies.value > MAX_DEPENDENCIES
+  let dependency_bytes = dependencies.value * 32
+  return Err(error.failure("truncated change")) when dependencies.next > body.len() or dependency_bytes > body.len() - dependencies.next
+  pos = dependencies.next + dependency_bytes
+  let author_read = read_single_actor(body, pos)?
+  pos = author_read.next
+  let author = author_read.value
+  let sequence = read_uleb(body, pos)?
+  pos = sequence.next
+  let start_op = read_uleb(body, pos)?
+  pos = start_op.next
+  return Err(error.failure("invalid start op")) when start_op.value <= 0
+  let timestamp = read_sleb(body, pos)?
+  pos = timestamp.next
+  let message = read_length_bytes(body, pos, MAX_CHANGE_BYTES)?
+  pos = message.next
+  return Err(error.failure("invalid UTF-8 message")) when message.value.utf8() is Err(_)
+  let other_count = read_uleb(body, pos)?
+  pos = other_count.next
+  return Err(error.failure("actor limit exceeded")) when other_count.value > MAX_ACTORS
+  var oi = 0
+  let others = collect {
+    while oi < other_count.value {
+      let other = read_single_actor(body, pos)?
+      pos = other.next
+      yield other.value
+      oi = oi + 1
+    }
+  }
+
+  let column_count = read_uleb(body, pos)?
+  pos = column_count.next
+  return Err(error.failure("column limit exceeded")) when column_count.value > MAX_COLUMNS
+  var previous = -1
+  var ci = 0
+  let specs = collect {
+    while ci < column_count.value {
+      let spec = read_uleb(body, pos)?
+      pos = spec.next
+      let length_read = read_uleb(body, pos)?
+      pos = length_read.next
+      return Err(error.failure("compressed columns unsupported")) when spec.value.bit_and(8) != 0
+      return Err(error.failure("invalid change columns")) when spec.value <= previous or ! known_column(spec.value)
+      previous = spec.value
+      yield SpecLen(spec: spec.value, length: length_read.value)
+      ci = ci + 1
+    }
+  }
+
+  let available = body.len() - pos
+  var remaining = available
+  var offset = pos
+  let columns = collect {
+    for item in specs {
+      return Err(error.failure("column range overflow")) when item.length > remaining
+      let column = Column(item.spec, body.slice(offset, item.length))
+      offset = offset + item.length
+      remaining = remaining - item.length
+      yield column
+    }
+  }
+
+  return Err(error.failure("unexpected trailing change bytes")) when remaining != 0
+  let empty = empty_bytes()
+  let action_column = find_column(columns, COL_ACTION)
+  return Err(error.failure("missing action column")) when action_column == null
+  let actions = decode_rle_uint(action_column, MAX_OPERATIONS)?
+  return Err(error.failure("change has no operations")) when actions.is_empty()
+  let op_count = actions.len()
+  for action in actions {
+    guard action == 1 else {
+      return Err(error.failure("unsupported operation action"))
+    }
+  }
+
+  let obj_actor_column = find_column(columns, COL_OBJ_ACTOR)
+  let obj_counter_column = find_column(columns, COL_OBJ_COUNTER)
+  let obj_actor_missing = obj_actor_column == null
+  let obj_counter_missing = obj_counter_column == null
+  return Err(error.failure("invalid object columns")) when obj_actor_missing != obj_counter_missing
+  if obj_actor_column != null {
+    let obj_actors = decode_uint_column(obj_actor_column, op_count)?
+    let obj_counters = decode_uint_column(obj_counter_column, op_count)?
+    var i = 0
+    while i < op_count {
+      let actor = obj_actors[i]
+      let counter = obj_counters[i]
+      return Err(error.failure("unsupported non-root object")) when actor != null or (counter != null and counter != 0)
+      i = i + 1
+    }
+  }
+
+  let key_actors = decode_uint_column(find_column(columns, COL_KEY_ACTOR), op_count)?
+  let key_counters = decode_delta_column(find_column(columns, COL_KEY_COUNTER), op_count)?
+  let key_strings = decode_string_column(find_column(columns, COL_KEY_STRING), op_count)?
+  var chosen_key = ""
+  var i = 0
+  while i < op_count {
+    let actor = key_actors[i]
+    let counter = key_counters[i]
+    let key = key_strings[i]
+    return Err(error.failure("unsupported key")) when key == null
+    return Err(error.failure("invalid key columns")) when actor != null or counter != null
+    if i == 0 {
+      chosen_key = key
+    } else if key != chosen_key {
+      return Err(error.failure("unsupported multiple keys"))
+    }
+
+    i = i + 1
+  }
+
+  let insert_column = find_column(columns, COL_INSERT)
+  return Err(error.failure("missing insert column")) when insert_column == null
+  let inserts = decode_boolean(insert_column, op_count)?
+  return Err(error.failure("insert column row count mismatch")) when inserts.len() != op_count
+  for inserted in inserts {
+    guard ! inserted else {
+      return Err(error.failure("unsupported list insert"))
+    }
+  }
+
+  let value_meta_column = find_column(columns, COL_VALUE_META)
+  return Err(error.failure("missing value metadata column")) when value_meta_column == null
+  let metas = decode_rle_uint(value_meta_column, op_count)?
+  return Err(error.failure("value metadata row count mismatch")) when metas.len() != op_count
+  let raw = find_column(columns, COL_VALUE) ?? empty
+  var raw_offset = 0
+  let values = collect {
+    var index = 0
+    while index < op_count {
+      guard let meta = metas[index] else {
+        return Err(error.failure("unexpected null value metadata"))
+      }
+      return Err(error.failure("unsupported value type")) when meta.bit_and(15) != 6
+      let size = meta / 16
+      return Err(error.failure("write limit exceeded")) when size > MAX_STRING_BYTES
+      return Err(error.failure("truncated value column")) when raw_offset > raw.len() or size > raw.len() - raw_offset
+      if let Ok(text) = raw.slice(raw_offset, size).utf8() {
+        yield text
+      } else {
+        return Err(error.failure("invalid UTF-8 string value"))
+      }
+
+      raw_offset = raw_offset + size
+      index = index + 1
+    }
+  }
+
+  return Err(error.failure("value column length mismatch")) when raw_offset != raw.len()
+  let predecessor_count_column = find_column(columns, COL_PRED_COUNT)
+  return Err(error.failure("missing predecessor count column")) when predecessor_count_column == null
+  let predecessor_counts_opt = decode_rle_uint(predecessor_count_column, op_count)?
+  return Err(error.failure("predecessor count row count mismatch")) when predecessor_counts_opt.len() != op_count
+  var total_predecessors = 0
+  let predecessor_counts = collect {
+    var index = 0
+    while index < op_count {
+      guard let count = predecessor_counts_opt[index] else {
+        return Err(error.failure("unexpected null predecessor count"))
+      }
+      return Err(error.failure("write limit exceeded")) when count > MAX_PREDECESSORS
+      total_predecessors = total_predecessors + count
+      yield count
+      index = index + 1
+    }
+  }
+
+  let predecessor_actor_column = find_column(columns, COL_PRED_ACTOR)
+  let predecessor_counter_column = find_column(columns, COL_PRED_COUNTER)
+  var predecessor_actors = []
+  var predecessor_counters = []
+  if total_predecessors > 0 {
+    return Err(error.failure("missing predecessor columns")) when predecessor_actor_column == null or predecessor_counter_column == null
+    predecessor_actors = decode_uint_column(predecessor_actor_column, total_predecessors)?
+    predecessor_counters = decode_delta_column(predecessor_counter_column, total_predecessors)?
+  } else {
+    let actor_bytes = predecessor_actor_column ?? empty
+    let counter_bytes = predecessor_counter_column ?? empty
+    return Err(error.failure("predecessor column length mismatch")) when ! actor_bytes.is_empty()
+    return Err(error.failure("predecessor column length mismatch")) when ! counter_bytes.is_empty()
+  }
+
+  var predecessors_by_op = []
+  var cursor = 0
+  i = 0
+  while i < op_count {
+    let count = predecessor_counts[i]
+    let predecessors: List[document.Id] = collect {
+      var j = 0
+      while j < count {
+        guard let actor_index = predecessor_actors[cursor] else {
+          return Err(error.failure("unexpected null predecessor"))
+        }
+        guard let counter = predecessor_counters[cursor] else {
+          return Err(error.failure("unexpected null predecessor"))
+        }
+        let actor = resolve_actor(actor_index, author, others)?
+        return Err(error.failure("invalid predecessor counter")) when counter <= 0
+        yield document.Id(actor:, counter:)
+        cursor = cursor + 1
+        j = j + 1
+      }
+    }
+    predecessors_by_op += [predecessors]
+    i = i + 1
+  }
+
+  return Err(error.failure("predecessor column length mismatch")) when cursor != total_predecessors
+  let expand_column = find_column(columns, COL_EXPAND)
+  if expand_column != null {
+    let expands = decode_boolean(expand_column, op_count)?
+    return Err(error.failure("expand column row count mismatch")) when expands.len() != op_count
+    for expanded in expands {
+      guard ! expanded else {
+        return Err(error.failure("unsupported mark expansion"))
+      }
+    }
+  }
+
+  let mark_column = find_column(columns, COL_MARK_NAME)
+  if mark_column != null {
+    let marks = decode_rle_string(mark_column, op_count)?
+    return Err(error.failure("mark name row count mismatch")) when marks.len() != op_count
+    for mark in marks {
+      guard mark == null else {
+        return Err(error.failure("unsupported mark"))
+      }
+    }
+  }
+
+  let writes = collect {
+    var index = 0
+    while index < op_count {
+      let counter = add_checked(start_op.value, index)?
+      yield document.Write(actor: author, counter:, value: values[index], predecessors: predecessors_by_op[index])
+      index = index + 1
+    }
+  }
+
+  Ok(Decoded(key: chosen_key, writes:))
+}
+
+## Decode and apply one change in dependency order.
+export pure import_change(doc: document.Document, data: Bytes) -> Result[document.Document, Error] {
+  let decoded = decode(data)?
+  var next = doc
+  for write in decoded.writes {
+    next = document.apply(next, write)?
+  }
+
+  Ok(next)
+}
+
+## Decode and apply a dependency-ordered list of changes.
+export pure import_changes(doc: document.Document, changes: List[Bytes]) -> Result[document.Document, Error] {
+  var next = doc
+  for data in changes {
+    next = import_change(next, data)?
+  }
+
+  Ok(next)
+}
