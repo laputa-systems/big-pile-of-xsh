@@ -63,11 +63,11 @@ pins=$(awk -F'"' -v target="$target" '
     partial="$directory/.$name.$$"
     trap 'rm -f "$partial"' EXIT
     trap 'exit 1' INT TERM
-    set -- curl --fail --silent --show-error --location --retry 3 --max-time 600 --output "$partial" "$url"
+    set -- curl --fail --silent --show-error --location --max-time 600 --output "$partial"
     if command -v timeout >/dev/null; then
-      timeout 660 "$@"
+      timeout 660 "$@" --retry 3 "$url"
     else
-      "$@" --retry-max-time 60
+      "$@" "$url"
     fi
     received=$(digest "$partial")
     if [ "$received" != "$sha256" ]; then
