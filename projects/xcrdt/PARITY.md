@@ -8,8 +8,9 @@ Initial denominator: a root map string register with single-byte actors, explici
 | Explicit predecessor overwrite | Native experiment | Missing, duplicate, self, nonpositive, out-of-range and non-decreasing predecessors rejected; causal branch overwrites, partial overwrite and branch merge covered; visibility not validated |
 | Bounds | Partial | Write count, predecessor count and value bytes checked through `apply`; list count, parent validity and value bytes checked through `list_apply`; change import caps chunk bytes, operations, dependencies and columns; direct record construction bypasses checks |
 | Reference-generated changes and state | Bounded native subset | 16 actual release 3.6.0 `getChanges` fixtures cover single root scalar string writes, competing branches, a resolved three-actor change, a multi-operation change, an empty string value, four concurrent changes whose `x` and `y` conflicts stay in independent per-key registers, a root list creation, two concurrent actor insert changes into that list (multi-op actor 05 and actor 06), and an actor 07 insertion after an existing element; `generate.cjs` and `check.cjs` verify both list merge orders and replay against release 3.6.0, native tests consume the fixture bytes, while pinned tip and official fixtures remain open |
-| Automerge binary change import | Bounded native subset | Uncompressed change chunks with root map scalar string puts (one property key per change), root map list creation (no predecessors), or scalar string insertions into one existing root list (head or existing element key, empty predecessors) and single-byte actors decode through real header/checksum and column decoders into keyed map import state with independent per-key registers and list sequences plus a list-object-to-key map; full dependency hashes and actor sequence continuity are verified, duplicate replay is idempotent and actor-sequence forks are rejected; list siblings and descendants converge to deterministic order across arrival/merge orders and replay; overlong signed/unsigned LEB, non-empty `extra_bytes`, malformed encodings, unsupported actions, value types, list predecessors, unknown list objects and missing list parents are rejected; encoding, compressed chunks, map/text/counter/mark objects, list updates/deletes and nested objects remain unsupported |
-| Map/list documents and bidirectional change import | Bounded native subset | One-way bounded root list creation and concurrent scalar string insertions are imported alongside keyed root map scalar string registers; required C1 work still lacks change encoding/export, map creation, list edits/deletes and full conflict normalization |
+| Automerge binary change import | Bounded native subset | Uncompressed change chunks with root map scalar string puts (one property key per change), root map list creation (no predecessors), or scalar string insertions into one existing root list (head or existing element key, empty predecessors) and single-byte actors decode through real header/checksum and column decoders into keyed map import state with independent per-key registers and list sequences plus a list-object-to-key map; full dependency hashes and actor sequence continuity are verified, duplicate replay is idempotent and actor-sequence forks are rejected; list siblings and descendants converge to deterministic order across arrival/merge orders and replay; overlong signed/unsigned LEB, non-empty `extra_bytes`, malformed encodings, unsupported actions, value types, list predecessors, unknown list objects and missing list parents are rejected; compressed chunks, map/text/counter/mark objects, list updates/deletes and nested objects remain unsupported |
+| Automerge binary change encoding | Bounded native subset | `change.encode`, `change.encode_first` and `change.encode_overwrite` encode single-byte-actor uncompressed root map scalar string changes with one property key, contiguous counters, same-actor sorted predecessors, empty message and lowercase hex dependencies; encoding shares the chunk digest helper with decoding, rejects out-of-subset actors, counters, keys, values, predecessors, dependencies and 1 MiB overflow, and validates every output through `decode`; native tests match actual Automerge 3.6.0 fixture bytes for first writes, empty strings, concurrent actors, overwrites and a multi-write change; `reference/encode_probe.xsh` and `reference/encode_check.cjs` independently compare six XSH-encoded first/overwrite pairs (including UTF-8, actor `ff`, empty overwrite and negative timestamp) byte-for-byte with equivalent Automerge changes and import them with `loadIncremental`; list/map creation export, other object/value forms, other actors, messages, compressed columns and arbitrary causal validation remain unsupported |
+| Map/list documents and bidirectional change import | Bounded native subset | One-way bounded root list creation and concurrent scalar string insertions are imported alongside keyed root map scalar string registers; bounded single-actor root map scalar string change export covers first writes and overwrites; required C1 work still lacks map creation, list export/edits/deletes and full conflict normalization |
 | Performance and resource measurement | Open | No paired baseline, no measured allocation or RSS |
 | XSH API inventory and producer feedback | Open | No comprehensive `xsht api` inventory or verified producer finding |
 
@@ -44,6 +45,7 @@ from this directory:
 ```sh
 node reference/generate.cjs --write
 node reference/generate.cjs
+node reference/encode_check.cjs
 ```
 
 The generator writes or verifies single_first, single_second,
@@ -55,8 +57,13 @@ separate `x`/`y` conflicts, both list merge orders, list replay, the
 after-element insertion and that `blank.bin` forks actor 01 sequence 1
 relative to `single_first.bin` while regenerating exact bytes. Native
 `change.decode`, `change.empty`, `change.import_change`,
-`change.import_changes`, `change.register`, `change.list` and
-`change.list_values` consume those actual bytes. The keyed import state
+`change.import_changes`, `change.register`, `change.list`,
+`change.list_values`, `change.encode`, `change.encode_first` and
+`change.encode_overwrite` consume those actual bytes. The encoding
+reference invokes `xsh reference/encode_probe.xsh chain` from this
+directory, compares first and overwrite bytes with equivalent Automerge
+3.6.0 changes (including the fixture pairs), and imports the XSH bytes
+with `loadIncremental`. The keyed import state
 retains independent per-key scalar registers and list sequences plus a
 list-object-to-key mapping, verifies actor sequence continuity with the
 previous actor change reachable from dependencies, verifies full 32-byte
@@ -74,6 +81,8 @@ list parents. Tests re-sign structurally mutated bodies with a valid
 SHA-256 checksum so LEB and column decoding paths are exercised.
 Limitations: one property key per root map change, list creation only
 without predecessors, list insertions only scalar strings at the head or
-after an existing element, no change encoding, and unsupported chunks,
-objects, map creation, text, counters, marks, list updates/deletes and
+after an existing element, encoding only single-actor root map scalar
+string first writes and overwrites (no list or object export, other
+actors, messages or compressed columns), and unsupported chunks, objects,
+map creation, text, counters, marks, list updates/deletes and
 `extra_bytes` return an error or remain unimplemented.

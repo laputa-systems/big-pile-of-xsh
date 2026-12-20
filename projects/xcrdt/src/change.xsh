@@ -58,6 +58,19 @@ export type Decoded = {
   dependencies: List[Str],
 }
 
+## Input for encoding one single-actor root map scalar string change. `edits`
+## carries one property key and one or more string writes with contiguous
+## operation counters starting at the first write counter. `timestamp` is the
+## integer change time in seconds as reported by Automerge. Dependencies are
+## full 32-byte SHA-256 digests in lowercase hex.
+export type ChangeSpec = {
+  actor: Int,
+  seq: Int,
+  timestamp: Int,
+  dependencies: List[Str],
+  edits: ScalarEdits,
+}
+
 ## Verified metadata retained for one imported change.
 export type ChangeRecord = {key: Str, actor: Int, seq: Int, dependencies: List[Str]}
 
@@ -484,6 +497,10 @@ pure resolve_actor(index: Int, author: Int, others: List[Int]) -> Result[Int, Er
   Ok(others[index - 1])
 }
 
+pure chunk_digest(payload: Bytes) -> Str {
+  payload.sha256().hex()
+}
+
 ## Decode one uncompressed Automerge change chunk containing only root map
 ## scalar string puts. Returns the property key and writes in operation order.
 export pure decode(data: Bytes) -> Result[Decoded, Error] {
@@ -500,7 +517,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   return Err(error.failure("change limit exceeded")) when length.value > MAX_CHANGE_BYTES or length.next > data.len()
   return Err(error.failure("change length mismatch")) when length.value != data.len() - length.next
   let checksum = data.slice(4, 4).hex()
-  let digest = data.slice(8, data.len() - 8).sha256().hex()
+  let digest = chunk_digest(data.slice(8, data.len() - 8))
   return Err(error.failure("invalid change checksum")) when checksum != digest.byte_slice(0, 8)
 
   let body = data.slice(length.next, length.value)
@@ -898,6 +915,276 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
       dependencies: dependency_hashes,
     ),
   )
+}
+
+pure hex_digit_value(byte: Int) -> Result[Int, Error] {
+  if byte >= 48 and byte <= 57 {
+    Ok(byte - 48)
+  } else if byte >= 97 and byte <= 102 {
+    Ok(byte - 87)
+  } else {
+    Err(error.failure("invalid hex digit"))
+  }
+}
+
+pure hex_bytes(text: Str, byte_count: Int) -> Result[Bytes, Error] {
+  return Err(error.failure("invalid hex length")) when text.byte_len() != byte_count * 2
+  let digits: List[Int] = collect {
+    var index = 0
+    while index < byte_count {
+      let high = hex_digit_value(text.byte_at(index * 2) ?? -1)?
+      let low = hex_digit_value(text.byte_at(index * 2 + 1) ?? -1)?
+      yield high * 16 + low
+      index = index + 1
+    }
+  }
+  bytes.from_ints(digits)
+}
+
+pure encode_uleb(value: Int) -> Result[Bytes, Error] {
+  return Err(error.failure("invalid unsigned integer")) when value < 0
+  var current = value
+  let out = collect {
+    loop {
+      guard current >= 128 else {
+        yield current
+        break
+      }
+
+      yield current.bit_and(127) + 128
+      current = current / 128
+    }
+  }
+  bytes.from_ints(out)
+}
+
+pure encode_sleb(value: Int) -> Result[Bytes, Error] {
+  var current = value
+  let out = collect {
+    loop {
+      let byte = (current % 128 + 128) % 128
+      current = (current - byte) / 128
+      if (current == 0 and byte.bit_and(64) == 0) or (current == -1 and byte.bit_and(64) != 0) {
+        yield byte
+        break
+      }
+
+      yield byte + 128
+    }
+  }
+  bytes.from_ints(out)
+}
+
+pure encode_rle_item(value: Int, signed_values: Bool) -> Result[Bytes, Error] {
+  if signed_values {
+    encode_sleb(value)
+  } else {
+    encode_uleb(value)
+  }
+}
+
+pure encode_rle(values: List[Int], signed_values: Bool) -> Result[Bytes, Error] {
+  var index = 0
+  let parts: List[Bytes] = collect {
+    while index < values.len() {
+      let current = values[index]
+      var repeat_count = 1
+      while index + repeat_count < values.len() and values[index + repeat_count] == current {
+        repeat_count = repeat_count + 1
+      }
+
+      if repeat_count > 1 {
+        yield encode_sleb(repeat_count)?
+        yield encode_rle_item(current, signed_values)?
+        index = index + repeat_count
+      } else {
+        var end = index
+        while end < values.len() {
+          let repeated = end + 1 < values.len() and values[end + 1] == values[end]
+          break when repeated
+          end = end + 1
+        }
+
+        let count = end - index
+        yield encode_sleb(-count)?
+        var cursor = index
+        while cursor < end {
+          yield encode_rle_item(values[cursor], signed_values)?
+          cursor = cursor + 1
+        }
+
+        index = end
+      }
+    }
+  }
+  Ok(bytes.concat(parts))
+}
+
+pure encode_key_column(value: Str, count: Int) -> Result[Bytes, Error] {
+  return Err(error.failure("invalid operation count")) when count <= 0
+  let raw = bytes.from_text(value)
+  let prefix = if count == 1 {
+    encode_sleb(-1)?
+  } else {
+    encode_sleb(count)?
+  }
+  Ok(bytes.concat([prefix, encode_uleb(raw.len())?, raw]))
+}
+
+## Encode one uncompressed single-actor root map scalar string change. Supports
+## one property key, one or more scalar string puts with contiguous counters
+## starting at the first write counter, no other actors, no message, empty or
+## 32-byte lowercase hex dependency digests and same-actor predecessors sorted
+## by ascending counter. Unsupported or unbounded inputs return an error and
+## the result is validated through the shared decoder.
+export pure encode(spec: ChangeSpec) -> Result[Bytes, Error] {
+  return Err(error.failure("invalid actor id")) when spec.actor < 0 or spec.actor > 255
+  return Err(error.failure("invalid actor sequence")) when spec.seq <= 0
+  let edits = spec.edits
+  return Err(error.failure("key limit exceeded")) when edits.key.byte_len() > MAX_STRING_BYTES
+  return Err(error.failure("change has no operations")) when edits.writes.is_empty()
+  return Err(error.failure("operation limit exceeded")) when edits.writes.len() > MAX_OPERATIONS
+  return Err(error.failure("dependency limit exceeded")) when spec.dependencies.len() > MAX_DEPENDENCIES
+  let dependency_parts = [hex_bytes(dependency, 32)? for dependency in spec.dependencies]
+
+  let start_op = edits.writes[0].counter
+  return Err(error.failure("invalid operation counter")) when start_op <= 0
+  let metas: List[Int] = collect {
+    for write in edits.writes {
+      yield write.value.byte_len() * 16 + 6
+    }
+  }
+  let actions: List[Int] = collect {
+    for _ in edits.writes {
+      yield 1
+    }
+  }
+  var value_parts = []
+  var predecessor_counts = []
+  var predecessor_actors = []
+  var predecessor_deltas = []
+  var previous_counter = 0
+  var index = 0
+  while index < edits.writes.len() {
+    let write = edits.writes[index]
+    return Err(error.failure("unsupported multiple actors")) when write.actor != spec.actor
+    let expected_counter = add_checked(start_op, index)?
+    return Err(error.failure("non-contiguous operation counters")) when write.counter != expected_counter
+    return Err(error.failure("write limit exceeded")) when write.value.byte_len() > MAX_STRING_BYTES
+    return Err(error.failure("predecessor limit exceeded")) when write.predecessors.len() > MAX_PREDECESSORS
+    predecessor_counts += [write.predecessors.len()]
+    for predecessor in write.predecessors {
+      return Err(error.failure("unsupported predecessor actor")) when predecessor.actor != spec.actor
+      return Err(error.failure("invalid predecessor")) when predecessor.counter <= 0 or predecessor.counter >= write.counter
+      return Err(error.failure("unsupported predecessor order")) when predecessor.counter <= previous_counter
+      predecessor_deltas += [predecessor.counter - previous_counter]
+      predecessor_actors += [0]
+      previous_counter = predecessor.counter
+    }
+
+    value_parts += [bytes.from_text(write.value)]
+    index = index + 1
+  }
+
+  let key_column = encode_key_column(edits.key, edits.writes.len())?
+  let insert_column = encode_uleb(edits.writes.len())?
+  let action_column = encode_rle(actions, false)?
+  let value_meta_column = encode_rle(metas, false)?
+  let raw_values = bytes.concat(value_parts)
+  let predecessor_count_column = encode_rle(predecessor_counts, false)?
+  let predecessor_actor_column = encode_rle(predecessor_actors, false)?
+  let predecessor_counter_column = encode_rle(predecessor_deltas, true)?
+  let columns: List[Column] = collect {
+    yield Column(COL_KEY_STRING, key_column)
+    yield Column(COL_INSERT, insert_column)
+    yield Column(COL_ACTION, action_column)
+    yield Column(COL_VALUE_META, value_meta_column)
+    yield Column(COL_VALUE, raw_values) unless raw_values.is_empty()
+    yield Column(COL_PRED_COUNT, predecessor_count_column)
+    if ! predecessor_actors.is_empty() {
+      yield Column(COL_PRED_ACTOR, predecessor_actor_column)
+      yield Column(COL_PRED_COUNTER, predecessor_counter_column)
+    }
+  }
+
+  var body_parts: List[Bytes] = [
+    encode_uleb(spec.dependencies.len())?,
+    @dependency_parts,
+    bytes.from_ints([1, spec.actor])?,
+    encode_uleb(spec.seq)?,
+    encode_uleb(start_op)?,
+    encode_sleb(spec.timestamp)?,
+    encode_uleb(0)?,
+    encode_uleb(0)?,
+    encode_uleb(columns.len())?,
+  ]
+  for column in columns {
+    body_parts += [encode_uleb(column.spec)?, encode_uleb(column.data.len())?]
+  }
+
+  for column in columns {
+    body_parts += [column.data]
+  }
+
+  let body = bytes.concat(body_parts)
+  let payload = bytes.concat([bytes.from_ints([1])?, encode_uleb(body.len())?, body])
+  let checksum = hex_bytes(chunk_digest(payload).byte_slice(0, 8), 4)?
+  let magic = bytes.from_ints([133, 111, 74, 131])?
+  let chunk = bytes.concat([magic, checksum, payload])
+  return Err(error.failure("change limit exceeded")) when chunk.len() > MAX_CHANGE_BYTES
+  let _ = decode(chunk)?
+  Ok(chunk)
+}
+
+## Encode a new single-actor first change assigning one root map string.
+export pure encode_first(actor: Int, key: Str, value: Str, timestamp: Int) -> Result[Bytes, Error] {
+  encode(
+    ChangeSpec(
+      actor:,
+      seq: 1,
+      timestamp:,
+      dependencies: [],
+      edits: ScalarEdits(key:, writes: [document.Write(actor:, counter: 1, value:, predecessors: [])]),
+    ),
+  )
+}
+
+## Encode an overwrite of a single-write scalar map change from the same actor.
+## The new change depends on the previous chunk hash, continues the actor
+## sequence and replaces the previous write with one predecessor reference.
+export pure encode_overwrite(previous: Bytes, actor: Int, value: Str, timestamp: Int) -> Result[Bytes, Error] {
+  let decoded = decode(previous)?
+  if let .SetValues(edits) = decoded.operation {
+    return Err(error.failure("unsupported multiple actors")) when decoded.actor != actor
+    return Err(error.failure("unsupported overwrite source")) when edits.writes.len() != 1
+    let prior = edits.writes[0]
+    return Err(error.failure("unsupported multiple actors")) when prior.actor != decoded.actor
+    let next_counter = add_checked(prior.counter, 1)?
+    let next_seq = add_checked(decoded.seq, 1)?
+    encode(
+      ChangeSpec(
+        actor:,
+        seq: next_seq,
+        timestamp:,
+        dependencies: [decoded.hash],
+        edits: ScalarEdits(
+          key: edits.key,
+          writes: [
+            document.Write(
+              actor:,
+              counter: next_counter,
+              value:,
+              predecessors: [
+                document.Id(actor: decoded.actor, counter: prior.counter),
+              ],
+            ),
+          ],
+        ),
+      ),
+    )
+  } else {
+    Err(error.failure("unsupported overwrite source"))
+  }
 }
 
 pure depends_on(target: Str, start: List[Str], changes: Map[ChangeRecord]) -> Bool {

@@ -486,3 +486,234 @@ test reject_unsupported_list_formats { |ctx|
   assert inserted(change.decode(missing_parent)?)?.inserts[0].after == document.Id(actor: 5, counter: 1)
   assert change.import_change(siblings, missing_parent) is Err(_)
 }
+
+test encode_matches_reference_fixtures { |ctx|
+  let timestamp = 1760000000
+  let first = (ctx.core_dir / p"fixtures/changes/single_first.bin").read_bytes()?
+  let second = (ctx.core_dir / p"fixtures/changes/single_second.bin").read_bytes()?
+  let blank = (ctx.core_dir / p"fixtures/changes/blank.bin").read_bytes()?
+  let branch_left = (ctx.core_dir / p"fixtures/changes/branch_left.bin").read_bytes()?
+  let branch_right = (ctx.core_dir / p"fixtures/changes/branch_right.bin").read_bytes()?
+  let multi = (ctx.core_dir / p"fixtures/changes/multi.bin").read_bytes()?
+  let x_left = (ctx.core_dir / p"fixtures/changes/concurrent_x_left.bin").read_bytes()?
+  let y_left = (ctx.core_dir / p"fixtures/changes/concurrent_y_left.bin").read_bytes()?
+  assert change.encode_first(1, "x", "first", timestamp)? == first
+  assert change.encode_first(2, "x", "second", timestamp)? == second
+  assert change.encode_first(1, "x", "", timestamp)? == blank
+  assert change.encode_first(1, "x", "x-left", timestamp)? == x_left
+  assert change.encode_first(3, "y", "y-left", timestamp)? == y_left
+  assert change.encode_overwrite(first, 1, "left", timestamp)? == branch_left
+  assert change.encode_overwrite(second, 2, "right", timestamp)? == branch_right
+  let first_decoded = change.decode(first)?
+  let multi_spec = change.ChangeSpec(
+    actor: 1,
+    seq: 2,
+    timestamp:,
+    dependencies: [first_decoded.hash],
+    edits: change.ScalarEdits(
+      "x",
+      [
+        document.Write(actor: 1, counter: 2, value: "b", predecessors: [document.Id(actor: 1, counter: 1)]),
+        document.Write(actor: 1, counter: 3, value: "c", predecessors: [document.Id(actor: 1, counter: 2)]),
+      ],
+    ),
+  )
+  assert change.encode(multi_spec)? == multi
+}
+
+test encode_roundtrip_and_overwrite_chain {
+  let timestamp = 42
+  let first = change.encode_first(7, "label", "one", timestamp)?
+  let second = change.encode_overwrite(first, 7, "two", timestamp)?
+  let third = change.encode_overwrite(second, 7, "three", timestamp)?
+  let state = change.import_changes(change.empty(), [first, second, third])?
+  let doc = change.register(state, "label")
+  assert document.conflicts(doc).len() == 1
+  assert document.winner(doc)?.value == "three"
+  assert change.decode(second)?.dependencies == [change.decode(first)?.hash]
+  assert change.decode(third)?.dependencies == [change.decode(second)?.hash]
+  assert change.encode_first(7, "label", "one", timestamp)? == first
+  let utf8 = change.encode_first(9, "clé", "café", timestamp)?
+  let utf8_decoded = change.decode(utf8)?
+  assert scalar(utf8_decoded)?.key == "clé"
+  assert scalar(utf8_decoded)?.writes[0].value == "café"
+  let utf8_state = change.import_change(change.empty(), utf8)?
+  assert document.winner(change.register(utf8_state, "clé"))?.value == "café"
+  let multi_first = change.encode_first(4, "k", "a", timestamp)?
+  let multi_spec = change.ChangeSpec(
+    actor: 4,
+    seq: 2,
+    timestamp:,
+    dependencies: [change.decode(multi_first)?.hash],
+    edits: change.ScalarEdits(
+      "k",
+      [
+        document.Write(actor: 4, counter: 2, value: "bb", predecessors: [document.Id(actor: 4, counter: 1)]),
+        document.Write(actor: 4, counter: 3, value: "ccc", predecessors: [document.Id(actor: 4, counter: 2)]),
+      ],
+    ),
+  )
+  let multi = change.encode(multi_spec)?
+  let multi_decoded = change.decode(multi)?
+  assert scalar(multi_decoded)?.writes[0].value == "bb"
+  assert scalar(multi_decoded)?.writes[1].value == "ccc"
+  let multi_state = change.import_changes(change.empty(), [multi_first, multi])?
+  assert document.winner(change.register(multi_state, "k"))?.value == "ccc"
+}
+
+test reject_invalid_encode_inputs { |ctx|
+  let timestamp = 0
+  let write = document.Write(actor: 1, counter: 1, value: "v", predecessors: [])
+  let valid = change.ChangeSpec(
+    actor: 1,
+    seq: 1,
+    timestamp:,
+    dependencies: [],
+    edits: change.ScalarEdits("x", [write]),
+  )
+  assert change.encode(valid)?.is_empty() == false
+  assert change.encode_first(-1, "x", "v", timestamp) is Err(_)
+  assert change.encode_first(256, "x", "v", timestamp) is Err(_)
+  assert change.encode(change.ChangeSpec(actor: 1, seq: 0, timestamp:, dependencies: [], edits: valid.edits)) is Err(_)
+  assert change.encode(
+    change.ChangeSpec(actor: 1, seq: 1, timestamp:, dependencies: [], edits: change.ScalarEdits("x", [])),
+  ) is Err(_)
+  let multi_actor = document.Write(actor: 2, counter: 2, value: "v", predecessors: [document.Id(actor: 1, counter: 1)])
+  assert change.encode(
+    change.ChangeSpec(
+      actor: 1,
+      seq: 1,
+      timestamp:,
+      dependencies: [],
+      edits: change.ScalarEdits("x", [write, multi_actor]),
+    ),
+  ) is Err(_)
+  let gap = document.Write(actor: 1, counter: 3, value: "v", predecessors: [document.Id(actor: 1, counter: 1)])
+  assert change.encode(
+    change.ChangeSpec(actor: 1, seq: 1, timestamp:, dependencies: [], edits: change.ScalarEdits("x", [write, gap])),
+  ) is Err(_)
+  let zero = document.Write(actor: 1, counter: 0, value: "v", predecessors: [])
+  assert change.encode(
+    change.ChangeSpec(actor: 1, seq: 1, timestamp:, dependencies: [], edits: change.ScalarEdits("x", [zero])),
+  ) is Err(_)
+  let self_pred = document.Write(actor: 1, counter: 2, value: "v", predecessors: [document.Id(actor: 1, counter: 2)])
+  assert change.encode(
+    change.ChangeSpec(
+      actor: 1,
+      seq: 2,
+      timestamp:,
+      dependencies: [],
+      edits: change.ScalarEdits("x", [write, self_pred]),
+    ),
+  ) is Err(_)
+  let foreign_pred = document.Write(
+    actor: 1,
+    counter: 2,
+    value: "v",
+    predecessors: [document.Id(actor: 2, counter: 1)],
+  )
+  assert change.encode(
+    change.ChangeSpec(
+      actor: 1,
+      seq: 2,
+      timestamp:,
+      dependencies: [],
+      edits: change.ScalarEdits("x", [write, foreign_pred]),
+    ),
+  ) is Err(_)
+  let repeated = document.Write(
+    actor: 1,
+    counter: 3,
+    value: "v",
+    predecessors: [document.Id(actor: 1, counter: 1), document.Id(actor: 1, counter: 1)],
+  )
+  assert change.encode(
+    change.ChangeSpec(
+      actor: 1,
+      seq: 2,
+      timestamp:,
+      dependencies: [],
+      edits: change.ScalarEdits("x", [write, repeated]),
+    ),
+  ) is Err(_)
+  let descending = document.Write(
+    actor: 1,
+    counter: 4,
+    value: "v",
+    predecessors: [document.Id(actor: 1, counter: 3), document.Id(actor: 1, counter: 1)],
+  )
+  let three = document.Write(actor: 1, counter: 2, value: "v", predecessors: [document.Id(actor: 1, counter: 1)])
+  let another = document.Write(actor: 1, counter: 3, value: "v", predecessors: [document.Id(actor: 1, counter: 2)])
+  assert change.encode(
+    change.ChangeSpec(
+      actor: 1,
+      seq: 2,
+      timestamp:,
+      dependencies: [],
+      edits: change.ScalarEdits("x", [three, another, descending]),
+    ),
+  ) is Err(_)
+  assert change.encode(
+    change.ChangeSpec(actor: 1, seq: 1, timestamp:, dependencies: ["00"], edits: valid.edits),
+  ) is Err(_)
+  let bad_dependency = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+  assert change.encode(
+    change.ChangeSpec(actor: 1, seq: 1, timestamp:, dependencies: [bad_dependency], edits: valid.edits),
+  ) is Err(_)
+  let dependencies: List[Str] = collect {
+    var di = 0
+    while di < 1025 {
+      yield "0000000000000000000000000000000000000000000000000000000000000000"
+      di = di + 1
+    }
+  }
+  assert change.encode(
+    change.ChangeSpec(actor: 1, seq: 1, timestamp:, dependencies:, edits: valid.edits),
+  ) is Err(_)
+  let writes: List[document.Write] = collect {
+    var wi = 0
+    while wi < 257 {
+      yield document.Write(actor: 1, counter: wi + 1, value: "v", predecessors: [])
+      wi = wi + 1
+    }
+  }
+  assert change.encode(
+    change.ChangeSpec(
+      actor: 1,
+      seq: 1,
+      timestamp:,
+      dependencies: [],
+      edits: change.ScalarEdits(key: "x", writes:),
+    ),
+  ) is Err(_)
+  let huge = collect {
+    var hi = 0
+    while hi < 4097 {
+      yield "x"
+      hi = hi + 1
+    }
+  }
+  var oversized = ""
+  for part in huge {
+    oversized = oversized + part
+  }
+
+  assert change.encode_first(1, "x", oversized, timestamp) is Err(_)
+  assert change.encode_first(1, oversized, "v", timestamp) is Err(_)
+  var exact = ""
+  while exact.byte_len() < 4096 {
+    exact = exact + "x"
+  }
+
+  let exact_bytes = change.encode_first(1, exact, exact, timestamp)?
+  let exact_decoded = change.decode(exact_bytes)?
+  assert scalar(exact_decoded)?.key == exact
+  assert scalar(exact_decoded)?.writes[0].value == exact
+  let first = (ctx.core_dir / p"fixtures/changes/single_first.bin").read_bytes()?
+  let create = (ctx.core_dir / p"fixtures/changes/list_create.bin").read_bytes()?
+  let multi = (ctx.core_dir / p"fixtures/changes/multi.bin").read_bytes()?
+  assert change.encode_overwrite(first, 2, "left", timestamp) is Err(_)
+  assert change.encode_overwrite(multi, 1, "left", timestamp) is Err(_)
+  assert change.encode_overwrite(create, 5, "left", timestamp) is Err(_)
+  assert change.encode_overwrite(bytes.from_text("bad"), 1, "left", timestamp) is Err(_)
+}
