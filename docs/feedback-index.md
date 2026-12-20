@@ -22,11 +22,11 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-6 | No task/channel/shared-mutable-state primitive (`par-map` only, captured writes rejected) | xnats | missing primitive | high | — | recorded, unfiled |
 | FB-7 | No HTTP/2 substrate in XSH (`net` is HTTP/1.1 + raw TCP) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
-| FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | candidate passes validator without rebinding |
+| FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | merged, release qualification pending |
 | FB-10 | Explicit call plus implicit invocation of main, top level runs once | xnats | usage | closed | — | withdrawn after control run |
-| FB-11 | Qualified enum pattern with two bindings | xgrpc, xwasm | tooling | medium | XSH grammar | current productions exclude multiple qualified bindings |
+| FB-11 | Qualified enum pattern with two bindings | xgrpc, xwasm | tooling | medium | [XSH #931](https://github.com/laputa-systems/xsh/pull/931) | grammar and parser candidate passes |
 | FB-12 | `?`/`??` and error-family strictness friction; `with` requires `fs` effect | xnats, xpg, xwasm | tooling | low | — | recorded, unfiled |
-| FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | candidate passes corrected probe |
+| FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | merged, release qualification pending |
 | FB-14 | Only `recv` lacks explicit timeout-0 poll wording. `accept` and EOF are documented | xnats | docs | medium | — | recorded, unfiled |
 
 ## Release comparison on Linux arm64 musl
@@ -90,7 +90,15 @@ implicit lift also remains outside the demonstrated fix.
 For FB-11 both qualified productions in
 [the grammar](https://github.com/laputa-systems/xsh/blob/16dc0dd38f8d2a865b648c254f0ea37e50b0c971/formal/Xsh/Syntax/Grammar/Productions.lean#L3253-L3262)
 and [the parser](https://github.com/laputa-systems/xsh/blob/16dc0dd38f8d2a865b648c254f0ea37e50b0c971/src/syntax/parser/pattern.rs#L488) admit one binding.
-Extending this syntax requires a language decision.
+The owner approved the extension. The #931 candidate at `bfd33d594`
+shares the constructor pattern parser and updates both Lean productions.
+The pair example now runs. Three bindings still fail arity checking.
+
+The owner also approved generic binary conversion work. Testing the
+FB-3 candidate against the two wire libraries exposed the same wrong
+decimal constant in both the native Protobuf test and its encoder.
+The [packed Go golden](../projects/xgrpc/dev/oracle/float_boundary_test.go)
+now covers both signs of binary32 overflow.
 
 ## Producer review order
 

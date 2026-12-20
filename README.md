@@ -47,12 +47,12 @@ Foreign tools stay outside the production import path.
 
 | Lane | Native tests | Comparison |
 |---|---:|---|
-| [xnats](projects/xnats/PARITY.md) | 40 | Pinned nats-server and nats.go, including queues, request/reply and a stalled subscriber |
-| [xarrow](projects/xarrow/PARITY.md) | 67 | Five primitive columns in both directions with PyArrow 26.0.1, plus sliced input batches |
-| [xgrpc](projects/xgrpc/PARITY.md) | 40 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries, no RPC transport |
-| [xpg](projects/xpg/PARITY.md) | 16 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of multiple results and error recovery on 20devel |
+| [xnats](projects/xnats/PARITY.md) | 51 | Pinned nats-server and nats.go, including delivery limits, queues, request/reply and a stalled subscriber |
+| [xarrow](projects/xarrow/PARITY.md) | 69 | Five primitive columns in both directions with PyArrow 26.0.1, including nullable sliced multi-batch streams |
+| [xgrpc](projects/xgrpc/PARITY.md) | 47 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries and descriptor metadata, no RPC transport |
+| [xpg](projects/xpg/PARITY.md) | 23 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of nullable bound parameters, multiple results and error recovery on 20devel |
 | [xwasm](projects/xwasm/PARITY.md) | 142 | Two official memory bounds, 68 WAT validation cases and select execution with pinned WABT |
-| [xcrdt](projects/xcrdt/PARITY.md) | 17 | 12 Automerge 3.6.0 change fixtures, keyed conflicts, dependencies, actor forks and replay |
+| [xcrdt](projects/xcrdt/PARITY.md) | 25 | 16 Automerge 3.6.0 change fixtures, keyed conflicts, concurrent list inserts, dependencies, actor forks and replay |
 | [xical](projects/xical/PARITY.md) | 31 | Pinned libical, 11 serialized content lines, five malformed cases and 33 recurrence instants |
 | [xgeo](projects/xgeo/PARITY.md) | 13 | H3 C, 3,968 IDs, 65,385 resolution-zero points and ten great-circle pairs |
 
