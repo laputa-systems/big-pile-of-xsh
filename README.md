@@ -26,7 +26,7 @@ Foreign tools stay outside the production import path.
 | Lane | Native tests | Comparison |
 |---|---:|---|
 | [xnats](projects/xnats/PARITY.md) | 40 | Pinned nats-server and nats.go, including queues, request/reply and a stalled subscriber |
-| [xarrow](projects/xarrow/PARITY.md) | 65 | Five primitive columns in both directions with PyArrow 26.0.1, plus sliced input batches |
+| [xarrow](projects/xarrow/PARITY.md) | 66 | Five primitive columns in both directions with PyArrow 26.0.1, plus sliced input batches |
 | [xgrpc](projects/xgrpc/PARITY.md) | 40 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries, no RPC transport |
 | [xpg](projects/xpg/PARITY.md) | 16 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of multiple results and error recovery on 20devel |
 | [xwasm](projects/xwasm/PARITY.md) | 76 | Two official memory bounds, 11 load/store and 15 local cases, plus select execution with pinned WABT |

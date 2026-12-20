@@ -1,4 +1,6 @@
 ##! Low-level little-endian integer and IEEE-754 binary64 codecs for xarrow.
+use bytes
+
 ## Floor division (round toward negative infinity).
 export pure floor_div(a: Int, b: Int) -> Int {
   let q = a / b
@@ -262,49 +264,7 @@ export pure float_to_bits_i64(value: Float) -> Result[Int, Error] {
 
 ## Convert an IEEE-754 binary64 bit pattern (signed Int) back to a Float.
 export pure bits_to_float_i64(bits: Int) -> Result[Float, Error] {
-  let sign = if bits < 0 { 1 } else { 0 }
-  let exp_field = floor_div(bits, 4503599627370496) |> mod_floor(_, 2048)
-  let frac = mod_floor(bits, 4503599627370496)
-  if exp_field == 2047 {
-    guard frac == 0 else {
-      return Ok(0.0 / 0.0)
-    }
-
-    return Ok(-1.0 / 0.0) when sign == 1
-
-    return Ok(1.0 / 0.0)
-  }
-
-  var value = 0.0
-  if exp_field == 0 {
-    value = frac.float()
-    var i = 0
-    while i < 1074 {
-      value = value / 2.0
-      i = i + 1
-    }
-  } else {
-    value = 1.0 + frac.float() / 4503599627370496.0
-    var shift = exp_field - 1023
-    var i = 0
-    if shift >= 0 {
-      while i < shift {
-        value = value * 2.0
-        i = i + 1
-      }
-    } else {
-      while i < -shift {
-        value = value / 2.0
-        i = i + 1
-      }
-    }
-  }
-
-  if sign == 1 {
-    Ok(-value)
-  } else {
-    Ok(value)
-  }
+  unpack_float64_le(pack_int64_le(bits)?, 0)
 }
 
 ## Pack a Float as little-endian binary64 bytes.
@@ -315,8 +275,7 @@ export pure pack_float64_le(value: Float) -> Result[Bytes, Error] {
 
 ## Read a little-endian binary64 Float at offset.
 export pure unpack_float64_le(data: Bytes, offset: Int) -> Result[Float, Error] {
-  let bits = unpack_int64_le(data, offset)?
-  bits_to_float_i64(bits)
+  bytes.unpack_float(data, offset, "binary64", "little")
 }
 
 ## Encode a validity bitmap: bit i is 1 when valid[i] is true.

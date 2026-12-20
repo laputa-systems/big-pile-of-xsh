@@ -10,7 +10,7 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 |---|---------|-----------|--------|----------|
 | 1 | int32 array, validity, little-endian | yes | done | `tests/t_ipc.xsh::roundtrip_int32_with_nulls`, `tests/t_codec.xsh` |
 | 2 | int64 array, validity, extremes (min/max) | yes | done | `roundtrip_int64_extremes`, `int64_min/max` |
-| 3 | float64 array, validity, IEEE-754 incl. ±inf, NaN, −0.0, subnormal | yes | done | `tests/t_floats.xsh` (10 vectors), `roundtrip_float64_values` |
+| 3 | float64 array, validity, IEEE-754 incl. ±inf, NaN, −0.0, subnormal | yes | done | `tests/t_floats.xsh` and `tests/t_codec.xsh`, `roundtrip_float64_values` |
 | 4 | bool array, validity | yes | done | `roundtrip_bool_and_utf8` |
 | 5 | utf8 array, validity, int32 offsets + data | yes | done | `roundtrip_bool_and_utf8`, golden fixture buffers 5–6 |
 | 6 | Schema metadata (FlatBuffers `Schema`/`Field`/`Int`/`FloatingPoint`/`Utf8`/`Bool`) | yes | done | `schema_roundtrip_preserves_fields`; independent Python decode |
@@ -40,3 +40,33 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 ## Deficiencies found
 
 See `FEEDBACK.md` (6 findings, all reproduced with minimal XSH probes). Most impactful for this lane: `bytes.pack_le`/`unpack_le` are unsigned-only (no signed overload), there is no float packing API, no shift/bitwise operators on `Int`, and no mutable `Bytes` — the codec therefore builds bytes from `List[Int]` via `bytes.from_ints` and packs IEEE-754 binary64 by hand.
+
+## Binary64 decode comparison
+
+Use Python `struct.pack("<Q", (s << 63) | (e << 52) | f)` in nested loops
+over both signs, all 2,048 exponent fields and fractions 0, 1 and
+2⁵² − 1. Concatenate in that order. Place either `src/codec.xsh` at
+`320f56e` or the current module beside this script as `localcodec.xsh`.
+
+```xsh
+use localcodec
+
+cli main(input: Path) [fs, error] {
+  let data = input.read_bytes()?
+  var pos = 0
+  while pos < data.len() {
+    let v = localcodec.unpack_float64_le(data, pos)?
+    print f"{v}"
+    pos += 8
+  }
+}
+```
+
+Alternate old/new then new/old for five pairs using the locked tools,
+prepared cache off and `/usr/bin/time -l xsh probe.xsh input > output`.
+Compare each output byte for byte. Parse each line with Python `float`
+and compare `struct.pack("<d", value)` to the input bytes, comparing
+NaNs by class only. Both versions matched all 12,288 values. On a busy
+M5 Max median retired instructions fell from 31.93 billion to 506 million.
+The process includes startup and decimal output. This exponent sweep
+does not estimate throughput for typical Arrow tables.

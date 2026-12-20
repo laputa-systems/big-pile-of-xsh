@@ -47,3 +47,14 @@ test float64_large_roundtrip {
   let v = xcodec.unpack_float64_le(b, 0)?
   assert v == 123456.789
 }
+
+test binary64_reads_respect_offset_and_bounds {
+  let data = bytes.from_ints([9, 255, 255, 255, 255, 255, 255, 239, 127])?
+  assert xcodec.unpack_float64_le(data, 1)? == 1.7976931348623157e308
+  assert xcodec.unpack_float64_le(data, -1) is Err(_)
+  assert xcodec.unpack_float64_le(data, 2) is Err(_)
+  assert xcodec.bits_to_float_i64(4503599627370495)? == 2.225073858507201e-308
+  assert xcodec.bits_to_float_i64(-4503599627370496)? == -1.0 / 0.0
+  let negative_zero = xcodec.bits_to_float_i64(-9223372036854775807 - 1)?
+  assert 1.0 / negative_zero < 0.0
+}

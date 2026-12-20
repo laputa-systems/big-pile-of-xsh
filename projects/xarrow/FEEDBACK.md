@@ -16,7 +16,7 @@ All findings below were reproduced against the pinned toolchain (`release-8a71ca
 - **Observed:** only `bytes.unpack_float` exists. There is no way to serialize a `Float` without computing its IEEE-754 bit pattern by hand.
 - **Repro:** `bytes.pack_float(...)` → `unknown method/function` at check time; the only float→bytes path is `float_to_bits_i64` + `pack_int64_le` in `src/codec.xsh`.
 - **Classification:** feature gap, severity: high for binary formats.
-- **Workaround:** hand-rolled binary64 encoder/decoder with exact subnormal/inf/NaN/−0.0 handling, verified against 20 Python-`struct` vectors (`tests/t_floats.xsh`).
+- **Workaround:** only the encoder still constructs the binary64 representation. The reader uses `bytes.unpack_float`. See the differential workload in `PARITY.md`. Remove the encoder when a qualified packing API covers the same vectors.
 
 ## 3. No shift or bitwise operators on `Int`
 
