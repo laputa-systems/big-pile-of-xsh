@@ -24,4 +24,8 @@ test golden_stream_matches_fixture { |ctx|
   let fixture = (ctx.core_dir / p"fixtures/expected_stream.hex").read_text()?
   let expected_hex = fixture.trim()
   assert stream_value.hex() == expected_hex
+  let reference = (ctx.core_dir / p"fixtures/pyarrow.stream").read_bytes()?
+  let decoded = ipc.read_stream(reference)?
+  assert decoded.fields == fields
+  assert decoded.batches == [batch]
 }

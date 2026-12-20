@@ -16,24 +16,24 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 | 6 | Schema metadata (FlatBuffers `Schema`/`Field`/`Int`/`FloatingPoint`/`Utf8`/`Bool`) | yes | done | `schema_roundtrip_preserves_fields`; independent Python decode |
 | 7 | RecordBatch metadata (`FieldNode`/`Buffer` structs, pre-order buffers) | yes | done | golden fixture; `fixtures/verify.py` asserts nodes/buffers |
 | 8 | IPC stream framing (continuation `0xFFFFFFFF`, LE length, 8-byte padding, `bodyLength`) | yes | done | `schema_message_framing`, `verify.py` framing checks |
-| 9 | IPC stream writer (schema + batches) | yes | done | `write_stream`, golden fixture SHA-256 `786bc308…` |
+| 9 | IPC stream writer (schema + batches) | yes | done | `write_stream`, golden fixture SHA-256 `ca7a47f2…` |
 | 10 | IPC stream reader (independent re-parse, bounds-checked) | yes | done | `read_stream`, `read_stream_rejects_*` |
 | 11 | Slicing (column and batch) | yes | done | `tests/t_types.xsh::slice_*` |
 | 12 | Null handling (null_count, bitmap omission avoided — bitmap always written) | yes | done | all round-trips; `validity_roundtrip` |
 | 13 | sum (int, overflow-checked) / count_non_null | yes | done | `sum_int64_*`, `column_null_count_and_non_null` |
 | 14 | Empty batch, all-null column, multiple batches | yes | done | `roundtrip_empty_batch`, `roundtrip_all_null_column`, `roundtrip_multiple_batches` |
 | 15 | Invalid input rejection (bad continuation, truncation, node/buffer mismatch) | yes | done | `read_stream_rejects_*`, `write_rejects_invalid_batch` |
-| 16 | Cross-language oracle (PyArrow / arrow-rs reading XSH-written IPC) | yes (L1 goal) | **blocker** | No PyArrow (no `pip`), no cached arrow crates, no offline arrow-rs build admitted. Qualified instead against pinned spec text + independent Python decoder (`fixtures/verify.py`). See below. |
+| 16 | Cross-language stream | yes | partial | PyArrow 26.0.1 reads and validates the XSH stream. XSH reads the PyArrow fixture. Tip and arrow-rs unverified. |
 | 17 | arrow-testing corpus | L2 | deferred | Pin recorded; corpus not vendored (needs offline fetch/build decision). |
 | 18 | Parquet, unions, compression, dictionaries, nested/temporal | no | excluded | Recorded as L2+ scope, not claimed. |
 
 ## Verification summary
 
 - `.tools/xsht check` on the lane: clean (9 files).
-- `.tools/xsht test`: **49 passed, 0 failed, 0 skipped** (t_codec 18, t_floats 6, t_ipc 13, t_types 11, t_golden 1).
+- Native tests include five primitive types and nullable fields in the same reference batch.
 - Independent oracle: `fixtures/verify.py` (Python stdlib only, written from the pinned `.fbs`/spec text, not from XSH code) decodes `fixtures/expected_stream.hex` and asserts schema fields, node/buffer metadata, and every body buffer byte (validity bits, int/float encodings, Utf8 offsets/data, bool/int64 extremes). `tests/t_golden.xsh` regenerates the stream with the XSH writer and compares its hex to the checked-in fixture byte-for-byte.
-- No foreign oracle binary was run. This is the honest L1 qualification boundary: layout is spec-verified, not foreign-implementation-verified. Do not claim PyArrow/arrow-rs interop until an admitted oracle is built and run.
-- `tests/t_ipc.xsh::decode_utf8_rejects_invalid_offsets_for_null_values` checks that null rows cannot hide offsets beyond the data buffer. PyArrow is unavailable in the current Python environment; bidirectional independent IPC qualification remains open.
+- `fixtures/interop.py` checks schema and every value, then independently builds a matching batch. The 800-byte reference stream uses an EOS marker and omitted validity buffers. The native golden test compares both schema and values. This exposed an extra union table, incorrect field and alignment offsets, missing empty type vtables, unpadded metadata length and byte-wide boolean storage.
+- `tests/t_ipc.xsh` rejects out-of-range UTF-8 offsets even for null rows.
 
 ## Deficiencies found
 

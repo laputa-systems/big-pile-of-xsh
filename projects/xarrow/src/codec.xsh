@@ -117,11 +117,6 @@ export pure pack_i16_le(value: Int) -> Result[Bytes, Error] {
   bytes.from_ints(out)
 }
 
-## Pack a boolean as one byte (0 or 1).
-export pure pack_bool(value: Bool) -> Result[Bytes, Error] {
-  bytes.from_ints(if value { [1] } else { [0] })
-}
-
 ## Read a little-endian unsigned 32-bit integer at offset.
 export pure unpack_u32_le(data: Bytes, offset: Int) -> Result[Int, Error] {
   if offset < 0 or offset + 4 > data.len() {

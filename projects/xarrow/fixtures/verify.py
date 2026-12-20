@@ -66,9 +66,8 @@ def main():
     root = u32(meta, 0)
     assert struct.unpack('<h', meta[field(meta, root, 0):field(meta, root, 0) + 2])[0] == 4, "version != V5"
     assert struct.unpack('<h', meta[field(meta, root, 1):field(meta, root, 1) + 2])[0] == 1, "not a Schema"
-    hdr = resolve(meta, root, 2)
-    schema = resolve(meta, hdr, 1)
-    vec = resolve(meta, schema, 0)
+    schema = resolve(meta, root, 2)
+    vec = resolve(meta, schema, 1)
     expected = [("id", 2, 32, True), ("score", 3, None, True), ("name", 5, None, True),
                 ("active", 6, None, True), ("big", 2, 64, True)]
     assert u32(meta, vec) == len(expected), "schema field count"
@@ -90,8 +89,7 @@ def main():
     root2 = u32(meta2, 0)
     assert struct.unpack('<h', meta2[field(meta2, root2, 1):field(meta2, root2, 1) + 2])[0] == 3
     blen = i64(meta2, field(meta2, root2, 3))
-    hdr2 = resolve(meta2, root2, 2)
-    rb = resolve(meta2, hdr2, 1)
+    rb = resolve(meta2, root2, 2)
     assert i64(meta2, field(meta2, rb, 0)) == 3
     nodes = resolve(meta2, rb, 1)
     bufs = resolve(meta2, rb, 2)
@@ -102,7 +100,7 @@ def main():
     body = data[body_start:body_start + blen]
     assert len(body) == blen == 136
     exp_bufs = [(0, 1), (8, 12), (24, 1), (32, 24), (56, 1), (64, 16), (80, 5),
-                (88, 1), (96, 3), (104, 1), (112, 24)]
+                (88, 1), (96, 1), (104, 1), (112, 24)]
     for k, (o, l) in enumerate(exp_bufs):
         assert (i64(meta2, bufs + 4 + k * 16), i64(meta2, bufs + 4 + k * 16 + 8)) == (o, l), k
     assert body[0] == 0b101 and body[24] == 0b011 and body[56] == 0b101
@@ -110,7 +108,7 @@ def main():
     assert body[32:40] == struct.pack('<d', 1.5) and body[40:48] == struct.pack('<d', 2.5)
     assert [i32(body, 64 + 4 * k) for k in range(4)] == [0, 2, 2, 5]
     assert body[80:85] == b'abcde'
-    assert body[88] == 0b111 and list(body[96:99]) == [1, 0, 1]
+    assert body[88] == 0b111 and body[96] == 0b101
     assert i64(body, 112) == -9223372036854775808 and i64(body, 128) == 9223372036854775807
     assert body_start + blen == len(data)
     print("record batch OK; independent decode PASSED")

@@ -329,3 +329,15 @@ export pure fb_finish(builder: FbBuilder) -> Result[Bytes, Error] {
 
   bytes.from_ints(buf)
 }
+
+## Read a one-byte union discriminator.
+export pure fb_u8_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int, Error] {
+  let slot = fb_table_field(data, table_pos, field_id)?
+  if slot == null {
+    Ok(0)
+  } else if let value = data.byte_at(slot) {
+    Ok(value)
+  } else {
+    Err(error.failure("truncated union discriminator"))
+  }
+}
