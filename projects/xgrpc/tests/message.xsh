@@ -133,3 +133,10 @@ test empty_message_and_mismatched_descriptor {
   let bad = message.Entry(message.FieldDesc(1, "id", .StrKind), .Text("wrong"))
   assert message.encode(schema, [bad]) is Err(_)
 }
+
+test packed_input_ignores_encoding_preference {
+  let field = message.FieldDesc(10, "public_dependency", .Int32, true)
+  let schema = message.Schema("FileDescriptorProto", [field])
+  let decoded = message.decode(schema, bytes.from_ints([82, 2, 1, 2, 80, 3])?)?
+  assert decoded.values == [message.Entry(field, .Repeated([.Number(1), .Number(2)])), message.Entry(field, .Number(3))]
+}

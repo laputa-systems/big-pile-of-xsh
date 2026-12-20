@@ -390,7 +390,7 @@ export pure decode(schema: Schema, data: Bytes) -> Result[Decoded, MessageError]
 
 pure decode_field_value(field: FieldDesc, raw: wire.Field) -> Result[Value, MessageError] {
   let wire_type = wire.wire_type_of(raw.wire)
-  return decode_packed(field, raw) when field.repeated and field.packed and wire_type == 2
+  return decode_packed(field, raw) when field.repeated and expected_wire(field.kind) == 0 and wire_type == 2
 
   if wire_type != expected_wire(field.kind) {
     fail .WrongWireType(field: field.name, expected: expected_wire(field.kind), actual: wire_type)

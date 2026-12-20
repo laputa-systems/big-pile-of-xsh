@@ -18,7 +18,8 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 | float (binary32) / double (binary64), incl. NaN/±inf/−0.0/subnormals | done | tests/wire.xsh: float_roundtrips; probe-verified NaN/inf/5e-324 |
 | enum (int32 semantics) | done | tests/message.xsh: encode_decode_roundtrip_all_kinds |
 | Nested messages | done (opaque payload) | encode stores payload Bytes; decode returns Message(Bytes). Typed nested decode needs a sub-schema — deferred. |
-| Repeated, packed + unpacked | done | tests/message.xsh: packed_and_unpacked_decode_identically |
+| Repeated varints, packed + unpacked | partial | tests/message.xsh: mixed packed and unpacked forms, including descriptors preferring unpacked; Go v1.36.12 oracle |
+| Repeated fixed-width packed fields | missing | packed fixed-width decoding is not implemented |
 | Unknown fields | done (preserved in `Decoded.unknown`) | tests/message.xsh: unknown_fields_are_preserved_not_dropped |
 | Field order freedom | done | tests/message.xsh: field_order_is_not_significant |
 | Duplicate singular field | last scalar wins, opaque nested payloads concatenate | tests/message.xsh `duplicate_singular_last_wins`, `duplicate_nested_merges_payloads` |
