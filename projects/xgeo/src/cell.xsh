@@ -13,7 +13,9 @@ export type Cell = {resolution: Int, base: Int, digits: List[Int]}
 const TWO_PI = 6.28318530717958647692528676655900576839433
 const EPSILON = 0.0000000000000001
 const M_RSIN60 = 1.1547005383792515290182975610039149112953
+const M_SQRT3_2 = 0.8660254037844386467637231707529361834714
 const INV_RES0_U_GNOMONIC = 2.61803398874989588842
+const RES0_U_GNOMONIC = 0.38196601125010500003
 
 # Icosahedron face centers and the class-II axis azimuth per face, derived from
 # the pinned H3 faceijk.c. The resolution-0 base cell lookup has three nine-entry
@@ -126,6 +128,134 @@ const FACE_IJK_BASE_CELLS = [
   [114, 112, 107, 100, 102, 101, 83, 87, 85],
   [118, 120, 115, 108, 114, 112, 92, 100, 102],
   [117, 121, 119, 109, 118, 120, 95, 108, 114],
+]
+
+# Home face and ijk+ coordinates of each resolution-0 base cell, encoded as
+# face * 27 + i * 9 + j * 3 + k, derived from baseCells.c at the commit in
+# reference.lock.json.
+const BASE_CELL_HOME = [
+  36,
+  66,
+  27,
+  63,
+  18,
+  39,
+  28,
+  54,
+  9,
+  57,
+  30,
+  31,
+  90,
+  93,
+  315,
+  117,
+  0,
+  165,
+  1,
+  58,
+  190,
+  55,
+  12,
+  163,
+  288,
+  162,
+  81,
+  306,
+  120,
+  84,
+  4,
+  108,
+  138,
+  3,
+  192,
+  309,
+  189,
+  279,
+  342,
+  172,
+  199,
+  109,
+  82,
+  85,
+  111,
+  171,
+  297,
+  217,
+  136,
+  396,
+  135,
+  333,
+  282,
+  112,
+  336,
+  198,
+  300,
+  270,
+  369,
+  271,
+  298,
+  246,
+  219,
+  180,
+  216,
+  244,
+  387,
+  145,
+  436,
+  226,
+  144,
+  324,
+  207,
+  327,
+  273,
+  243,
+  360,
+  433,
+  409,
+  408,
+  435,
+  390,
+  363,
+  153,
+  225,
+  378,
+  253,
+  379,
+  460,
+  325,
+  432,
+  463,
+  406,
+  442,
+  252,
+  405,
+  351,
+  234,
+  354,
+  469,
+  516,
+  381,
+  517,
+  462,
+  352,
+  459,
+  441,
+  261,
+  415,
+  414,
+  490,
+  487,
+  514,
+  468,
+  513,
+  489,
+  496,
+  531,
+  522,
+  486,
+  523,
+  495,
 ]
 
 pure finite_float(value: Float) -> Bool {
@@ -330,6 +460,63 @@ export pure decode(id: Int) -> Result[Cell, CellError] {
 
   return Err(Invalid) when id % place != place - 1
   Ok(Cell(resolution:, base:, digits:))
+}
+
+pure vec3_to_lat_lng(x: Float, y: Float, z: Float) -> geo.LatLng {
+  geo.LatLng(lat: z.atan2((x * x + y * y).sqrt()), lng: y.atan2(x))
+}
+
+pure face_ijk_center(face: Int, i: Int, j: Int, k: Int) -> geo.LatLng {
+  let di = (i - k).float()
+  let dj = (j - k).float()
+  let vx = di - 0.5 * dj
+  let vy = dj * M_SQRT3_2
+  let center = FACE_CENTERS[face]
+  let r = (vx * vx + vy * vy).sqrt()
+  return vec3_to_lat_lng(center[0], center[1], center[2]) when r < EPSILON
+
+  let theta = vy.atan2(vx)
+  let gr = (r * RES0_U_GNOMONIC).atan2(1.0)
+  let azimuth = pos_angle_rads(FACE_AXIS_AZ[face] - theta)
+  let dot = center[2]
+  var nx = -dot * center[0]
+  var ny = -dot * center[1]
+  var nz = 1.0 - dot * center[2]
+  let nn = (nx * nx + ny * ny + nz * nz).sqrt()
+  nx = nx / nn
+  ny = ny / nn
+  nz = nz / nn
+  let ex = ny * center[2] - nz * center[1]
+  let ey = nz * center[0] - nx * center[2]
+  let ez = nx * center[1] - ny * center[0]
+  let ca = azimuth.cos()
+  let sa = azimuth.sin()
+  let dx = ca * nx + sa * ex
+  let dy = ca * ny + sa * ey
+  let dz = ca * nz + sa * ez
+  let cr = gr.cos()
+  let sr = gr.sin()
+  var x = cr * center[0] + sr * dx
+  var y = cr * center[1] + sr * dy
+  var z = cr * center[2] + sr * dz
+  let norm = (x * x + y * y + z * z).sqrt()
+  x = x / norm
+  y = y / norm
+  z = z / norm
+  vec3_to_lat_lng(x, y, z)
+}
+
+## Convert a valid resolution-0 H3 cell index to the coordinate at its center.
+export pure cell_to_lat_lng(id: Int) -> Result[geo.LatLng, CellError] {
+  let c = decode(id)?
+  return Err(UnsupportedResolution) when c.resolution != 0
+  let code = BASE_CELL_HOME[c.base]
+  let face = code / 27
+  let rem = code % 27
+  let i = rem / 9
+  let j = rem / 3 % 3
+  let k = rem % 3
+  Ok(face_ijk_center(face, i, j, k))
 }
 
 ## Convert a radian coordinate to its containing resolution-0 H3 cell index.

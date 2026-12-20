@@ -20,13 +20,13 @@ The corpus covers all 122 base cells at resolutions 0–15, each with one bit fl
 
 For the paired comparison, concatenate 26 copies of the ID file. Use identical copies of `reference/inspect.xsh` and `xsht-config.ini` with either the current `src/cell.xsh` or the version at `80a19ba`. Time each process with `/usr/bin/time -l` on macOS, alternating C/old/new and new/old/C for five rounds. Compare every output to the C output. The end-to-end workload includes startup, parsing, decoding and writing all rows. Run `xsht profile reference/inspect.xsh -- "$TMPDIR/ids"` separately.
 
-The rolling divisor removed 51,009 power calculations per corpus. On a busy M5 Max the median paired CPU ratio was 4.14× for baseline over revised XSH. The reference C process still used far fewer instructions. See the performance commit for spread and memory. This comparison covers ID decoding only. Native centers, tolerances, neighborhoods and a million-point geometry workload remain open.
+The rolling divisor removed 51,009 power calculations per corpus. On a busy M5 Max the median paired CPU ratio was 4.14× for baseline over revised XSH. The reference C process still used far fewer instructions. See the performance commit for spread and memory. This comparison covers ID decoding only. Native boundaries, neighborhoods and a million-point geometry workload remain open.
 
 ## Resolution-0 geometry and great-circle distance
 
-`geo.great_circle_distance_rads`, `_km` and `_m` implement the haversine formula with the same clamping and WGS84 authalic Earth radius (`6371.007180918475` km) as H3. `cell.lat_lng_to_cell` supports resolution 0 only: it chooses the closest of the 20 icosahedron face centers, projects into face hex2d and IJK coordinates, and looks up the base cell in the resolution-0 table. `CellError.UnsupportedResolution` rejects every nonzero resolution; `CellError.InvalidLatLng` rejects nonfinite coordinates. Resolutions 1-15 conversion, cell centers, boundaries, neighborhoods and a million-point geometry workload remain unimplemented or unqualified.
+`geo.great_circle_distance_rads`, `_km` and `_m` implement the haversine formula with the same clamping and WGS84 authalic Earth radius (`6371.007180918475` km) as H3. `cell.lat_lng_to_cell` supports resolution 0 only: it chooses the closest of the 20 icosahedron face centers, projects into face hex2d and IJK coordinates, and looks up the base cell in the resolution-0 table. `CellError.UnsupportedResolution` rejects every nonzero resolution; `CellError.InvalidLatLng` rejects nonfinite coordinates. `cell.cell_to_lat_lng` accepts valid resolution-0 IDs and projects the base cell's home face-IJK position back to latitude and longitude; invalid IDs return `CellError.Invalid` and valid nonzero-resolution IDs return `CellError.UnsupportedResolution`. Resolutions 1-15 conversion, boundaries, neighborhoods and a million-point geometry workload remain unimplemented or unqualified.
 
-The geometry tables in `src/cell.xsh` are derived data from the pinned H3 source: face centers and class-II axis azimuths from `faceijk.c`, and the resolution-0 face-IJK-to-base-cell table from `baseCells.c`. Their source hashes and the parsing algorithm's `coordijk.h`, `vec3d.h`, `latLng.c` and `constants.h` hashes are recorded in `reference.lock.json`. No H3 source is imported into the production path.
+The geometry tables in `src/cell.xsh` are derived data from the pinned H3 source: face centers and class-II axis azimuths from `faceijk.c`, the resolution-0 face-IJK-to-base-cell table from `baseCells.c`, and the base-cell home face-IJK positions from `baseCells.c` as encoded indices rather than expected coordinates. Their source hashes and the parsing algorithm's `coordijk.h`, `vec3d.h`, `latLng.c` and `constants.h` hashes are recorded in `reference.lock.json`. No H3 source or expected center table is in the production path.
 
 Using the same built H3 directory as `$h3`, compile and compare the synthetic and dense grids:
 
@@ -44,6 +44,17 @@ cmp "$TMPDIR/grid-expected" "$TMPDIR/grid-actual"
 ```
 
 The 225-point synthetic grid covers both poles, all four hemisphere quadrants and either side of the antimeridian; all 225 resolution-0 IDs matched H3 C. The dense 1-degree grid matched all 65,160 IDs. The ten distance pairs printed by `distances` cover zero, quarter-turn, pole-to-pole, antipodal, near-antimeridian and oblique cases; native radians, kilometers and meters agreed with H3 C within `1e-12` rad, `1e-9` km and `1e-6` m (worst observed differences under 6e-16 rad, 4e-12 km and 4e-9 m). `tests/geo_test.xsh` embeds twenty of the synthetic cells and all ten distance pairs, plus unsupported-resolution and nonfinite-coordinate regressions.
+
+For resolution-0 cell centers, compile and run the standalone dev-only oracle against the same built H3 directory:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -O3 -I"$h3/src/h3lib/include" reference/centers.c "$h3/lib/libh3.a" -lm -o "$TMPDIR/centers"
+"$TMPDIR/centers" generate > "$TMPDIR/center-ids"
+xsh reference/centers.xsh "$TMPDIR/center-ids" > "$TMPDIR/center-actual"
+"$TMPDIR/centers" < "$TMPDIR/center-actual"
+```
+
+The oracle accepts the `id lat lng` rows written by `reference/centers.xsh`, requires all 122 base cells exactly once, compares latitude and longitude against `cellToLatLng` within `1e-12` rad each, and requires exact `latLngToCell` roundtrip to the original ID. All 122 centers matched H3 C; worst observed differences were `2.2204460492503131e-16` rad in latitude and `4.4408920985006262e-16` rad in longitude, and all 122 exact roundtrips passed. Native `tests/geo_test.xsh` embeds eight pinned H3 centers at `1e-12` rad tolerance, checks exact native roundtrip through `cell.lat_lng_to_cell` for all 122 base cells, and rejects invalid and nonzero-resolution IDs. The existing 225-point and 65,160-point `lat_lng_to_cell` geometry comparisons still matched H3 C unchanged.
 
 For the edge probe, fix longitude at 60.17832409518123 degrees and
 vary latitude from 54.06447398110961 through 54.06447398110969 in
