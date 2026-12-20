@@ -48,4 +48,23 @@ printf '%s\n' "$pins" | while read -r name version sha256 url; do
   chmod 755 "$partial"
   mv "$partial" "$directory/$name"
 done
-printf '%s\n' "$pins" | { read -r _ version _ _; printf '%s\n' "$root/$version"; }
+directory=$(printf '%s\n' "$pins" | { read -r _ version _ _; printf '%s\n' "$root/$version"; })
+archive="$directory/buildlib.zip"
+runner=$(awk -F'"' '
+  $2 == "name" { selected = $4 == "buildlib" }
+  selected && $2 == "sha256" { hash = $4 }
+  selected && $2 == "url" { print hash, $4 }
+' "$here/sources.lock.json")
+read -r expected url <<EOF
+$runner
+EOF
+[ -n "$expected" ] && [ -n "$url" ] || exit 1
+if [ ! -f "$archive" ] || [ "$(digest "$archive")" != "$expected" ]; then
+  partial="$directory/.buildlib.$"
+  trap 'rm -f "$partial"' EXIT
+  curl --fail --silent --show-error --location --retry 3 --max-time 600 --output "$partial" "$url"
+  [ "$(digest "$partial")" = "$expected" ] || { echo "buildlib digest mismatch" >&2; exit 1; }
+  mv "$partial" "$archive"
+fi
+unzip -qo "$archive" -d "$directory/buildlib-$expected"
+printf '%s\n' "$directory"

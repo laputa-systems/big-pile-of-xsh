@@ -35,7 +35,7 @@ timeout = 60
 
 [checks.test]
 needs = ["check"]
-command = ["xsht", "test"]
+command = ["xsh", "dev/test.xsh"]
 level = "local"
 timeout = 300
 
@@ -45,26 +45,26 @@ timeout = 300
 # Per-lane checks run from the lane root so its xsht-config.ini (module_path,
 # test_roots) applies. A lane change never waits on a sibling lane.
 [checks.lane-xnats]
-command = ["sh", "-c", "cd projects/xnats && xsht test"]
+command = ["sh", "-c", "cd projects/xnats && xsh ../../dev/test.xsh"]
 level = "local"
 timeout = 120
 
 [checks.lane-xarrow]
-command = ["sh", "-c", "cd projects/xarrow && xsht test"]
+command = ["sh", "-c", "cd projects/xarrow && xsh ../../dev/test.xsh"]
 level = "local"
 timeout = 120
 
 [checks.lane-xgrpc]
-command = ["sh", "-c", "cd projects/xgrpc && xsht test"]
+command = ["sh", "-c", "cd projects/xgrpc && xsh ../../dev/test.xsh"]
 level = "local"
 timeout = 120
 
 [checks.lane-xpg]
-command = ["sh", "-c", "cd projects/xpg && xsht test"]
+command = ["sh", "-c", "cd projects/xpg && xsh ../../dev/test.xsh"]
 level = "local"
 timeout = 120
 
 [checks.lane-xwasm]
-command = ["sh", "-c", "cd projects/xwasm && xsht test"]
+command = ["sh", "-c", "cd projects/xwasm && xsh ../../dev/test.xsh"]
 level = "local"
 timeout = 120

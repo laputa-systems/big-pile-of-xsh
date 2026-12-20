@@ -34,12 +34,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Acquire the pinned XSH
+      - name: Acquire pinned XSH and Buildlib
         run: dev/acquire >> "$GITHUB_PATH"
       - run: xsh dev/check-runtime.xsh
-      - run: xsht fmt --check .
-      - run: xsht check .
-      - run: xsht lint .
+      - run: xsh "$(dirname "$(command -v xsh)")"/buildlib-*/buildlib.xsh check dev --json
 
   lanes:
     name: lane ${{ matrix.lane }} (${{ matrix.os }})
@@ -56,10 +54,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Acquire the pinned XSH
+      - name: Acquire pinned XSH and Buildlib
         run: dev/acquire >> "$GITHUB_PATH"
       - run: xsh dev/check-runtime.xsh
       - name: Check lane
         run: xsht check "projects/${{ matrix.lane }}"
       - name: Test lane
-        run: cd "projects/${{ matrix.lane }}" && xsht test
+        run: cd "projects/${{ matrix.lane }}" && xsh ../../dev/test.xsh
