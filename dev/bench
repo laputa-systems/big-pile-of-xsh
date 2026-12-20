@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+root=$PWD
+bin=$(dev/acquire)
+export PATH="$bin:$PATH" XSH_PREPARED_CACHE=off XSH_MODULE_PATH=''
+xsh dev/check-runtime.xsh
+mkdir -p .work/tmp
+work=$(mktemp -d "$root/.work/tmp/bench.XXXXXXXX")
+trap 'rm -r "$work"' EXIT
+trap 'exit 1' INT TERM
+case $(uname -s) in
+    Darwin) stats=-l ;;
+    Linux) stats=-v ;;
+    *) exit 2 ;;
+esac
+cd projects/xgeo
+xsh --version
+uname -smr
+verify() {
+    actual=$(sha256sum "$1")
+    test "${actual%% *}" = "$2" || { echo "Unexpected digest $actual" >&2; exit 1; }
+}
+verify reference/ids.txt db577c75b729a5fe2728d873aecc1fac36820370290ba40a6eeb2fc1b5bd72e0
+measure() {
+    echo "trial=$trial rows=$rows runner=$1"
+    /usr/bin/time "$stats" "$1" reference/inspect.xsh "$work/input" > "$work/output"
+    verify "$work/output" "$digest"
+}
+for copies in 1 26; do
+    n=0
+    rows=$((3968 * copies))
+    while [ "$n" -lt "$copies" ]; do
+        cat reference/ids.txt
+        n=$((n+1))
+    done > "$work/input"
+    case "$copies" in
+        1) digest=2291845fa3e1120c460ce50954d8b35724a7976fe3aa7787e24f17602ba68fcd ;;
+        26) digest=849358d2aedc6ff77460e34857d38e671fb4379eabbc44806ba94c58d4c16c59 ;;
+    esac
+    trial=1
+    while [ "$trial" -le 5 ]; do
+        if [ "$#" -eq 1 ] && [ $((trial % 2)) -eq 0 ]; then measure "$1"; fi
+        measure "$bin/xsh"
+        if [ "$#" -eq 1 ] && [ $((trial % 2)) -eq 1 ]; then measure "$1"; fi
+        trial=$((trial+1))
+    done
+done
