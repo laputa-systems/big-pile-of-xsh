@@ -18,7 +18,7 @@ digest() {
   if command -v sha256sum >/dev/null; then
     result=$(sha256sum "$1") || return 1
   else
-    result=$(shasum -a 256 "$1") || return 1
+    result=$(openssl dgst -sha256 -r "$1") || return 1
   fi
   printf '%s\n' "${result%% *}"
 }
