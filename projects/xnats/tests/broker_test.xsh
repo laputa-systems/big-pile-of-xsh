@@ -1,9 +1,4 @@
 ##! Native tests for broker routing: fanout, queue fairness and removal.
-##
-## Pure state fixtures built with the public broker API. They pin the
-## deterministic round-robin order over queue-group members (subscription
-## order), independent cursors per group, fanout to plain subscriptions, and
-## cursor behavior when members unsubscribe or connections disappear.
 use broker
 
 type Trace = {state: broker.BrokerState, routes: List[List[Int]]}
@@ -131,4 +126,25 @@ test plain_unsub_removes_only_that_subscriber {
   state = broker.drop_sub(first.state, 2, 1)
   let tr = trace_conns(state, "jobs", 2)
   assert tr.routes == [[1, 3], [1, 3]]
+}
+
+test interleaved_subjects_in_one_queue {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs.a", "workers", 1)
+  state = add_sub(state, 1, "jobs.a", "workers", 2)
+  state = add_sub(state, 2, "jobs.b", "workers", 1)
+  state = add_sub(state, 2, "jobs.b", "workers", 2)
+  for expected in [1, 2, 1, 2] {
+    for subject in ["jobs.a", "jobs.b"] {
+      let route = broker.select_deliveries(state, subject)
+      assert [sub.sid for sub in route.targets] == [expected]
+      state = route.state
+    }
+  }
+}
+
+test tail_wildcard_requires_one_or_more_tokens {
+  assert ! broker.subject_matches("jobs.>", "jobs")
+  assert broker.subject_matches("jobs.>", "jobs.a")
+  assert broker.subject_matches("jobs.>", "jobs.a.b")
 }

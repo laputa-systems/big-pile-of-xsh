@@ -17,7 +17,7 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 | `src/client_demo.xsh` | Client demo entry point (`cli main demo`) |
 | `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main) |
 | `tests/frame_test.xsh` | 14 pure parser/encoder tests (spec-derived vectors) |
-| `tests/broker_test.xsh` | 9 pure routing tests: queue fairness, fanout, multiple groups, UNSUB/connection removal |
+| `tests/broker_test.xsh` | 11 pure routing tests: queue fairness, fanout, multiple groups, UNSUB/connection removal |
 | `tests/integration_test.xsh` | 14 end-to-end tests: broker subprocess + XSH client on loopback |
 | `bench/` | Throughput smoke notes (see below) |
 
@@ -32,7 +32,7 @@ Tests (from `projects/xnats`):
 
 ```sh
 ../../.tools/xsht check src/ tests/ probes/
-../../.tools/xsht test          # 37 tests
+../../.tools/xsht test          # 39 tests
 ```
 
 ## L0 findings (see `FEEDBACK.md`)
@@ -62,7 +62,7 @@ slow-consumer limits, reconnect.
 - Official nats.go client against XSH broker, including binary queue delivery and request/reply. See `oracle/` and `PARITY.md`.
 - Raw-socket Python client against XSH broker: INFO, PONG, MSG delivery,
   wildcard, binary, UNSUB, malformed rejection — all observed.
-- Native suite: 37 passed, 0 failed, including deterministic queue-group
+- Native suite: 39 passed, 0 failed, including deterministic queue-group
   round-robin, fanout to plain subscribers, multiple independent groups and
   UNSUB/disconnect member removal (`tests/broker_test.xsh`,
   `tests/integration_test.xsh`).

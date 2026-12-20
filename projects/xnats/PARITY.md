@@ -14,7 +14,7 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 | Request/reply via `_INBOX` | yes | done | `request_reply` (responder + reply) |
 | UNSUB | yes | done | Python raw-socket UNSUB test; `broker.drop_sub` |
 | Wildcards `*` / `>` | yes | done | `wildcard_delivery`; Python `bar.*` + `>` test |
-| Queue groups (one delivery per group) | yes | done | Deterministic round-robin with an independent cursor per group (`broker_test::queue_group_round_robin_fairness`, `queue_groups_and_plain_subscribers_fanout`, `queue_group_shares_matching_wildcard_filters`); wire-level fairness, fanout and multiple groups (`integration_test::queue_group_rotates_fairly`, `queue_groups_fanout_to_competing_subscribers`); member removal (`broker_test::unsub_removes_member_and_preserves_rotation`, `connection_removal_only_drops_its_subscriptions`; `integration_test::queue_group_unsub_removes_member`, `queue_group_disconnect_removes_member`); one delivery on a single publication also covered by `oracle/TestOfficialClient`. |
+| Queue groups (one delivery per group) | yes | done | Least recently selected matching member per group (`broker_test::queue_group_round_robin_fairness`, `queue_groups_and_plain_subscribers_fanout`, `queue_group_shares_matching_wildcard_filters`); wire-level fairness, fanout and multiple groups (`integration_test::queue_group_rotates_fairly`, `queue_groups_fanout_to_competing_subscribers`); member removal (`broker_test::unsub_removes_member_and_preserves_rotation`, `connection_removal_only_drops_its_subscriptions`; `integration_test::queue_group_unsub_removes_member`, `queue_group_disconnect_removes_member`); one delivery on a single publication also covered by `oracle/TestOfficialClient`. |
 | Binary payloads | yes | done | `binary_payload`; `frame_test::binary_payload_preserved` |
 | Incremental bounded parsing (split frames) | yes | done | `frame_test::incomplete_*`, `two_frames_in_one_buffer` |
 | Malformed input handling (bad size, oversized, missing CRLF) | yes | done | `frame_test::bad_size_*`, `oversized_*`, `payload_without_crlf_*`; integration test |
@@ -37,15 +37,15 @@ Notes:
   It covers handshake, binary publish, ordinary subscription and one queue
   delivery plus binary request/reply using a second client connection. The
   queue check allows either member to receive the message and requires
-  exactly one pending delivery after the flush. Deterministic queue-group
-  fairness, fanout and removal are proved by the native pure and loopback
-  fixtures; slow consumer isolation remains unproved.
+  exactly one pending delivery after the flush. It also checks two alternating
+  subjects sharing a queue name, four competing subscriptions, and a tail
+  wildcard that must skip its bare prefix. Slow consumer isolation remains open.
 
-- Queue groups select one matching member per group per publication in
-  deterministic round-robin order over subscription order. Each group has its
-  own cursor, which advances only when that group matches and is taken modulo
-  the current matching member count; the cursor is dropped when the group has
-  no members left. Plain subscriptions fan out to every matching subscription,
+- Each queue selects its least recently served matching subscription, breaking
+  ties by subscription order. The last publication number is retained per
+  connection and subscription ID and removed on unsubscribe or disconnect.
+  This gives round-robin delivery for stable groups and avoids starvation when
+  two disjoint sets of subscribers use the same queue name. Plain subscriptions fan out to every matching subscription,
   including multiple subscriptions on one connection. UNSUB and connection
   loss remove only that subscription's candidacy and leave other groups and
   remaining members rotating.

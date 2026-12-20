@@ -60,6 +60,38 @@ func TestOfficialClient(t *testing.T) {
  msg, err = member.NextMsg(time.Second)
  if err != nil || !bytes.Equal(msg.Data, payload) { t.Fatalf("queue message %v, error %v", msg, err) }
 
+ var workers []*nats.Subscription
+ for _, subject := range []string{"jobs.a", "jobs.b"} {
+  for range 2 {
+   sub, err := c.QueueSubscribeSync(subject, "shared")
+   if err != nil { t.Fatal(err) }
+   workers = append(workers, sub)
+  }
+ }
+ tail, err := c.SubscribeSync("jobs.>")
+ if err != nil { t.Fatal(err) }
+ if err := c.Publish("jobs", payload); err != nil { t.Fatal(err) }
+ for i := range 4 {
+  for _, subject := range []string{"jobs.a", "jobs.b"} {
+   if err := c.Publish(subject, []byte{byte(i)}); err != nil { t.Fatal(err) }
+  }
+ }
+ if err := c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ for index, sub := range workers {
+  for i := range 2 {
+   msg, err := sub.NextMsg(time.Second)
+   if err != nil || !bytes.Equal(msg.Data, []byte{byte(2*i + index%2)}) {
+    t.Fatalf("worker %d message %d: %v, error %v", index, i, msg, err)
+   }
+  }
+  if n, _, err := sub.Pending(); err != nil || n != 0 {
+   t.Fatalf("worker %d extra deliveries: %d, error %v", index, n, err)
+  }
+ }
+ if n, _, err := tail.Pending(); err != nil || n != 8 {
+  t.Fatalf("tail wildcard deliveries: %d, error %v", n, err)
+ }
+
  responder, err := nats.Connect(c.ConnectedUrl(), nats.NoReconnect())
  if err != nil { t.Fatal(err) }
  defer responder.Close()

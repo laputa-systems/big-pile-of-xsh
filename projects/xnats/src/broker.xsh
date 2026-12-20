@@ -43,7 +43,7 @@ export pure subject_matches(pattern: Str, subject: Str) -> Bool {
   var si = 0
   while pi < ptoks.len() {
     let p = ptoks[pi]
-    return si <= stoks.len() when p == ">"
+    return si < stoks.len() and pi == ptoks.len() - 1 when p == ">"
     return false when si >= stoks.len()
     return false when p != "*" and p != stoks[si]
     pi = pi + 1
@@ -53,13 +53,16 @@ export pure subject_matches(pattern: Str, subject: Str) -> Bool {
   si == stoks.len()
 }
 
-# Keeps only queue-group cursors that still have a live subscription.
+pure subscription_key(sub: Sub) -> Str {
+  f"{sub.conn_id}/{sub.sid}"
+}
+
 pure prune_cursors(subs: List[Sub], cursors: Map[Int]) -> Map[Int] {
   var live: Map[Int] = {}
   for sub in subs {
     if sub.queue != null {
-      let q = sub.queue
-      live = live.set(q, cursors.get(q) ?? 0)
+      let key = subscription_key(sub)
+      if let Ok(turn) = cursors.get(key) { live = live.set(key, turn) }
     }
   }
 
@@ -129,41 +132,36 @@ export pure remove_conn(state: BrokerState, conn_id: Int) -> BrokerState {
   }
 }
 
-# True when a subscription belongs to `queue` and matches `subject`.
-pure in_group(sub: Sub, subject: Str, queue: Str) -> Bool {
-  guard sub.queue == null else {
-    let q = sub.queue
-    return q == queue and subject_matches(sub.subject, subject)
-  }
-
-  false
-}
-
 ## Recipients selected for one published message plus the updated state.
 export type RouteResult = {state: BrokerState, targets: List[Sub]}
 
-## Selects recipients for one publication.
-# Plain subscriptions fan out: every match receives a copy. Each queue group
-# receives exactly one copy, selected round-robin over its matching members in
-# subscription order. A group cursor advances only when that group matches and
-# is taken modulo the current member count, so removal cannot strand it.
+## Each queue picks the least recently selected matching subscription.
+## Ties follow subscription order. Plain subscribers receive every match.
 export pure select_deliveries(state: BrokerState, subject: Str) -> RouteResult {
   var targets: List[Sub] = []
+  var slots: Map[Int] = {}
   var cursors = state.queue_cursors
-  var groups_seen = []
   for sub in state.subs {
     guard subject_matches(sub.subject, subject) else { continue }
     if sub.queue != null {
       let q = sub.queue
-      guard q not in groups_seen else { continue }
-      groups_seen += [q]
-      let members = [candidate for candidate in state.subs if in_group(candidate, subject, q)]
-      let cursor = cursors.get(q) ?? 0
-      let pick = cursor % members.len()
-      targets += [members[pick]]
-      cursors = cursors.set(q, cursor + 1)
-    } else {
-      targets += [sub]
+      if let Ok(slot) = slots.get(q) {
+        let best = cursors.get(subscription_key(targets[slot])) ?? 0
+        let turn = cursors.get(subscription_key(sub)) ?? 0
+        if turn < best { targets[slot] = sub }
+        continue
+      }
+
+      slots = slots.set(q, targets.len())
+    }
+
+    targets += [sub]
+  }
+
+  let published = state.published + 1
+  for sub in targets {
+    if sub.queue != null {
+      cursors = cursors.set(subscription_key(sub), published)
     }
   }
 
@@ -172,7 +170,7 @@ export pure select_deliveries(state: BrokerState, subject: Str) -> RouteResult {
       next_conn_id: state.next_conn_id,
       subs: state.subs,
       conns: state.conns,
-      published: state.published,
+      published: published,
       delivered: state.delivered,
       pinged: state.pinged,
       queue_cursors: cursors,

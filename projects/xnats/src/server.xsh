@@ -95,16 +95,7 @@ proc handle_client_frame(state: broker.BrokerState, conn_id: Int, fr: frame.Fram
     }
     "PUB" => {
       guard fr.tokens.len() >= 3 else { return {state: state, out: b"-ERR 'PUB' bad format\r\n", close: true} }
-      let new_state = {
-        next_conn_id: state.next_conn_id,
-        subs: state.subs,
-        conns: state.conns,
-        published: state.published + 1,
-        delivered: state.delivered,
-        pinged: state.pinged,
-        queue_cursors: state.queue_cursors,
-      }
-      {state: new_state, out: b"", close: false}
+      {state: state, out: b"", close: false}
     }
     "QUIT" => {state: state, out: b"", close: true}
     else => {state: state, out: bytes.from_text(f"-ERR '{fr.kind}' unknown protocol op\r\n"), close: true}
