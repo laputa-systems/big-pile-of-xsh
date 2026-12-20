@@ -557,18 +557,80 @@ export pure read_framed_message(data: Bytes, offset: Int) -> Result[FramedMessag
 
 ## Extract one buffer from the body by its metadata.
 export pure extract_buffer(body: Bytes, meta: BufferMeta) -> Result[Bytes, Error] {
-  if meta.offset < 0 or meta.length < 0 or meta.length > body.len() - meta.offset {
+  if meta.offset < 0 or meta.offset > body.len() {
+    return Err(error.failure("buffer metadata out of range"))
+  }
+
+  if meta.length < 0 or meta.length > body.len() - meta.offset {
     return Err(error.failure("buffer metadata out of range"))
   }
 
   Ok(body[meta.offset..meta.offset + meta.length])
 }
 
+# Validate that buffer metadata extents are aligned, ordered, non-overlapping and inside the body.
+pure validate_buffer_metas(body_len: Int, metas: List[BufferMeta]) -> Result[Unit, Error] {
+  var cursor = 0
+  var i = 0
+  while i < metas.len() {
+    let meta = metas[i]
+    if meta.offset < 0 or meta.length < 0 {
+      return Err(error.failure("buffer extent is negative"))
+    }
+
+    if meta.offset > body_len or meta.length > body_len - meta.offset {
+      return Err(error.failure("buffer extent out of body bounds"))
+    }
+
+    if meta.offset % 8 != 0 {
+      return Err(error.failure("buffer extent is not 8-byte aligned"))
+    }
+
+    if meta.offset < cursor {
+      return Err(error.failure("buffer extents overlap or are out of order"))
+    }
+
+    cursor = meta.offset + meta.length
+    i = i + 1
+  }
+
+  Ok(())
+}
+
+# Count nulls in decoded validity flags.
+pure count_validity_nulls(flags: List[Bool]) -> Int {
+  var nulls = 0
+  for flag in flags {
+    if ! flag {
+      nulls = nulls + 1
+    }
+  }
+
+  nulls
+}
+
+# Decode a validity bitmap whose length must match the column length.
+pure decode_column_validity(validity: Bytes, length: Int) -> Result[List[Bool], Error] {
+  guard length >= 0 else {
+    return Err(error.failure("column length is negative"))
+  }
+
+  if validity.len() != xcodec.validity_byte_count(length) {
+    return Err(error.failure("validity bitmap length does not match column length"))
+  }
+
+  xcodec.decode_validity_bitmap(validity, length)
+}
+
 ## Decode an int column from validity and value buffers.
 export pure decode_int_column(validity: Bytes, values: Bytes, length: Int) -> Result[List[Int?], Error] {
-  let flags = xcodec.decode_validity_bitmap(validity, length)?
+  let flags = decode_column_validity(validity, length)?
   if values.len() < length * 4 {
     return Err(error.failure("int32 values buffer too short"))
+  }
+
+  if values.len() > length * 4 {
+    return Err(error.failure("int32 values buffer length does not match column length"))
   }
 
   var i = 0
@@ -589,9 +651,13 @@ export pure decode_int_column(validity: Bytes, values: Bytes, length: Int) -> Re
 
 ## Decode an int64 column from validity and value buffers.
 export pure decode_int64_column(validity: Bytes, values: Bytes, length: Int) -> Result[List[Int?], Error] {
-  let flags = xcodec.decode_validity_bitmap(validity, length)?
+  let flags = decode_column_validity(validity, length)?
   if values.len() < length * 8 {
     return Err(error.failure("int64 values buffer too short"))
+  }
+
+  if values.len() > length * 8 {
+    return Err(error.failure("int64 values buffer length does not match column length"))
   }
 
   var i = 0
@@ -612,9 +678,13 @@ export pure decode_int64_column(validity: Bytes, values: Bytes, length: Int) -> 
 
 ## Decode a float64 column from validity and value buffers.
 export pure decode_float_column(validity: Bytes, values: Bytes, length: Int) -> Result[List[Float?], Error] {
-  let flags = xcodec.decode_validity_bitmap(validity, length)?
+  let flags = decode_column_validity(validity, length)?
   if values.len() < length * 8 {
     return Err(error.failure("float64 values buffer too short"))
+  }
+
+  if values.len() > length * 8 {
+    return Err(error.failure("float64 values buffer length does not match column length"))
   }
 
   var i = 0
@@ -635,7 +705,11 @@ export pure decode_float_column(validity: Bytes, values: Bytes, length: Int) -> 
 
 ## Decode a bool column from validity and value buffers.
 export pure decode_bool_column(validity: Bytes, values: Bytes, length: Int) -> Result[List[Bool?], Error] {
-  let flags = xcodec.decode_validity_bitmap(validity, length)?
+  let flags = decode_column_validity(validity, length)?
+  if values.len() != xcodec.validity_byte_count(length) {
+    return Err(error.failure("bool values buffer length does not match column length"))
+  }
+
   let bits = xcodec.decode_validity_bitmap(values, length)?
 
   var i = 0
@@ -656,9 +730,21 @@ export pure decode_bool_column(validity: Bytes, values: Bytes, length: Int) -> R
 
 ## Decode a Utf8 column from validity, offsets and data buffers.
 export pure decode_utf8_column(validity: Bytes, offsets: Bytes, data: Bytes, length: Int) -> Result[List[Str?], Error] {
-  let flags = xcodec.decode_validity_bitmap(validity, length)?
+  let flags = decode_column_validity(validity, length)?
   if offsets.len() < (length + 1) * 4 {
     return Err(error.failure("utf8 offsets buffer too short"))
+  }
+
+  if offsets.len() > (length + 1) * 4 {
+    return Err(error.failure("utf8 offsets buffer length does not match column length"))
+  }
+
+  let first_offset = xcodec.unpack_int32_le(offsets, 0)?
+  return Err(error.failure("utf8 offsets must start at zero")) when first_offset != 0
+
+  let final_offset = xcodec.unpack_int32_le(offsets, length * 4)?
+  if final_offset != data.len() {
+    return Err(error.failure("utf8 data buffer length does not match final offset"))
   }
 
   var out: List[Str?] = []
@@ -692,11 +778,18 @@ export pure decode_record_batch_message(
     return Err(error.failure("record batch node count does not match schema"))
   }
 
+  return Err(error.failure("record batch length is negative")) when header.length < 0
+
+  if header.body_length != body.len() {
+    return Err(error.failure("record batch body length does not match metadata"))
+  }
+
   let strings = [field for field in fields if field.kind == .Utf8]
   if header.metas.len() != fields.len() * 2 + strings.len() {
     return Err(error.failure("record batch has wrong buffer count"))
   }
 
+  validate_buffer_metas(body.len(), header.metas)
   var cursor = 0
   var i = 0
   let columns: List[types.Column] = collect {
@@ -711,13 +804,28 @@ export pure decode_record_batch_message(
         return Err(error.failure("record batch null count out of range"))
       }
 
-      let bitmap = extract_buffer(body, header.metas[cursor])?
       return Err(error.failure("invalid node length")) when node.length > body.len() * 8
+      let bitmap_meta = header.metas[cursor]
+      let bitmap = extract_buffer(body, bitmap_meta)?
+      let validity_len = xcodec.validity_byte_count(node.length)
+      if node.null_count == 0 {
+        if ! bitmap.is_empty() and bitmap.len() != validity_len {
+          return Err(error.failure("validity buffer length does not match node length"))
+        }
+      } else if bitmap.len() != validity_len {
+        return Err(error.failure("validity buffer length does not match node length"))
+      }
+
       let validity = if bitmap.is_empty() and node.null_count == 0 {
-        bytes.from_ints(repeat_int(255, xcodec.validity_byte_count(node.length)))?
+        bytes.from_ints(repeat_int(255, validity_len))?
       } else {
         bitmap
       }
+      let decoded_flags = decode_column_validity(validity, node.length)?
+      if count_validity_nulls(decoded_flags) != node.null_count {
+        return Err(error.failure("record batch null count does not match validity bitmap"))
+      }
+
       cursor = cursor + 1
       match field.kind {
         types.Int32 => {
