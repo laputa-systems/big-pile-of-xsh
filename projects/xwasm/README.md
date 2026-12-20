@@ -16,7 +16,8 @@ multi-memory, tables, globals, WASI, or float arithmetic execution
   (integer/memory/control/call/trap subset).
 - `src/encode.xsh` — module re-encoder (decode→encode round-trip).
 - `src/main.xsh` — inspector CLI: decode + validate + summarize.
-- `tests/` — 76 tests (`xsht test`).
+- `tests/` — 125 tests (`xsht test`), including the structured control-flow
+  regressions in `tests/control_flow_test.xsh`.
 - `fixtures/` — five hand-assembled modules and two pinned WABT outputs.
 
 ## Running
@@ -56,5 +57,8 @@ executed by any test — only controlled fixtures and synthetic instructions.
 
 The two official memory-limit fixtures match the pinned WABT validator.
 Pinned WABT also agrees on store and local validation and both i64 select outcomes.
-Broader corpus coverage and wasm-tools checks remain
+Structured block/loop/if/else typing, branch/return label types and malformed
+control-flow cases are covered natively; `PARITY.md` lists a bounded WAT
+differential set for the parent WABT comparison (not run locally at this
+revision). Broader corpus coverage and wasm-tools checks remain
 open in `PARITY.md`.
