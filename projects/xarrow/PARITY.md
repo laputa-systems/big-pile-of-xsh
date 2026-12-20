@@ -18,12 +18,12 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 | 8 | IPC stream framing (continuation `0xFFFFFFFF`, LE length, 8-byte padding, `bodyLength`) | yes | done | `schema_message_framing`, `verify.py` framing checks |
 | 9 | IPC stream writer (schema + batches) | yes | done | `write_stream`, golden fixture SHA-256 `ca7a47f2…` |
 | 10 | IPC stream reader (independent re-parse, bounds-checked) | yes | done | `read_stream`, `read_stream_rejects_*` |
-| 11 | Slicing (column and batch) | yes | done | `tests/t_types.xsh::slice_*` |
+| 11 | Slicing (column and batch) | yes | done | `tests/t_types.xsh::slice_*`, `golden_nullable_stream_matches_fixture` |
 | 12 | Null handling (null_count, bitmap omission avoided — bitmap always written) | yes | done | all round-trips; `validity_roundtrip` |
 | 13 | sum (int, overflow-checked) / count_non_null | yes | done | `sum_int64_*`, `column_null_count_and_non_null` |
-| 14 | Empty batch, all-null column, multiple batches | yes | done | `roundtrip_empty_batch`, `roundtrip_all_null_column`, `roundtrip_multiple_batches` |
+| 14 | Empty batch, all-null column, multiple batches | yes | done | `roundtrip_empty_batch`, `roundtrip_all_null_column`, `roundtrip_multiple_batches`, `pyarrow_nullable_sliced_batches` |
 | 15 | Invalid input rejection (bad continuation, truncation, node/buffer mismatch, inconsistent node lengths/null counts/buffer extents, out-of-table metadata field offsets) | yes | done | `read_stream_rejects_*`, `decode_record_batch_rejects_*`, `fb_rejects_*`, `write_rejects_invalid_batch` |
-| 16 | Cross-language stream | yes | partial | PyArrow 26.0.1 reads and validates the XSH stream. XSH reads the PyArrow fixture. Tip and arrow-rs unverified. |
+| 16 | Cross-language stream | yes | partial | PyArrow 26.0.1 reads and validates the XSH streams, including nullable sliced multi-batch primitive streams with empty/all-null batches, multibyte UTF-8 and negative int64. XSH reads both PyArrow fixtures. Tip and arrow-rs unverified. |
 | 17 | arrow-testing corpus | L2 | deferred | Pin recorded; corpus not vendored (needs offline fetch/build decision). |
 | 18 | Parquet, unions, compression, dictionaries, nested/temporal | no | excluded | Recorded as L2+ scope, not claimed. |
 
@@ -35,6 +35,7 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 - `fixtures/interop.py` checks schema and every value, then independently builds a matching batch. The 800-byte reference stream uses an EOS marker and omitted validity buffers. The native golden test compares both schema and values. This exposed an extra union table, incorrect field and alignment offsets, missing empty type vtables, unpadded metadata length and byte-wide boolean storage.
 - `tests/t_ipc.xsh` rejects out-of-range UTF-8 offsets even for null rows.
 - Record-batch validation checks node lengths, null counts, alignment, truncation, overlap and body bounds. PyArrow full validation also accepts UTF-8 offsets starting at one with an unused byte before the first string. `decode_utf8_with_unused_prefix` checks the same offsets and values. A logical array can occupy a prefix of a larger physical buffer. The four pinned PyArrow slices in `fixtures/pyarrow-slices.stream` include an empty array with 24 bytes of UTF-8 offsets and two logical int32 values backed by 20 bytes. `tests/t_golden.xsh` checks every decoded value and null. Run `fixtures/interop.py` with the locked wheel to verify both streams byte for byte.
+- `fixtures/pyarrow-nullable-slices.stream` adds seven PyArrow-written batches from non-byte-aligned slices of a nullable five-column source: an empty batch, an all-null batch, a multi-byte validity bitmap, multibyte UTF-8 (`héllo`, `日本語`, `😀`, `é`, `ü`, empty string) and negative int64 values including `−2^63`. `golden_nullable_stream_matches_fixture` checks the exact XSH-writer golden `fixtures/expected_nullable_stream.hex`, and `pyarrow_nullable_sliced_batches` checks every decoded value, null count and batch. `fixtures/interop.py` validates the XSH golden from PyArrow and regenerates the PyArrow fixture; both directions passed with the locked wheel. The expanded differential cases exposed no additional codec incompatibility.
 - Malformed FlatBuffer metadata rejects vtables or table objects outside the metadata buffer and field offsets/widths that overrun the declared table object (`fb_rejects_field_offset_outside_table_object`, `fb_rejects_field_width_overrunning_table_object`, `fb_rejects_vtable_beyond_metadata`, `read_stream_rejects_schema_field_offset_outside_table_object`). Valid controls (`fb_accepts_valid_table_field`, all round-trips, and the PyArrow fixture) remain accepted.
 
 ## Deficiencies found
