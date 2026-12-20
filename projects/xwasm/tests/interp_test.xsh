@@ -507,6 +507,23 @@ pure control_instance(
   }
 }
 
+test direct_call_checks_index_before_type_lookup {
+  for index in [-1, 1, 2] {
+    let m = decode.WasmModule(
+      types: [{params: [], results: []}],
+      func_types: [0],
+      memories: [],
+      exports: [{name: "run", kind: .Func, index: 0}],
+      bodies: [{locals: [], instrs: [.Call(index), .End]}],
+    )
+    assert validate.validate_module(m) == Err(validate.CallIndex(index))
+    let unchecked = interp.Instance(m, [])
+    let result = interp.call(unchecked, "run", [], 10)
+    assert result.trap == interp.BadFuncIndex(index)
+    assert result.values.is_empty()
+  }
+}
+
 test if_else_result_false_adds_else_arm {
   let code: List[decode.Instr] = [
     .I32Const(0),

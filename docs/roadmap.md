@@ -2,7 +2,7 @@
 
 ## Status
 
-**Tier 2, owner-authorized eight-lane dogfood campaign, 2026-12-20.** On XSH `7c95adff2`, macOS arm64 and a clean relocated Linux arm64 musl checkout with external networking disabled each passed 414 tests with zero failures or skips and all 12 pinned Buildlib checks. The [lane table](../README.md#independent-checks) links to the independent checks and exclusions. The manual `dev/check qualification` profile passed all 17 checks on macOS arm64. Original code is [MIT licensed](../LICENSE). None of the eight lanes has full acceptance.
+**Tier 2, owner-authorized eight-lane dogfood campaign, 2026-12-20.** On XSH `7c95adff2`, macOS arm64 and a clean relocated Linux arm64 musl checkout with external networking disabled each passed 415 tests with zero failures or skips and all 12 pinned Buildlib checks. The [lane table](../README.md#independent-checks) links to the independent checks and exclusions. The manual `dev/check qualification` profile passed all 17 checks on macOS arm64. Original code is [MIT licensed](../LICENSE). None of the eight lanes has full acceptance.
 
 Hosted [8ba7477](https://github.com/laputa-systems/big-pile-of-xsh/actions/runs/50681016271) passed macOS arm64 and both Linux architectures. Check the [current main run](https://github.com/laputa-systems/big-pile-of-xsh/actions/workflows/ci.yml?query=branch%3Amain) for subsequent changes. Run `dev/test-acquire` for the missing-timeout regression.
 
