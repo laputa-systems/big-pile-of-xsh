@@ -485,3 +485,195 @@ test select_and_locals_preserve_i64 {
     test.fail("valid i64 local module rejected")
   }
 }
+
+pure control_instance(
+  params: List[decode.ValType],
+  results: List[decode.ValType],
+  locals: List[decode.ValType],
+  code: List[decode.Instr],
+) -> interp.Instance {
+  let m = decode.WasmModule(
+    types: [{params: params, results: results}],
+    func_types: [0],
+    memories: [],
+    exports: [{name: "run", kind: .Func, index: 0}],
+    bodies: [{locals: locals, instrs: code}],
+  )
+  if let Ok(inst) = interp.instantiate(m) {
+    inst
+  } else {
+    assert false
+    {module: m, memory: []}
+  }
+}
+
+test if_else_result_false_adds_else_arm {
+  let code: List[decode.Instr] = [
+    .I32Const(0),
+    .If(.Val(.I32)),
+    .I32Const(2),
+    .Else,
+    .I32Const(3),
+    .End,
+    .I32Const(4),
+    .I32Add,
+    .End,
+  ]
+  let inst = control_instance([], [.I32], [], code)
+  let r = interp.call(inst, "run", [], 1000)
+  assert r.trap == null
+  assert first_i32(r) == 7
+}
+
+test if_else_result_true_adds_then_arm {
+  let code: List[decode.Instr] = [
+    .I32Const(1),
+    .If(.Val(.I32)),
+    .I32Const(2),
+    .Else,
+    .I32Const(3),
+    .End,
+    .I32Const(4),
+    .I32Add,
+    .End,
+  ]
+  let inst = control_instance([], [.I32], [], code)
+  let r = interp.call(inst, "run", [], 1000)
+  assert r.trap == null
+  assert first_i32(r) == 6
+}
+
+test nested_if_else_matches_arms {
+  let code: List[decode.Instr] = [
+    .I32Const(1),
+    .If(.Val(.I32)),
+    .I32Const(1),
+    .If(.Val(.I32)),
+    .I32Const(10),
+    .Else,
+    .I32Const(20),
+    .End,
+    .Else,
+    .I32Const(30),
+    .End,
+    .End,
+  ]
+  let inst = control_instance([], [.I32], [], code)
+  let r = interp.call(inst, "run", [], 1000)
+  assert r.trap == null
+  assert first_i32(r) == 10
+  let outer_false: List[decode.Instr] = [
+    .I32Const(0),
+    .If(.Val(.I32)),
+    .I32Const(1),
+    .If(.Val(.I32)),
+    .I32Const(10),
+    .Else,
+    .I32Const(20),
+    .End,
+    .Else,
+    .I32Const(30),
+    .End,
+    .End,
+  ]
+  let inst2 = control_instance([], [.I32], [], outer_false)
+  let r2 = interp.call(inst2, "run", [], 1000)
+  assert r2.trap == null
+  assert first_i32(r2) == 30
+}
+
+test br_to_function_label_zero_frames {
+  let code: List[decode.Instr] = [.I32Const(1), .Br(0), .End]
+  let inst = control_instance([], [.I32], [], code)
+  let r = interp.call(inst, "run", [], 100)
+  assert r.trap == null
+  assert first_i32(r) == 1
+}
+
+test br_if_to_function_label_zero_frames {
+  let code: List[decode.Instr] = [
+    .I32Const(4),
+    .LocalGet(0),
+    .BrIf(0),
+    .Drop,
+    .I32Const(0),
+    .End,
+  ]
+  let inst = control_instance([.I32], [.I32], [], code)
+  let taken = interp.call(inst, "run", [.I32(1)], 1000)
+  assert taken.trap == null
+  assert first_i32(taken) == 4
+  let fallthrough = interp.call(inst, "run", [.I32(0)], 1000)
+  assert fallthrough.trap == null
+  assert first_i32(fallthrough) == 0
+}
+
+test br_to_function_label_from_block {
+  let code: List[decode.Instr] = [
+    .Block(.Empty),
+    .I32Const(4),
+    .Br(1),
+    .End,
+    .I32Const(0),
+    .End,
+  ]
+  let inst = control_instance([], [.I32], [], code)
+  let r = interp.call(inst, "run", [], 1000)
+  assert r.trap == null
+  assert first_i32(r) == 4
+}
+
+test br_result_takes_stack_top {
+  let code: List[decode.Instr] = [
+    .Block(.Val(.I32)),
+    .I32Const(11),
+    .I32Const(22),
+    .Br(0),
+    .End,
+    .End,
+  ]
+  let inst = control_instance([], [.I32], [], code)
+  let r = interp.call(inst, "run", [], 1000)
+  assert r.trap == null
+  assert first_i32(r) == 22
+}
+
+test br_if_result_takes_stack_top {
+  let code: List[decode.Instr] = [
+    .Block(.Val(.I32)),
+    .I32Const(11),
+    .I32Const(22),
+    .LocalGet(0),
+    .BrIf(0),
+    .Drop,
+    .End,
+    .End,
+  ]
+  let inst = control_instance([.I32], [.I32], [], code)
+  let taken = interp.call(inst, "run", [.I32(1)], 1000)
+  assert taken.trap == null
+  assert first_i32(taken) == 22
+  let not_taken = interp.call(inst, "run", [.I32(0)], 1000)
+  assert not_taken.trap == null
+  assert first_i32(not_taken) == 11
+}
+
+test loop_backedge_keeps_zero_values {
+  let code: List[decode.Instr] = [
+    .Loop(.Val(.I32)),
+    .LocalGet(0),
+    .LocalGet(0),
+    .I32Const(1),
+    .I32Add,
+    .LocalTee(0),
+    .I32Const(3),
+    .I32LtS,
+    .BrIf(0),
+    .End,
+    .End,
+  ]
+  let inst = control_instance([], [.I32], [.I32], code)
+  let r = interp.call(inst, "run", [], 1000)
+  assert r.trap == null
+  assert first_i32(r) == 2
+}

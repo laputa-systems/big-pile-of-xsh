@@ -452,21 +452,22 @@ test control_nested_missing_end {
 }
 
 test control_call_result_inside_block {
-  let code: List[decode.Instr] = [.Block(.Val(.I32)), .Call(0), .End, .End]
+  let callee: List[decode.Instr] = [.I32Const(7), .End]
+  let caller: List[decode.Instr] = [.Block(.Val(.I32)), .Call(0), .End, .End]
   let m = decode.WasmModule(
-    types: [{params: [], results: [.I32]}, {params: [], results: []}],
+    types: [{params: [], results: [.I32]}, {params: [], results: [.I32]}],
     func_types: [0, 1],
     memories: [],
     exports: [],
-    bodies: [{locals: [], instrs: code}, {locals: [], instrs: [.End]}],
+    bodies: [{locals: [], instrs: callee}, {locals: [], instrs: caller}],
   )
   assert validate.validate_module(m) is Ok(_)
   let wrong = decode.WasmModule(
-    types: [{params: [], results: [.I32]}, {params: [], results: []}],
+    types: [{params: [], results: [.I32]}, {params: [], results: [.I64]}],
     func_types: [0, 1],
     memories: [],
     exports: [],
-    bodies: [{locals: [], instrs: [.Block(.Val(.I64)), .Call(0), .End, .End]}, {locals: [], instrs: [.End]}],
+    bodies: [{locals: [], instrs: callee}, {locals: [], instrs: [.Block(.Val(.I64)), .Call(0), .End, .End]}],
   )
   assert validate.validate_module(wrong) is Err(.StackTypeMismatch)
 }
