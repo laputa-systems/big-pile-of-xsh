@@ -1,7 +1,5 @@
 ##! xnats broker entry point: INFO handshake, CONNECT, PUB/SUB, PING/PONG.
 #
-# Single-threaded poll loop. `cli main` runs exactly once (a plain top-level
-# script re-runs its top level in this XSH pin; see probes/probe_cli_main).
 # Run: `xsh src/server.xsh serve 127.0.0.1 0` (port 0 picks a free port;
 # the bound port is printed as `READY <port>` on stdout).
 # (design notes: see projects/xnats/README.md)

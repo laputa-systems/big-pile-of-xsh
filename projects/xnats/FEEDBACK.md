@@ -33,17 +33,21 @@ from this lane; these are local findings pending producer triage.
   closed connection returns `Ok` with length 0.
 - **Workaround:** Verified empirically; recorded in probes.
 
-## XNATS-3 — Top-level script re-runs after a propagated `?` call (bug, high)
+## XNATS-3 — Explicit and implicit entry invocation (closed)
 
-- **Expected:** A plain script's top level executes once.
-- **Observed:** A script whose top level calls a fallible proc and propagates
-  with `?` (e.g. `print ${main()?}`) executes its top level **twice**: the
-  second run re-runs the proc (a second `READY <port>` line with a different
-  port, then a second `accept` timeout). The same script as `cli main` runs
-  exactly once.
-- **Repro:** `probes/probe_cli_main.xsh` documents the difference; observed
-  with `print ${main()?}` where `main` calls `net.listen` + `accept`.
-- **Workaround:** All entry points in this lane use `cli main`.
+Run the following with the pinned xsh. Output is TOP, READY, 0, READY.
+Renaming both occurrences of main to probe gives TOP, READY, 0.
+Only the entry procedure runs twice. The original claim about top-level
+replay after propagation is withdrawn.
+
+```xsh
+proc main() -> Result[Int] {
+  print "READY"
+  Ok(0)
+}
+print "TOP"
+print ${main()?}
+```
 
 ## XNATS-4 — `with` resource scope requires the `fs` effect (tooling, low)
 

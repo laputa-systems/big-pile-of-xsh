@@ -86,24 +86,12 @@ err[compact.indexed-build]: indexed IR could not encode
 `full_ir_verification`: ground UInt index key has no checked type
 ```
 
-Repro (reduced from `validate.xsh`):
-
-```xsh
-pure f(ins: decode.Instr) -> Int {
-  match ins {
-    decode.Call(idx) => {
-      let k: Int = m.func_types[idx]   # fails
-      1
-    },
-    else => 0
-  }
-}
-```
-
-Rebinding first (`let k: Int = idx` then `m.func_types[k]`) compiles.
-Same trigger: nested computed index `frames[frames.len() - 1 - d]`.
-Workaround applied in `validate.xsh` / `interp.xsh`: always rebind a
-match-bound index into a fresh `let` before indexing.
+Reproduce from commit 3f9e804 in a disposable checkout. In
+`src/validate.xsh`, remove `let call_idx = idx` in the decode.Call arm
+and change `m.types[m.func_types[call_idx]]` to `m.types[m.func_types[idx]]`.
+Run `xsht check src/validate.xsh` from the lane. The direct version fails
+lowering and rebinding passes. A standalone two-variant enum with the same
+nested lookup passed, so the wider validator context matters.
 
 ## F8 — `else` must be on the same line as the closing `}` — tooling
 

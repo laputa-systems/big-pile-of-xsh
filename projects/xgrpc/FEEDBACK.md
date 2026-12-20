@@ -105,12 +105,29 @@ filing. Classifications: bug / missing-primitive / language-design.
   documented behaviour, but the error family collision is
   surprising).
 
-## F-08 — No generic functions
+## F-08 — Inference for a Result error conversion
 
-- **Expected:** a generic `lift_result[T]` helper converting
-  `Result[T, WireError]` → `Result[T, MessageError]`.
-- **Observed:** `pure lift_result[T](...)` is rejected
-  ("function signatures are required"). Replaced with five typed
-  overloads. Related: `Result` has only a `.context` method — no
-  `.map`/`.and_then`/`.map_err` combinators.
-- **Classification:** missing-primitive (generics / Result combinators).
+XSH infers generic callables. `pure identity(value) { value }` works with
+both Int and Str in the same script. Explicit callable type parameters
+are the wrong probe. Save this as lift.xsh and run `xsht check lift.xsh`
+on the lane pin.
+
+```xsh
+error WireError = Truncated
+error MessageError = Wire(error: WireError)
+pure lift_result(result) {
+  match result {
+    Ok(v) => Ok(v),
+    Err(e) => Err(MessageError.Wire(error: e))
+  }
+}
+let a: Result[Int, WireError] = Ok(42)
+let b: Result[Str, WireError] = Ok("yes")
+let x: Result[Int, MessageError] = lift_result(a)
+let y: Result[Str, MessageError] = lift_result(b)
+```
+
+The checker reports `check.local-inference` with `Build(RecoveryType)`,
+infers Error instead of MessageError and specializes the input to Int.
+The lane uses separate typed helpers. Producer review should isolate the
+inference failure before considering any new combinator API.

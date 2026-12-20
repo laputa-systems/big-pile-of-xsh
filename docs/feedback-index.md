@@ -1,13 +1,13 @@
 # XSH feedback index
 
-Single index of verified XSH deficiencies discovered by the five lanes.
+Single index of XSH findings and dispositions.
 Lane-local detail (repros, workarounds, proposed contracts) lives in each
 lane's `FEEDBACK.md`; this index deduplicates across lanes. No entry here is
 an upstream issue until a producer owner accepts it — duplicates are merged,
 not refiled.
 
 Runtime pin for all entries: `release-8a71ca7db861e02176a6e5151621bd10395ed588`
-(xsh + xsht, `sources.lock.json`). All reproduced 2026-12-20 on
+(xsh + xsht, `sources.lock.json`). Initial reports 2026-12-20 on
 aarch64-apple-darwin unless noted. Integration owner: coordinator.
 
 ## Consolidated findings
@@ -22,11 +22,11 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-6 | No task/channel/shared-mutable-state primitive (`par-map` only, captured writes rejected) | xnats | missing primitive | high | — | recorded, unfiled |
 | FB-7 | No HTTP/2 substrate in XSH (`net` is HTTP/1.1 + raw TCP) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
-| FB-9 | Compiler bug: indexing a list with a `match`-bound payload fails lowering (`compact.indexed-build`) | xwasm | bug | high | — | recorded, unfiled |
-| FB-10 | Top-level script re-runs after propagated `?` (CLI `main` does not) | xnats | bug | high | — | recorded, unfiled |
+| FB-9 | [Validator nested lookup fails lowering](../projects/xwasm/FEEDBACK.md#f7--match-bound-payloads-cannot-index-lists--bug-compiler) | xwasm | bug | high | XSH lowering | reproduced at 3f9e804, unfiled |
+| FB-10 | Explicit call plus implicit invocation of main, top level runs once | xnats | usage | closed | — | withdrawn after control run |
 | FB-11 | Cross-module enum pattern parsing / constructor name collisions | xgrpc, xwasm | tooling | medium | — | recorded, unfiled |
 | FB-12 | `?`/`??` and error-family strictness friction; `with` requires `fs` effect | xnats, xpg, xwasm | tooling | low | — | recorded, unfiled |
-| FB-13 | No generics / `Result` combinators | xgrpc | missing primitive | medium | — | recorded, unfiled |
+| FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | XSH checker | reproduced, unfiled |
 | FB-14 | `recv`/`accept` timeout-0 poll contract undocumented | xnats | docs | medium | — | recorded, unfiled |
 
 ## Recording rules

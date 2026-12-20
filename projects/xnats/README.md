@@ -42,8 +42,7 @@ Tests (from `projects/xnats`):
   `recv(timeout: 0)` poll loop — a zero timeout is a non-blocking probe.
 - `recv` distinguishes no-data (`Err` Timeout) from EOF (`Ok` empty), which
   makes the poll loop sound.
-- A plain top-level script that propagates `?` from a fallible proc re-runs its
-  top level; `cli main` entries run exactly once. All entry points use `cli main`.
+- Use one entry point. An explicit call to `main()` can precede its implicit invocation.
 - `process.spawn_duplex` + `read_stdout_line` is a working way to start a
   broker subprocess and learn its bound port; tests use it.
 
