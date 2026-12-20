@@ -15,56 +15,65 @@ case "$system-$machine" in
 esac
 
 digest() {
-  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+  if command -v sha256sum >/dev/null; then
+    result=$(sha256sum "$1") || return 1
+  else
+    result=$(shasum -a 256 "$1") || return 1
+  fi
+  printf '%s\n' "${result%% *}"
 }
 
-# The lock keeps one field per line, with the target last in each input.
+# Bootstrap before XSH is available. The target closes each input in the lock.
 pins=$(awk -F'"' -v target="$target" '
   $2 == "name" { name = $4 }
   $2 == "version" { version = $4 }
-  $2 == "sha256" { sha256 = $4 }
+  $2 == "sha256" { sha = $4 }
   $2 == "url" { url = $4 }
-  $2 == "target" && $4 == target { sub(/-.*/, "", name); print name, version, sha256, url }
-' "$here/sources.lock.json")
-count=$(printf '%s\n' "$pins" | wc -l)
-[ "$count" -eq 2 ] || { echo "acquire: expected two pins for $target" >&2; exit 1; }
+  $2 == "target" && ($4 == target || $4 == "portable") {
+    sub(/-.*/, "", name)
+    if (++seen[name] != 1 || length(sha) != 64 || !version || !url) exit 1
+    if (name == "buildlib") name = "buildlib.zip"
+    else if (name == "xsh" || name == "xsht") {
+      if (pair && version != pair) exit 1
+      pair = version
+    } else exit 1
+    rows = rows name " " sha " " url "\n"
+    sha = version = url = ""
+  }
+  END {
+    if (!seen["xsh"] || !seen["xsht"] || !seen["buildlib"]) exit 1
+    print pair
+    printf "%s", rows
+  }
+' "$here/sources.lock.json") || { echo "invalid pins for $target" >&2; exit 1; }
 
-printf '%s\n' "$pins" | while read -r name version sha256 url; do
+{
+  read -r version
   directory="$root/$version"
   mkdir -p "$directory"
-  if [ -x "$directory/$name" ]; then
-    kept=$(digest "$directory/$name")
-    [ "$kept" != "$sha256" ] || continue
-  fi
-  partial="$directory/.$name.$$"
-  trap 'rm -f "$partial"' EXIT
-  trap 'exit 1' INT TERM
-  curl --fail --silent --show-error --location --retry 3 --max-time 600 --output "$partial" "$url"
-  received=$(digest "$partial")
-  if [ "$received" != "$sha256" ]; then
-    echo "acquire: $url does not match its pinned SHA-256" >&2
-    exit 1
-  fi
-  chmod 755 "$partial"
-  mv "$partial" "$directory/$name"
-done
-directory=$(printf '%s\n' "$pins" | { read -r _ version _ _; printf '%s\n' "$root/$version"; })
-archive="$directory/buildlib.zip"
-runner=$(awk -F'"' '
-  $2 == "name" { selected = $4 == "buildlib" }
-  selected && $2 == "sha256" { hash = $4 }
-  selected && $2 == "url" { print hash, $4 }
-' "$here/sources.lock.json")
-read -r expected url <<EOF
-$runner
+  while read -r name sha256 url; do
+    file="$directory/$name"
+    if [ -f "$file" ]; then
+      kept=$(digest "$file")
+      if [ "$kept" = "$sha256" ]; then
+        [ "$name" = buildlib.zip ] || chmod 755 "$file"
+        continue
+      fi
+    fi
+    partial="$directory/.$name.$$"
+    trap 'rm -f "$partial"' EXIT
+    trap 'exit 1' INT TERM
+    timeout 660 curl --fail --silent --show-error --location --retry 3 --max-time 600 --output "$partial" "$url"
+    received=$(digest "$partial")
+    if [ "$received" != "$sha256" ]; then
+      echo "acquire: $url does not match its pinned SHA-256" >&2
+      exit 1
+    fi
+    [ "$name" = buildlib.zip ] || chmod 755 "$partial"
+    mv "$partial" "$file"
+  done
+} <<EOF
+$pins
 EOF
-[ -n "$expected" ] && [ -n "$url" ] || exit 1
-if [ ! -f "$archive" ] || [ "$(digest "$archive")" != "$expected" ]; then
-  partial="$directory/.buildlib.$"
-  trap 'rm -f "$partial"' EXIT
-  curl --fail --silent --show-error --location --retry 3 --max-time 600 --output "$partial" "$url"
-  [ "$(digest "$partial")" = "$expected" ] || { echo "buildlib digest mismatch" >&2; exit 1; }
-  mv "$partial" "$archive"
-fi
-unzip -qo "$archive" -d "$directory/buildlib-$expected"
+unzip -qo "$directory/buildlib.zip" -d "$directory/buildlib"
 printf '%s\n' "$directory"

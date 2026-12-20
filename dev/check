@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+bin=$(dev/acquire)
+export PATH="$bin:$PATH" XSH_MODULE_PATH='' XSH_PREPARED_CACHE=off
+exec "$bin/xsh" "$bin/buildlib/buildlib.xsh" check "${1:-dev}" --json
