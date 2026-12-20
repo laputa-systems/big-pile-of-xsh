@@ -77,21 +77,41 @@ patterns inside `Err(...)` (`Err(validate.BodyCount(a, b))`) fail
 with "expected `)` after constructor pattern" — nested constructor
 patterns in Result arms are limited; bind the payload and match again.
 
-## F7 — Match-bound payloads cannot index lists — bug (compiler)
+## F7 — Result arm loses the index type during lowering
 
-Indexing a list with a `match` arm binding fails lowering with:
+Save this standalone reduction as `lookup.xsh`. On the locked Darwin
+arm64 pair, `xsht check lookup.xsh` exits 2 with
+`compact.indexed-build` during `full_ir_verification`. The diagnostic
+says “ground UInt index key has no checked type” even though the payload
+is declared Int.
 
+```xsh
+enum Instr { Call(Int), Nop }
+enum Problem { Invalid }
+pure lookup(ins: Instr, items: List[Int]) -> Result[Int, Problem] {
+  match ins {
+    Call(idx) => Ok(items[idx]),
+    Nop => Err(Invalid)
+  }
+}
 ```
-err[compact.indexed-build]: indexed IR could not encode
-`full_ir_verification`: ground UInt index key has no checked type
+
+The expected result is successful lowering. Replacing the Call arm with
+the following block passes on the same pin.
+
+```xsh
+Call(idx) => {
+  let key = idx
+  Ok(items[key])
+},
 ```
 
-Reproduce from commit 3f9e804 in a disposable checkout. In
-`src/validate.xsh`, remove `let call_idx = idx` in the decode.Call arm
-and change `m.types[m.func_types[call_idx]]` to `m.types[m.func_types[idx]]`.
-Run `xsht check src/validate.xsh` from the lane. The direct version fails
-lowering and rebinding passes. A standalone two-variant enum with the same
-nested lookup passed, so the wider validator context matters.
+A plain Int return with `Call(idx) => items[idx]` and `Nop => 0` passes too.
+The failing case needs neither imports nor nested indexing. In the real
+validator at 3f9e804, remove `let call_idx = idx` in the decode.Call arm
+and use `m.types[m.func_types[idx]]` directly. Run
+`xsht check src/validate.xsh` from the lane. Keep the local binding until
+both cases lower on an admitted pair.
 
 ## F8 — `else` must be on the same line as the closing `}` — tooling
 

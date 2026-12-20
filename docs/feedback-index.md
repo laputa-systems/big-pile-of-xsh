@@ -22,7 +22,7 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-6 | No task/channel/shared-mutable-state primitive (`par-map` only, captured writes rejected) | xnats | missing primitive | high | — | recorded, unfiled |
 | FB-7 | No HTTP/2 substrate in XSH (`net` is HTTP/1.1 + raw TCP) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
-| FB-9 | [Validator nested lookup fails lowering](../projects/xwasm/FEEDBACK.md#f7--match-bound-payloads-cannot-index-lists--bug-compiler) | xwasm | bug | high | XSH lowering | reproduced at 3f9e804, unfiled |
+| FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | XSH lowering | standalone and validator reproduced, unfiled |
 | FB-10 | Explicit call plus implicit invocation of main, top level runs once | xnats | usage | closed | — | withdrawn after control run |
 | FB-11 | Cross-module enum pattern parsing / constructor name collisions | xgrpc, xwasm | tooling | medium | — | recorded, unfiled |
 | FB-12 | `?`/`??` and error-family strictness friction; `with` requires `fs` effect | xnats, xpg, xwasm | tooling | low | — | recorded, unfiled |
@@ -31,8 +31,8 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 
 ## Producer review order
 
-1. Reproduce FB-9 on producer head using the exact validator reduction in
-   xwasm. Keep the direct indexing control and the rebinding workaround.
+1. Check FB-9 on producer head using the standalone Result arm and the
+   xwasm validator. The plain Int and rebound controls pass on the pin.
    FB-10 is closed. Check FB-13 against the small two-call script before
    proposing any changes to generic functions.
 2. Prioritize FB-1 through FB-5 together. On the locked Darwin arm64 pair
