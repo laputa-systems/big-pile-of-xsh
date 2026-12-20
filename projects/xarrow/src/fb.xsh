@@ -216,15 +216,7 @@ export pure fb_root(data: Bytes) -> Result[Int, Error] {
   fb_read_u32(data, 0)
 }
 
-# Read a table field of a known inline width: returns Ok(null) when absent,
-# Ok(some slot) when present, and fails when vtable or table metadata lies
-# outside the metadata buffer or the field overruns its declared table object.
-pure fb_table_field_with_width(
-  data: Bytes,
-  table_pos: Int,
-  field_id: Int,
-  field_width: Int,
-) -> Result[Int?, Error] {
+pure fb_table_field_with_width(data: Bytes, table_pos: Int, field_id: Int, field_width: Int) -> Result[Int?, Error] {
   let vtable_pos = fb_resolve_soff(data, table_pos)?
   if vtable_pos < 0 or vtable_pos + 4 > data.len() {
     return Err(error.failure("flatbuffer vtable out of range"))

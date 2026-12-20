@@ -159,45 +159,24 @@ test decode_utf8_rejects_invalid_offsets_for_null_values {
 }
 
 test fb_accepts_valid_table_field {
-  let data = bytes.from_ints([
-    4, 0, 0, 0,
-    248, 255, 255, 255,
-    42, 0, 0, 0,
-    6, 0, 8, 0, 4, 0,
-  ])?
+  let data = bytes.from_ints([4, 0, 0, 0, 248, 255, 255, 255, 42, 0, 0, 0, 6, 0, 8, 0, 4, 0])?
   assert fbmod.fb_root(data)? == 4
   assert fbmod.fb_i32_field(data, 4, 0)? == 42
   assert fbmod.fb_table_field(data, 4, 0)? == 8
 }
 
 test fb_rejects_field_offset_outside_table_object {
-  let data = bytes.from_ints([
-    4, 0, 0, 0,
-    248, 255, 255, 255,
-    42, 0, 0, 0,
-    6, 0, 8, 0, 14, 0,
-    42, 0, 0, 0,
-  ])?
+  let data = bytes.from_ints([4, 0, 0, 0, 248, 255, 255, 255, 42, 0, 0, 0, 6, 0, 8, 0, 14, 0, 42, 0, 0, 0])?
   assert fbmod.fb_i32_field(data, 4, 0) is Err(_)
 }
 
 test fb_rejects_field_width_overrunning_table_object {
-  let data = bytes.from_ints([
-    4, 0, 0, 0,
-    248, 255, 255, 255,
-    42, 0, 0, 0,
-    6, 0, 8, 0, 6, 0,
-  ])?
+  let data = bytes.from_ints([4, 0, 0, 0, 248, 255, 255, 255, 42, 0, 0, 0, 6, 0, 8, 0, 6, 0])?
   assert fbmod.fb_i32_field(data, 4, 0) is Err(_)
 }
 
 test fb_rejects_vtable_beyond_metadata {
-  let data = bytes.from_ints([
-    4, 0, 0, 0,
-    248, 255, 255, 255,
-    42, 0, 0, 0,
-    100, 0, 8, 0, 4, 0,
-  ])?
+  let data = bytes.from_ints([4, 0, 0, 0, 248, 255, 255, 255, 42, 0, 0, 0, 100, 0, 8, 0, 4, 0])?
   assert fbmod.fb_i32_field(data, 4, 0) is Err(_)
 }
 
@@ -218,11 +197,7 @@ test read_stream_rejects_schema_field_offset_outside_table_object {
   let object_size = fbmod.fb_read_u16(metadata, vtable_pos + 2)?
   let slot = vtable_pos + 4 + 2
   let bad_offset = object_size + 1
-  let mutated = bytes.concat([
-    metadata[0..slot],
-    bytes.pack_le(bad_offset, 2)?,
-    metadata[slot + 2..],
-  ])
+  let mutated = bytes.concat([metadata[0..slot], bytes.pack_le(bad_offset, 2)?, metadata[slot + 2..]])
   assert ! (ipc.decode_schema_flatbuffer(mutated) is Ok(_))
   let corrupted_stream = bytes.concat([stream_value[0..8], mutated, stream_value[8 + meta_len..]])
   assert ! (ipc.read_stream(corrupted_stream) is Ok(_))
