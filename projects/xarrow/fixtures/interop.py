@@ -30,3 +30,20 @@ if sys.argv[1:] == ["--write"]:
 else:
     assert (fixtures / "pyarrow.stream").read_bytes() == reference
 print(f"PyArrow {pa.__version__} verified all five columns and {len(reference)} reference bytes")
+
+source = pa.record_batch([
+    pa.array([1, 2, 3, 4, 5], type=pa.int32()),
+    pa.array([True, False, True, None, True]),
+    pa.array(["a", "b", None, "cd", "e"]),
+], names=["i", "b", "s"])
+sink = pa.BufferOutputStream()
+with pa.ipc.new_stream(sink, source.schema) as writer:
+    for offset, length in [(0, 0), (0, 2), (1, 3), (4, 1)]:
+        writer.write_batch(source.slice(offset, length))
+slices = sink.getvalue().to_pybytes()
+fixture = fixtures / "pyarrow-slices.stream"
+if sys.argv[1:] == ["--write"]:
+    fixture.write_bytes(slices)
+else:
+    assert fixture.read_bytes() == slices
+print(f"PyArrow {pa.__version__} verified four slices and {len(slices)} reference bytes")

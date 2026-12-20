@@ -29,3 +29,17 @@ test golden_stream_matches_fixture { |ctx|
   assert decoded.fields == fields
   assert decoded.batches == [batch]
 }
+
+test pyarrow_sliced_batches { |ctx|
+  let data = (ctx.core_dir / p"fixtures/pyarrow-slices.stream").read_bytes()?
+  let decoded = ipc.read_stream(data)?
+  let fields = [types.Field("i", .Int32, true), types.Field("b", .BoolT, true), types.Field("s", .Utf8, true)]
+  assert decoded.fields == fields
+  let middle: List[types.Column] = [.I32Col([2, 3, 4]), .BoolCol([false, true, null]), .Utf8Col(["b", null, "cd"])]
+  assert decoded.batches == [
+    types.RecordBatch(fields:, columns: [.I32Col([]), .BoolCol([]), .Utf8Col([])], length: 0),
+    types.RecordBatch(fields:, columns: [.I32Col([1, 2]), .BoolCol([true, false]), .Utf8Col(["a", "b"])], length: 2),
+    types.RecordBatch(fields:, columns: middle, length: 3),
+    types.RecordBatch(fields:, columns: [.I32Col([5]), .BoolCol([true]), .Utf8Col(["e"])], length: 1),
+  ]
+}

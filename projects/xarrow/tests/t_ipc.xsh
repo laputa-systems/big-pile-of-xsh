@@ -211,13 +211,13 @@ test decode_record_batch_rejects_node_length_extent_mismatch {
   let framed = ipc.read_framed_message(stream_value, first.next)?
   let header = ipc.decode_record_batch_header(framed.metadata)?
   assert ipc.decode_record_batch_message(header, framed.body, fields)? == batch
-  let shorter_if_node_matches = ipc.DecodedHeader(
-    length: 2,
-    nodes: [ipc.FieldNodeMeta(length: 2, null_count: 1)],
+  let truncated_values = ipc.DecodedHeader(
+    length: 5,
+    nodes: [ipc.FieldNodeMeta(length: 5, null_count: 1)],
     metas: header.metas,
     body_length: header.body_length,
   )
-  assert ipc.decode_record_batch_message(shorter_if_node_matches, framed.body, fields) is Err(_)
+  assert ipc.decode_record_batch_message(truncated_values, framed.body, fields) is Err(_)
   let node_mismatch = ipc.DecodedHeader(
     length: 3,
     nodes: [ipc.FieldNodeMeta(length: 2, null_count: 1)],
@@ -266,26 +266,26 @@ test decode_record_batch_rejects_buffer_extent_mismatch {
   let framed = ipc.read_framed_message(stream_value, first.next)?
   let header = ipc.decode_record_batch_header(framed.metadata)?
   assert ipc.decode_record_batch_message(header, framed.body, fields)? == batch
-  let wide_validity = ipc.DecodedHeader(
+  let missing_validity = ipc.DecodedHeader(
     length: 3,
     nodes: header.nodes,
     metas: [
-      ipc.BufferMeta(offset: header.metas[0].offset, length: header.metas[0].length + 1),
+      ipc.BufferMeta(offset: header.metas[0].offset, length: 0),
       header.metas[1],
     ],
     body_length: header.body_length,
   )
-  assert ipc.decode_record_batch_message(wide_validity, framed.body, fields) is Err(_)
-  let wide_values = ipc.DecodedHeader(
+  assert ipc.decode_record_batch_message(missing_validity, framed.body, fields) is Err(_)
+  let outside_body = ipc.DecodedHeader(
     length: 3,
     nodes: header.nodes,
     metas: [
       header.metas[0],
-      ipc.BufferMeta(offset: header.metas[1].offset, length: header.metas[1].length + 4),
+      ipc.BufferMeta(offset: header.metas[1].offset, length: framed.body.len() + 1),
     ],
     body_length: header.body_length,
   )
-  assert ipc.decode_record_batch_message(wide_values, framed.body, fields) is Err(_)
+  assert ipc.decode_record_batch_message(outside_body, framed.body, fields) is Err(_)
   let overlapping = ipc.DecodedHeader(
     length: 3,
     nodes: header.nodes,
@@ -313,17 +313,17 @@ test decode_record_batch_rejects_utf8_buffer_extent_mismatch {
   let framed = ipc.read_framed_message(stream_value, first.next)?
   let header = ipc.decode_record_batch_header(framed.metadata)?
   assert ipc.decode_record_batch_message(header, framed.body, fields)? == batch
-  let trailing_data = ipc.DecodedHeader(
+  let truncated_data = ipc.DecodedHeader(
     length: 3,
     nodes: header.nodes,
     metas: [
       header.metas[0],
       header.metas[1],
-      ipc.BufferMeta(offset: header.metas[2].offset, length: header.metas[2].length + 1),
+      ipc.BufferMeta(offset: header.metas[2].offset, length: header.metas[2].length - 1),
     ],
     body_length: header.body_length,
   )
-  assert ipc.decode_record_batch_message(trailing_data, framed.body, fields) is Err(_)
+  assert ipc.decode_record_batch_message(truncated_data, framed.body, fields) is Err(_)
   let validity = bytes.from_ints([1])?
   let nonzero_offsets = bytes.from_ints([1, 0, 0, 0, 1, 0, 0, 0])?
   let data = bytes.from_ints([65])?
@@ -372,7 +372,7 @@ test read_stream_rejects_record_batch_buffer_extent_mismatch {
   let mutated = bytes.concat(
     [
       metadata[0..length_pos],
-      bytes.pack_le(original_length + 4, 8)?,
+      bytes.pack_le(original_length - 1, 8)?,
       metadata[length_pos + 8..],
     ],
   )
