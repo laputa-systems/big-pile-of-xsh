@@ -442,9 +442,18 @@ proc serve_connection(conn: TcpConnection) -> Result[Unit, MockError] {
           return Ok(())
         }
 
-        let plan = plan_for(sql)
+        let multi = sql == "SELECT 1; SELECT NULL"
+        if multi {
+          let first = plan_for("SELECT 1")
+          send_all(conn, row_description_frame(first.columns)?)
+          send_all(conn, data_row_frame(first.rows[0])?)
+          send_all(conn, command_complete_frame(first.tag)?)
+        }
+
+        let plan = plan_for(if multi { "SELECT NULL" } else { sql })
         if plan.is_error {
           send_all(conn, error_response_frame("ERROR", plan.error_code, plan.error_message)?)
+          send_all(conn, parameter_status_frame("client_encoding", "UTF8")?)
           send_all(conn, ready_frame("I")?)
         } else if plan.columns.is_empty() {
           send_all(conn, empty_query_frame()?)
@@ -477,9 +486,11 @@ proc main(...argv: List[Str]) {
     let port_text = f"{listener.port}"
     fp"{path_text}".write(port_text)
     let conn = listener.accept()?
-    let _ = serve_connection(conn)
-    let _ = conn.close()
-    let _ = listener.close()
+    let served = serve_connection(conn)
+    let closed = conn.close()
+    listener.close()
+    fail "mock connection failed" when served is Err(_)
+    fail "mock connection close failed" when closed is Err(_)
   } else {
     print "usage: mock_server.xsh PORT_FILE"
     exit 2

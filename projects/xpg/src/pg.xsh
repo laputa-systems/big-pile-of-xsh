@@ -131,16 +131,10 @@ export pure text_bytes(text: Str) -> Result[Bytes, PgError] {
   bytes.from_text(text)
 }
 
-## status_char (public).
+## Parse the single transaction-status byte of ReadyForQuery.
 export pure status_char(body: Bytes) -> Result[Str, PgError] {
-  guard body.len() >= 1 else {
-    fail .Protocol("ReadyForQuery body is empty")
-  }
-
-  let byte_value = body.byte_at(0) ?? -1
-  fail .Protocol("ReadyForQuery status byte is missing") when byte_value < 0
-
-  utf8_of(one_byte(byte_value)?)
+  fail .Protocol("invalid ReadyForQuery status") unless body == b"I" or body == b"T" or body == b"E"
+  utf8_of(body)
 }
 
 ## i32_bytes (public).
@@ -332,6 +326,7 @@ export pure parse_row_description(body: Bytes) -> Result[List[Column], PgError] 
     }
   }
 
+  fail .Protocol("trailing RowDescription bytes") when offset != body.len()
   columns
 }
 
@@ -348,7 +343,8 @@ export pure parse_data_row(body: Bytes, column_count: Int) -> Result[Row, PgErro
     while i < count {
       let length = be32_signed_at(body, offset)?
       offset += 4
-      if length < 0 {
+      fail .Protocol("invalid DataRow length") when length < -1
+      if length == -1 {
         yield null
       } else {
         if offset + length > body.len() {
@@ -368,6 +364,7 @@ export pure parse_data_row(body: Bytes, column_count: Int) -> Result[Row, PgErro
     }
   }
 
+  fail .Protocol("trailing DataRow bytes") when offset != body.len()
   Ok(row)
 }
 
@@ -532,15 +529,19 @@ export proc connect(host: Str, port: Int, user: Str, database: Str) -> Result[Pg
   }
 }
 
-## query (public).
-export proc query(conn: PgConn, sql: Str) -> Result[QueryOutcome, PgError] {
+## Ordered statement results and the connection after ReadyForQuery.
+export type BatchOutcome = {conn: PgConn, results: List[QueryResult]}
+
+## Run one simple-query message. Empty input returns no results.
+## A server error discards earlier results and drains through ReadyForQuery.
+export proc query_all(conn: PgConn, sql: Str) -> Result[BatchOutcome, PgError] {
   fail .Closed("connection is closed") when conn.closed
 
   var working = conn
   send_all(working, query_message(sql)?)
   var columns: List[Column] = []
   var rows: List[Row] = []
-  var command_tag = ""
+  var results: List[QueryResult] = []
   loop {
     let msg = read_message(working)?
     match msg.kind {
@@ -551,31 +552,46 @@ export proc query(conn: PgConn, sql: Str) -> Result[QueryOutcome, PgError] {
       }
       "C" => {
         let tag_parsed = cstr_at(msg.body, 0)?
-        command_tag = tag_parsed.value
+        results += [{command_tag: tag_parsed.value, columns: columns, rows: rows}]
+        columns = []
+        rows = []
       }
       "E" => {
         let pending_error = parse_error_response(msg.body)?
-        # The server still sends ReadyForQuery after an ErrorResponse.
-        # Drain it so the next query starts from a clean state.
-        let drain = read_message(working)?
-        if drain.kind == "Z" {
-          working.transaction_status = status_char(drain.body)?
-        }
+        loop {
+          let drain = read_message(working)?
+          if drain.kind == "Z" {
+            let _ = status_char(drain.body)?
+            return Err(pending_error)
+          }
 
-        return Err(pending_error)
+          fail .Protocol("unexpected response after server error") unless drain.kind in ["N", "S", "A"]
+        }
       }
       "R" => let _ = parse_authentication(msg.body)?
       "I" => {}
       "Z" => {
         working.transaction_status = status_char(msg.body)?
-        return Ok({conn: working, result: {command_tag: command_tag, columns: columns, rows: rows}})
+        return Ok({conn: working, results: results})
       }
-      "N" | "S" => {}
+      "N" | "S" | "A" => {}
       "G" => fail .Protocol("unexpected CopyIn response to simple Query")
       "H" => fail .Protocol("unexpected CopyOut response to simple Query")
       else => fail .Protocol(f"unexpected message {msg.kind} during query")
     }
   }
+}
+
+## Return one result or an empty result for empty input. Multiple completed
+## statements fail after execution. Use query_all to retain their results.
+export proc query(conn: PgConn, sql: Str) -> Result[QueryOutcome, PgError] {
+  let batch = query_all(conn, sql)?
+  fail .Protocol("multiple results received, use query_all") when batch.results.len() > 1
+  if batch.results.is_empty() {
+    return Ok({conn: batch.conn, result: {command_tag: "", columns: [], rows: []}})
+  }
+
+  Ok({conn: batch.conn, result: batch.results[0]})
 }
 
 ## close (public).

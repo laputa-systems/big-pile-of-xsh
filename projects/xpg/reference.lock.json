@@ -36,7 +36,7 @@
       "name": "jackc/pgx",
       "kind": "reference-implementation",
       "commit": "e2af963a22aee973e9c4c407c2037c0fb78b65b3",
-      "note": "Pinned per roadmap. Not built or run; used only as the comparison target for future real-server work."
+      "note": "pgconn compared against XSH on local PostgreSQL 20devel. Dev-only Go 1.27.5 closure in reference/go.mod and go.sum."
     }
   ],
   "blockers": [

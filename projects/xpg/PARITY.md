@@ -1,13 +1,13 @@
 # xpg parity ledger
 
 Frozen at L0/L1, 2026-12-20. Pins in `reference.lock.json`.
-PostgreSQL 16.16 and pinned 20devel real-server evidence covers startup, simple query,
-NULL and syntax-error recovery only. Other evidence below is against
-`src/mock_server.xsh`, which shares no code with `src/pg.xsh`.
+The 16.16 run covered startup, simple queries, NULL and syntax-error
+recovery. The expanded tests below use the locked 20devel build and pgx.
+The mock backend shares no code with the client.
 
 ## Real-server check
 
-The same probe also passed on a clean macOS arm64 build of the locked
+The expanded probe passed on a clean macOS arm64 build of the locked
 PostgreSQL source tip (20devel). Verify the codeload tar.gz hash, place
 Bison 3.8 on PATH and run `./configure --prefix="$TMPDIR/pg-install" --without-icu --without-readline --without-zlib`, `make -j2` and `make install`.
 Using only those binaries, create a disposable cluster with `initdb -D "$data" -A trust -U xpg --no-locale --encoding=UTF8`. Start with
@@ -16,13 +16,22 @@ on a free ephemeral loopback port. Run `xsh tests/postgres_check.xsh "$port"`
 from this lane and always stop with `pg_ctl -D "$data" -m fast -w stop`.
 Use an isolated host and synthetic inputs only.
 
+For the independent pgx check, acquire the Go 1.27.5 module closure with
+`go mod download` and `go mod verify` in `reference`. With the server still
+running, use `GOTOOLCHAIN=local GOWORK=off GOPROXY=off go test -c -o "$TMPDIR/pgxoracle"`
+and `env -i HOME="$TMPDIR" XPG_TEST_PORT="$port" "$TMPDIR/pgxoracle" -test.v`.
+The pgconn simple-query path and XSH agreed on two distinct result sets,
+column names and OIDs, UTF-8, NULL versus empty text, SQLSTATE 42601 and
+22012, BEGIN and ROLLBACK statuses and the three-row recovery query. Only
+pgx exposes the failed transaction status after an error. XSH validates the
+status byte and returns only the server error.
+
 On 2026-12-20 the locally cached `postgres:16-alpine` image with ID
 `sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585`
 ran PostgreSQL 16.16 with a fresh disposable data directory and trust
 authentication. The host port was bound to loopback and selected by Docker.
 `xsh tests/postgres_check.xsh PORT` passed: `SELECT 1, NULL`, SQLSTATE
-42601, and `SELECT 2` on the same connection. This is not the pinned
-PostgreSQL tip; the rest of L1 remains unqualified against a real server.
+42601, and `SELECT 2` on the same connection. The expanded batch check has not been repeated on 16.16.
 To reproduce from the lane root with that cached image:
 
 ```sh
@@ -63,7 +72,7 @@ packet regression also runs in the ordinary `xsh ../../dev/test.xsh` suite.
 | TLS (`SSLRequest`) | NOT IMPLEMENTED | No TLS-client API on `TcpConnection` (server-side `tls_accept` only) |
 | Extended query protocol | NOT IMPLEMENTED | L2 |
 | Binary result formats | NOT IMPLEMENTED | Text only in L1 |
-| Transactions (BEGIN/COMMIT/ROLLBACK control) | NOT IMPLEMENTED | Only passive `ReadyForQuery` status observation |
+| Transactions (BEGIN/COMMIT/ROLLBACK control) | NOT IMPLEMENTED | BEGIN and ROLLBACK exercised via simple SQL, no transaction API |
 | COPY, notices-as-events, cancellation, pooling | NOT IMPLEMENTED | L2/L3 |
 
 ## L2 denominator (not started)

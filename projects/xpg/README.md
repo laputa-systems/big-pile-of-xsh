@@ -7,14 +7,15 @@ propagation, and clean `Terminate` — all against a mock backend
 that speaks the wire protocol on loopback.
 
 **Interoperability status:** simple query, NULL and error recovery
-passed against disposable PostgreSQL 16.16 and pinned 20devel servers. Other L1
-features remain mock-only; see `PARITY.md`.
+passed against disposable PostgreSQL 16.16 and pinned 20devel servers.
+The 20devel run also matched pinned pgx on multiple command results,
+UTF-8, empty text, NULL, transaction rollback and recovery. See `PARITY.md`.
 
 ## Layout
 
 | Path | Purpose |
 | --- | --- |
-| `src/pg.xsh` | Client library: wire codec, `connect`, `query`, `close`, typed text converters. |
+| `src/pg.xsh` | Client library: wire codec, `connect`, `query`, `query_all`, `close`, typed text converters. |
 | `src/mock_server.xsh` | Dev-only mock backend: canned synthetic replies, `AuthenticationOk` only, `SELECT auth_md5` sentinel that requests MD5. |
 | `tests/integration.xsh` | Native protocol and mock-backed tests. |
 | `tests/postgres_check.xsh` | Scoped real-server check against a disposable trust-authenticated server. |
@@ -38,6 +39,13 @@ is a record value: pass the returned `outcome.conn` onward, and
 keep the `PgConn` returned by `close` if you need to observe the
 `closed` flag. `PgError` is the only error family raised by the
 library; transport failures are translated to `PgError.Io`.
+
+For several statements, use `query_all` and read `BatchOutcome.results` in
+statement order. Empty SQL returns an empty list. A server error discards
+earlier results. The original connection record still has its pre-error
+transaction status, so roll back a failed transaction before continuing.
+`query` returns a protocol error for multiple results after execution.
+This check cannot prevent statements from running.
 
 ## What works (L1)
 

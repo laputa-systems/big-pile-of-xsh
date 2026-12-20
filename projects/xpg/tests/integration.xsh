@@ -2,7 +2,7 @@
 ##
 ## Each integration test spawns a fresh mock backend
 ## (`src/mock_server.xsh`) on loopback, waits for its port file,
-## runs the client against it, then kills and reaps the server.
+## runs the client against it, then checks the server exit.
 ## No real PostgreSQL server is required, and no test touches a
 ## network beyond 127.0.0.1.
 ##
@@ -70,13 +70,19 @@ proc start_server(ctx: TestCtx) -> Result[ServerInfo, HarnessError] {
 }
 
 proc stop_server(child: ProcessHandle) -> Result[Unit, HarnessError] {
-  let _ = process.kill(child.pid, signal: "TERM")
-  let wait_result = wait child
-  if let Ok(_) = wait_result {
-    return Ok(())
-  } else {
+  let finished = process.wait_timeout([child], 2s) ?? {
+    return Err(HarnessError.Boom(f"waiting for mock: {.message}"))
+  }
+  if let result = finished {
+    fail .Boom("mock server exited unsuccessfully") unless result.status.ok
     return Ok(())
   }
+
+  let killed = process.kill(child.pid, signal: "KILL")
+  let reaped = wait child
+  fail .Boom("mock server termination failed") when killed is Err(_)
+  fail .Boom("mock server did not exit after Terminate") when reaped is Err(_)
+  fail .Boom("mock server exceeded shutdown timeout")
 }
 
 test startup_handshake_and_select_1 { |ctx|
@@ -167,6 +173,7 @@ test error_response_propagates { |ctx|
     }
   }
 
+  let _ = pg.close(conn)?
   stop_server(server.child)
 }
 
@@ -244,4 +251,25 @@ test protocol_constants_and_wire_bounds {
 
 test startup_parameters_are_terminated {
   assert pg.startup_message("xpg", "postgres")?.hex() == "0000002400030000757365720078706700646174616261736500706f7374677265730000"
+}
+
+test separate_simple_query_results { |ctx|
+  let server = start_server(ctx)?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
+  let sql = "SELECT 1; SELECT NULL"
+  let batch = pg.query_all(conn, sql)?
+  assert batch.results.len() == 2
+  assert batch.results[0].rows.len() == 1
+  assert batch.results[0].rows[0][0] == "1"
+  assert batch.results[0].columns[0].type_oid == 23
+  assert batch.results[1].rows.len() == 1
+  assert batch.results[1].rows[0][0] == null
+  assert batch.results[1].columns[0].type_oid == 25
+  assert pg.query(batch.conn, sql) is Err(pg.PgError.Protocol {..})
+  let empty = pg.query_all(batch.conn, "")?
+  assert empty.results.is_empty()
+  let next = pg.query(empty.conn, "SELECT 1")?
+  assert next.result.rows[0][0] == "1"
+  let _ = pg.close(next.conn)?
+  stop_server(server.child)
 }
