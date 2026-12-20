@@ -55,6 +55,7 @@ proc handle_client_frame(state: broker.BrokerState, conn_id: Int, fr: frame.Fram
         published: state.published,
         delivered: state.delivered,
         pinged: state.pinged + 1,
+        queue_cursors: state.queue_cursors,
       },
       out: b"PONG\r\n",
       close: false,
@@ -69,6 +70,7 @@ proc handle_client_frame(state: broker.BrokerState, conn_id: Int, fr: frame.Fram
             published: state.published,
             delivered: state.delivered,
             pinged: state.pinged,
+            queue_cursors: state.queue_cursors,
           },
           out: b"",
           close: false,
@@ -100,6 +102,7 @@ proc handle_client_frame(state: broker.BrokerState, conn_id: Int, fr: frame.Fram
         published: state.published + 1,
         delivered: state.delivered,
         pinged: state.pinged,
+        queue_cursors: state.queue_cursors,
       }
       {state: new_state, out: b"", close: false}
     }
@@ -112,17 +115,10 @@ proc handle_client_frame(state: broker.BrokerState, conn_id: Int, fr: frame.Fram
 export type DeliverResult = {state: broker.BrokerState, delivered: Int}
 
 proc deliver(state: broker.BrokerState, subject: Str, reply_to: Str?, payload: Bytes) -> DeliverResult {
+  let route = broker.select_deliveries(state, subject)
   var delivered = 0
-  var queue_seen = []
-  for sub in state.subs {
-    guard broker.subject_matches(sub.subject, subject) else { continue }
-    if sub.queue != null {
-      let q = sub.queue
-      continue when q in queue_seen
-      queue_seen += [q]
-    }
-
-    for entry in state.conns {
+  for sub in route.targets {
+    for entry in route.state.conns {
       if entry.id == sub.conn_id {
         let _ = send_or(entry.conn, frame.encode_msg(subject, sub.sid, reply_to, payload))
         delivered = delivered + 1
@@ -133,12 +129,13 @@ proc deliver(state: broker.BrokerState, subject: Str, reply_to: Str?, payload: B
 
   {
     state: {
-      next_conn_id: state.next_conn_id,
-      subs: state.subs,
-      conns: state.conns,
-      published: state.published,
-      delivered: state.delivered + delivered,
-      pinged: state.pinged,
+      next_conn_id: route.state.next_conn_id,
+      subs: route.state.subs,
+      conns: route.state.conns,
+      published: route.state.published,
+      delivered: route.state.delivered + delivered,
+      pinged: route.state.pinged,
+      queue_cursors: route.state.queue_cursors,
     },
     delivered: delivered,
   }
@@ -214,6 +211,7 @@ proc poll_conns(state: broker.BrokerState) -> broker.BrokerState {
             published: cur.published,
             delivered: cur.delivered,
             pinged: cur.pinged,
+            queue_cursors: cur.queue_cursors,
           }
         }
       }
@@ -244,6 +242,7 @@ cli main serve(host: Str, port: Int) [net, time, error, io] -> Result[Int, Error
         published: state.published,
         delivered: state.delivered,
         pinged: state.pinged,
+        queue_cursors: state.queue_cursors,
       }
     }
 

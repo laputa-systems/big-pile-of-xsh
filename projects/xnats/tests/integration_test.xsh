@@ -21,6 +21,54 @@ proc start_broker(root: Path) [fs, net, process, error] -> Result[BrokerHandle, 
   Ok({handle: handle, port: port})
 }
 
+type Subscriber = {client: client.Client, sid: Int}
+
+## Connects, subscribes and flushes with PING so the SUB is registered.
+proc connect_sub(port: Int, subject: Str, queue: Str?) -> Result[Subscriber, Error] {
+  let c = client.connect("127.0.0.1", port)?
+  let sub = client.subscribe(c, subject, queue)
+  let ready = client.ping(sub.client)?
+  Ok({client: ready, sid: sub.sid})
+}
+
+## Publishes m0..m(count-1) on one subject and returns the updated client.
+proc publish_many(c: client.Client, subject: Str, count: Int) -> Result[client.Client, Error] {
+  var cur = c
+  var i = 0
+  while i < count {
+    cur = client.publish(cur, subject, null, bytes.from_text(f"m{i}"))?
+    i = i + 1
+  }
+
+  Ok(cur)
+}
+
+type ReadMessages = {client: client.Client, payloads: List[Bytes]}
+
+## Reads exactly `count` MSG payloads in arrival order.
+proc read_messages(c: client.Client, count: Int) -> Result[ReadMessages, Error] {
+  var cur = c
+  var i = 0
+  let payloads: List[Bytes] = collect {
+    while i < count {
+      let got = client.next_msg(cur)?
+      cur = got.client
+      yield got.frame.payload
+      i = i + 1
+    }
+  }
+  Ok({client: cur, payloads: payloads})
+}
+
+## Fails if the connection has buffered or in-flight bytes beyond expectations.
+proc expect_quiet(c: client.Client) -> Result[Unit, Error] {
+  guard c.buf.is_empty() else { fail "unexpected buffered data" }
+  match c.conn.recv(1024, timeout: 100 * 1ms) {
+    Ok(_) => fail "unexpected message"
+    Err(_) => Ok(())
+  }
+}
+
 test handshake_and_ping { |ctx|
   let srv = start_broker(ctx.core_dir)?
   let c0 = client.connect("127.0.0.1", srv.port)?
@@ -149,5 +197,136 @@ test queue_group_delivers_once { |ctx|
   let _ = client.close(got.client)?
   let _ = client.close(b_ready)?
   let _ = client.close(publisher)?
+  let _ = srv.handle.cancel()
+}
+
+test queue_group_rotates_fairly { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let a = connect_sub(srv.port, "jobs", "workers")?
+  let b = connect_sub(srv.port, "jobs", "workers")?
+  let c = connect_sub(srv.port, "jobs", "workers")?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  let pub = publish_many(publisher, "jobs", 6)?
+  let a_got = read_messages(a.client, 2)?
+  assert a_got.payloads == [b"m0", b"m3"]
+  let b_got = read_messages(b.client, 2)?
+  assert b_got.payloads == [b"m1", b"m4"]
+  let c_got = read_messages(c.client, 2)?
+  assert c_got.payloads == [b"m2", b"m5"]
+  let _ = expect_quiet(a_got.client)?
+  let _ = expect_quiet(b_got.client)?
+  let _ = expect_quiet(c_got.client)?
+  let _ = client.close(a_got.client)?
+  let _ = client.close(b_got.client)?
+  let _ = client.close(c_got.client)?
+  let _ = client.close(pub)?
+  let _ = srv.handle.cancel()
+}
+
+test queue_groups_fanout_to_competing_subscribers { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let a1 = connect_sub(srv.port, "jobs", "alpha")?
+  let a2 = connect_sub(srv.port, "jobs", "alpha")?
+  let b1 = connect_sub(srv.port, "jobs", "beta")?
+  let b2 = connect_sub(srv.port, "jobs", "beta")?
+  let plain = connect_sub(srv.port, "jobs", null)?
+  let wild = connect_sub(srv.port, ">", null)?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  let pub = publish_many(publisher, "jobs", 4)?
+  let a1_got = read_messages(a1.client, 2)?
+  assert a1_got.payloads == [b"m0", b"m2"]
+  let a2_got = read_messages(a2.client, 2)?
+  assert a2_got.payloads == [b"m1", b"m3"]
+  let b1_got = read_messages(b1.client, 2)?
+  assert b1_got.payloads == [b"m0", b"m2"]
+  let b2_got = read_messages(b2.client, 2)?
+  assert b2_got.payloads == [b"m1", b"m3"]
+  let plain_got = read_messages(plain.client, 4)?
+  assert plain_got.payloads == [b"m0", b"m1", b"m2", b"m3"]
+  let wild_got = read_messages(wild.client, 4)?
+  assert wild_got.payloads == [b"m0", b"m1", b"m2", b"m3"]
+  let _ = expect_quiet(a1_got.client)?
+  let _ = expect_quiet(a2_got.client)?
+  let _ = expect_quiet(b1_got.client)?
+  let _ = expect_quiet(b2_got.client)?
+  let _ = expect_quiet(plain_got.client)?
+  let _ = expect_quiet(wild_got.client)?
+  let _ = client.close(a1_got.client)?
+  let _ = client.close(a2_got.client)?
+  let _ = client.close(b1_got.client)?
+  let _ = client.close(b2_got.client)?
+  let _ = client.close(plain_got.client)?
+  let _ = client.close(wild_got.client)?
+  let _ = client.close(pub)?
+  let _ = srv.handle.cancel()
+}
+
+test queue_group_unsub_removes_member { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let a = connect_sub(srv.port, "jobs", "workers")?
+  let b = connect_sub(srv.port, "jobs", "workers")?
+  let c = connect_sub(srv.port, "jobs", "workers")?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  var pub = client.publish(publisher, "jobs", null, b"m0")?
+  let a0 = read_messages(a.client, 1)?
+  assert a0.payloads == [b"m0"]
+  let _ = b.client.conn.send(bytes.from_text(f"UNSUB {b.sid}\r\n"), timeout: 3 * 1s)?
+  let b_after = client.ping(b.client)?
+  var i = 1
+  while i < 5 {
+    pub = client.publish(pub, "jobs", null, bytes.from_text(f"m{i}"))?
+    i = i + 1
+  }
+
+  let a_rest = read_messages(a0.client, 2)?
+  assert a_rest.payloads == [b"m2", b"m4"]
+  let c_got = read_messages(c.client, 2)?
+  assert c_got.payloads == [b"m1", b"m3"]
+  let _ = expect_quiet(a_rest.client)?
+  let _ = expect_quiet(c_got.client)?
+  let _ = expect_quiet(b_after)?
+  let _ = client.close(a_rest.client)?
+  let _ = client.close(c_got.client)?
+  let _ = client.close(b_after)?
+  let _ = client.close(pub)?
+  let _ = srv.handle.cancel()
+}
+
+test queue_group_disconnect_removes_member { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let a = connect_sub(srv.port, "jobs", "workers")?
+  let b = connect_sub(srv.port, "jobs", "workers")?
+  let c = connect_sub(srv.port, "jobs", "workers")?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  let _ = client.close(b.client)?
+  let _ = time.sleep(50 * 1ms)
+  let pub = publish_many(publisher, "jobs", 4)?
+  let a_got = read_messages(a.client, 2)?
+  assert a_got.payloads == [b"m0", b"m2"]
+  let c_got = read_messages(c.client, 2)?
+  assert c_got.payloads == [b"m1", b"m3"]
+  let _ = expect_quiet(a_got.client)?
+  let _ = expect_quiet(c_got.client)?
+  let _ = client.close(a_got.client)?
+  let _ = client.close(c_got.client)?
+  let _ = client.close(pub)?
+  let _ = srv.handle.cancel()
+}
+
+test plain_unsub_removes_subscriber { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let a = connect_sub(srv.port, "jobs", null)?
+  let b = connect_sub(srv.port, "jobs", null)?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  let _ = a.client.conn.send(bytes.from_text(f"UNSUB {a.sid}\r\n"), timeout: 3 * 1s)?
+  let a_after = client.ping(a.client)?
+  let pub = publish_many(publisher, "jobs", 2)?
+  let b_got = read_messages(b.client, 2)?
+  assert b_got.payloads == [b"m0", b"m1"]
+  let _ = expect_quiet(a_after)?
+  let _ = expect_quiet(b_got.client)?
+  let _ = client.close(a_after)?
+  let _ = client.close(b_got.client)?
+  let _ = client.close(pub)?
   let _ = srv.handle.cancel()
 }
