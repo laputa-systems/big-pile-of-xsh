@@ -126,4 +126,8 @@ restores both calls by completing the error-only branch with the sibling
 success type. The original probe also requested MessageError on the
 output. That narrower expectation was incorrect. An unconstrained
 `Ok(v)` has the general Error family under XSH's contextual Result rules.
-Keep typed helpers until the fix ships and the lane qualifies it.
+The lane can already retain MessageError with a single generic helper
+on the original pin. Return the error early and leave the success arm
+as the payload. This removes six specialized functions independently
+of the producer fix. Keep the two explicit constructors in the FB-13
+regression probe to distinguish the two cases.

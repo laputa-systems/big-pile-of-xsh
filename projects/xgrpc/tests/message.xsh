@@ -106,7 +106,8 @@ test wrong_wire_type_is_rejected {
 test duplicate_singular_last_wins {
   let schema = demo_schema()
   let dup = bytes.from_ints([8, 1, 8, 2])?
-  assert message.decode(schema, bytes.from_ints([8, 128])?) is Err(_)
+  let truncated: Result[message.Decoded, message.MessageError] = message.decode(schema, b"\x08\x80")
+  assert truncated == Err(message.MessageError.Wire(error: wire.WireError.Truncated()))
   let result = message.decode(schema, dup)?
   assert result.values == [message.Entry(schema.fields[0], .Number(2))]
   let mixed = bytes.from_ints([8, 1, 50, 1, 97, 8, 0, 50, 1, 98])?

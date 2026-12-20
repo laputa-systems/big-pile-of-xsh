@@ -83,8 +83,7 @@ The downstream binding remains until a qualified release passes.
 
 Use the [corrected FB-13 script](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion). Narrowing both output errors to
 MessageError still gives a type mismatch by design. The unconstrained
-success constructor uses Error. Replacing `Ok(v) => Ok(v)` with an
-implicit lift also remains outside the demonstrated fix.
+success constructor uses Error. The original pin already accepts a bare success value with an explicit early error return. The xgrpc helper uses this form and preserves MessageError.
 
 For FB-11 both qualified productions in
 [the grammar](https://github.com/laputa-systems/xsh/blob/16dc0dd38f8d2a865b648c254f0ea37e50b0c971/formal/Xsh/Syntax/Grammar/Productions.lean#L3253-L3262)
