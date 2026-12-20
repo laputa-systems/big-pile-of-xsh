@@ -16,7 +16,7 @@ multi-memory, tables, globals, WASI, or float arithmetic execution
   (integer/memory/control/call/trap subset).
 - `src/encode.xsh` — module re-encoder (decode→encode round-trip).
 - `src/main.xsh` — inspector CLI: decode + validate + summarize.
-- `tests/` — 142 tests (`xsht test`), including the structured control-flow
+- `tests/` — run `xsht test` for the structured control-flow
   regressions in `tests/control_flow_test.xsh` and control-flow execution
   cases in `tests/interp_test.xsh`.
 - `fixtures/` — five hand-assembled modules and two pinned WABT outputs.
