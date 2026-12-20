@@ -35,7 +35,10 @@ Notes:
   with offline module resolution and the dependency checksums in `oracle/go.sum`.
   From `oracle`, run `GOPROXY=off go test -v` with the admitted `xsh` in PATH.
   It covers handshake, binary publish, ordinary subscription and one queue
-  delivery on loopback. Other required L1 interoperability remains unproved.
+  delivery plus binary request/reply using a second client connection. The
+  queue check allows either member to receive the message and requires
+  exactly one pending delivery after the flush. Queue fairness and slow
+  consumer isolation remain unproved.
 
 - `client.request` currently subscribes to a fresh inbox and waits for the
   next MSG on that connection; a responder on another connection is required

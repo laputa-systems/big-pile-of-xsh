@@ -7,8 +7,16 @@ int main(void) {
                      599405996607012863ULL, 580788430070349823ULL,
                      581113885512171519ULL, 0};
     for (int i = 0; i < 8; i++) {
-        printf("%llu %d %d %d\n", (unsigned long long)ids[i],
+        printf("%llu %d %d %d", (unsigned long long)ids[i],
                isValidCell(ids[i]), getResolution(ids[i]),
                getBaseCellNumber(ids[i]));
+        if (isValidCell(ids[i])) {
+            for (int res = 1; res <= getResolution(ids[i]); res++) {
+                int digit;
+                if (getIndexDigit(ids[i], res, &digit)) return 1;
+                printf(" %d", digit);
+            }
+        }
+        putchar('\n');
     }
 }

@@ -3,6 +3,7 @@ package oracle
 import (
  "bufio"
  "bytes"
+ "context"
  "fmt"
  "os/exec"
  "strings"
@@ -13,7 +14,9 @@ import (
 )
 
 func TestOfficialClient(t *testing.T) {
- cmd := exec.Command("xsh", "../src/server.xsh", "serve", "127.0.0.1", "0")
+ ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+ defer cancel()
+ cmd := exec.CommandContext(ctx, "xsh", "../src/server.xsh", "serve", "127.0.0.1", "0")
  stdout, err := cmd.StdoutPipe()
  if err != nil { t.Fatal(err) }
  if err = cmd.Start(); err != nil { t.Fatal(err) }
@@ -37,7 +40,23 @@ func TestOfficialClient(t *testing.T) {
  if err = c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
  msg, err := normal.NextMsg(time.Second)
  if err != nil || !bytes.Equal(msg.Data, payload) { t.Fatalf("normal message %v, error %v", msg, err) }
- msg, err = a.NextMsg(time.Second)
+ pendingA, _, err := a.Pending()
+ if err != nil { t.Fatal(err) }
+ pendingB, _, err := b.Pending()
+ if err != nil { t.Fatal(err) }
+ if pendingA+pendingB != 1 { t.Fatalf("queue pending counts %d, %d", pendingA, pendingB) }
+ member := a
+ if pendingB == 1 { member = b }
+ msg, err = member.NextMsg(time.Second)
  if err != nil || !bytes.Equal(msg.Data, payload) { t.Fatalf("queue message %v, error %v", msg, err) }
- if msg, err = b.NextMsg(100*time.Millisecond); err != nats.ErrTimeout { t.Fatalf("second queue message %v, error %v", msg, err) }
+
+ responder, err := nats.Connect(c.ConnectedUrl(), nats.NoReconnect())
+ if err != nil { t.Fatal(err) }
+ defer responder.Close()
+ if _, err = responder.Subscribe("echo", func(req *nats.Msg) {
+  if err := req.Respond(req.Data); err != nil { t.Error(err) }
+ }); err != nil { t.Fatal(err) }
+ if err = responder.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ reply, err := c.Request("echo", payload, 2*time.Second)
+ if err != nil || !bytes.Equal(reply.Data, payload) { t.Fatalf("reply %v, error %v", reply, err) }
 }

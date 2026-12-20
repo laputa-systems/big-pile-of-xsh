@@ -24,11 +24,10 @@ from this lane; these are local findings pending producer triage.
 
 ## XNATS-2 — `recv(timeout: 0)` has no documented poll contract (docs, medium)
 
-- **Expected:** A zero timeout on `recv`/`accept` should be documented as a
-  non-blocking poll (Err = no data, `Ok(empty)` = EOF for `recv`).
-- **Observed:** The API contract says "with one it fails with NetError.Timeout"
-  without stating zero is a poll, nor that `Ok(empty)` means EOF. The
-  distinction is load-bearing for the broker's event loop.
+- **Observed** `xsht api method:TcpListener.accept` explicitly documents
+  zero-timeout polling. `xsht api method:TcpConnection.recv` specifies
+  EOF as an empty result and timeouts as NetError.Timeout, but does not
+  explicitly describe the zero-timeout poll.
 - **Repro:** `probes/probe_tcp_recv.xsh` — idle connection returns Err;
   closed connection returns `Ok` with length 0.
 - **Workaround:** Verified empirically; recorded in probes.

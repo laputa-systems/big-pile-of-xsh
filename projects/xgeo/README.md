@@ -4,4 +4,4 @@ Native XSH decoding and validation of H3 cell IDs. `cell.decode` accepts a nonne
 
 From this directory, use the root admitted XSH tools and run `xsht check .`, `xsht lint .`, `xsht fmt --check .`, and `xsh ../../dev/test.xsh`. See `PARITY.md` for evidence and gaps.
 
-To reproduce the dev-only reference comparison, check out H3 at the commit in `reference.lock.json` under `../../.work/tmp/h3`, configure and build it with CMake, then compile `reference/check.c` against its generated include directory and static library. Its output lists ID, validity, resolution and base cell; compare the tested fields with `tests/cell_test.xsh`. The reference is not a production dependency.
+To reproduce the dev-only reference comparison, check out H3 at the commit in `reference.lock.json` under `../../.work/tmp/h3`, configure and build it with CMake, then compile `reference/check.c` against its generated include directory and static library. Its output lists ID, validity, resolution, base cell and active digits; compare the tested fields with `tests/cell_test.xsh`. The reference is not a production dependency.

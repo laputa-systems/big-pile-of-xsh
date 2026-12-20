@@ -16,8 +16,8 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 | `src/client.xsh` | XSH client: connect, ping, subscribe, publish, request |
 | `src/client_demo.xsh` | Client demo entry point (`cli main demo`) |
 | `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main) |
-| `tests/frame_test.xsh` | 13 pure parser/encoder tests (spec-derived vectors) |
-| `tests/integration_test.xsh` | 6 end-to-end tests: broker subprocess + XSH client on loopback |
+| `tests/frame_test.xsh` | 14 pure parser/encoder tests (spec-derived vectors) |
+| `tests/integration_test.xsh` | 9 end-to-end tests: broker subprocess + XSH client on loopback |
 | `bench/` | Throughput smoke notes (see below) |
 
 ## Run
@@ -31,7 +31,7 @@ Tests (from `projects/xnats`):
 
 ```sh
 ../../.tools/xsht check src/ tests/ probes/
-../../.tools/xsht test          # 19 tests
+../../.tools/xsht test          # 23 tests
 ```
 
 ## L0 findings (see `FEEDBACK.md`)
@@ -58,6 +58,7 @@ slow-consumer limits, reconnect.
 - XSH client (`client_demo`) against official `nats-server`
   `99d56b4888e14d33fa42bae3cf9cc3e81607291f` (v2.16.0-dev): `PING ok`,
   `MSG received`, exit 0 — twice.
+- Official nats.go client against XSH broker, including binary queue delivery and request/reply. See `oracle/` and `PARITY.md`.
 - Raw-socket Python client against XSH broker: INFO, PONG, MSG delivery,
   wildcard, binary, UNSUB, malformed rejection — all observed.
 - Native suite: 19 passed, 0 failed.
