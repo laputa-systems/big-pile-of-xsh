@@ -17,7 +17,7 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Section order / duplicate / unknown-section rejection | yes | done | `decode_out_of_order`, `decode_duplicate_section`, `decode_unknown_section` |
 | Encoder: decode→encode byte round-trip | yes | done | `tests/encode_test.xsh` (5 round-trips + empty-module decode) |
 | Inspector CLI (`src/main.xsh`) | yes | done | run on all 5 fixtures: `valid` |
-| Cross-check vs WABT / wasm-tools on a real module | yes (L1) | **BLOCKED** | No `wat2wasm`/`wasm-tools`/`wasmtime` binary exists locally and none was buildable offline (no source checkout, no network build). Fixtures are hand-assembled and structurally re-verified with an independent Python parser; expected values hand-computed. Blocker, not a parity claim. |
+| Cross-check vs WABT / wasm-tools | yes | partial | WABT memory maximum cases below. wasm-tools remains open. |
 
 ## L2 — validation
 
@@ -32,10 +32,13 @@ The memory maximum boundary cases in `tests/memory_limits_test.xsh` encode
 `(memory 0 65536)` and `(memory 0 65537)` from the pinned official
 [`test/core/memory.wast`](https://github.com/WebAssembly/spec/blob/281d7a72812a99624ab144b791c8349833ec2bb8/test/core/memory.wast).
 That source has SHA-256 `fd3d84dd0bd5f6632eff0c29249329194df9fbae146d2769f717ec849080e31a`.
-The negative case failed before the maximum limit check and passes after it;
-the positive boundary passes. These are manually encoded reproductions of two
-official cases, not a run of the complete corpus or independent oracle.
-WABT and wasm-tools remain unavailable; the external qualification gate stays open.
+Build the locked WABT checkout with `cmake -S . -B build -G Ninja -DBUILD_TESTS=OFF -DBUILD_LIBWASM=OFF`,
+then `cmake --build build --target wast2json wasm-validate`. Run
+`wast2json memory.wast -o memory.json` in scratch using those binaries.
+The entries at lines 9 and 65 produce memory.6.wasm and memory.23.wasm.
+Check both hashes in reference.lock.json. `wasm-validate` accepts the former
+and rejects the latter for exceeding 65536 pages. The native tests read
+these exact binaries. Only these two cases were compared.
 
 ## L3 — interpreter (scoped core)
 
