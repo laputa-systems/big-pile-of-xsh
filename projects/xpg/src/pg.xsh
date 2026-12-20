@@ -45,6 +45,9 @@ export type Row = List[Str?]
 ## QueryResult (public).
 export type QueryResult = {command_tag: Str, columns: List[Column], rows: List[Row]}
 
+## State reported by the most recent successful ReadyForQuery exchange.
+export enum TransactionStatus { Idle, InTransaction, FailedTransaction }
+
 ## PgConn (public).
 export type PgConn = {
   sock: TcpConnection,
@@ -52,7 +55,7 @@ export type PgConn = {
   port: Int,
   user: Str,
   database: Str,
-  transaction_status: Str,
+  transaction_status: TransactionStatus,
   backend_pid: Int,
   backend_key: Int,
   closed: Bool,
@@ -132,9 +135,11 @@ export pure text_bytes(text: Str) -> Result[Bytes, PgError] {
 }
 
 ## Parse the single transaction-status byte of ReadyForQuery.
-export pure status_char(body: Bytes) -> Result[Str, PgError] {
-  fail .Protocol("invalid ReadyForQuery status") unless body == b"I" or body == b"T" or body == b"E"
-  utf8_of(body)
+export pure status_char(body: Bytes) -> Result[TransactionStatus, PgError] {
+  return Ok(Idle) when body == b"I"
+  return Ok(InTransaction) when body == b"T"
+  return Ok(FailedTransaction) when body == b"E"
+  fail .Protocol("invalid ReadyForQuery status")
 }
 
 ## i32_bytes (public).
@@ -490,7 +495,7 @@ export proc connect(host: Str, port: Int, user: Str, database: Str) -> Result[Pg
     port:,
     user:,
     database:,
-    transaction_status: "I",
+    transaction_status: Idle,
     backend_pid: 0,
     backend_key: 0,
     closed: false,

@@ -90,14 +90,14 @@ test startup_handshake_and_select_1 { |ctx|
   let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
   assert conn.backend_pid == 424242, "backend pid"
   assert conn.backend_key == 987654321, "backend key"
-  assert conn.transaction_status == "I", "idle after startup"
+  assert conn.transaction_status == .Idle, "idle after startup"
   let outcome = pg.query(conn, "SELECT 1")?
   assert outcome.result.command_tag == "SELECT 1", "command tag"
   assert outcome.result.columns.len() == 1, "one column"
   assert outcome.result.rows.len() == 1, "one row"
   let first = outcome.result.rows[0][0] ?? "missing"
   assert first == "1", "SELECT 1 returns text 1"
-  assert outcome.conn.transaction_status == "I", "idle after query"
+  assert outcome.conn.transaction_status == .Idle, "idle after query"
   let _closed = pg.close(outcome.conn)?
   stop_server(server.child)
 }

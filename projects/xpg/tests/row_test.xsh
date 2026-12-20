@@ -12,9 +12,9 @@ test reject_extra_row_bytes {
 }
 
 test strict_ready_status {
-  assert pg.status_char(b"I") is Ok("I")
-  assert pg.status_char(b"T") is Ok("T")
-  assert pg.status_char(b"E") is Ok("E")
+  assert pg.status_char(b"I") == Ok(pg.Idle)
+  assert pg.status_char(b"T") == Ok(pg.InTransaction)
+  assert pg.status_char(b"E") == Ok(pg.FailedTransaction)
   assert pg.status_char(b"X") is Err(_)
   assert pg.status_char(b"IT") is Err(_)
 }

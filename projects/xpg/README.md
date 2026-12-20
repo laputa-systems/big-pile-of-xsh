@@ -21,6 +21,14 @@ UTF-8, empty text, NULL, transaction rollback and recovery. See `PARITY.md`.
 | `tests/postgres_check.xsh` | Scoped real-server check against a disposable trust-authenticated server. |
 | `xsht-config.ini` | `module_path = .` so `use src.pg` resolves from the lane root. |
 
+## Transaction status
+
+`PgConn.transaction_status` and the success value of `pg.status_char`
+now use `pg.TransactionStatus`. Compare against `pg.Idle`,
+`pg.InTransaction` or `pg.FailedTransaction` for wire bytes I, T or E.
+On a server error, the caller still holds its pre-query snapshot.
+Roll back an open transaction before continuing.
+
 ## Usage
 
 ```xsh
