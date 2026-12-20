@@ -17,6 +17,7 @@ export enum ValidateError {
     BrIndex(Int),
     StackUnderflow,
     StackTypeMismatch,
+    BadAlignment(Int),
     UnbalancedBlock,
     MissingEnd,
     Unsupported(Int),
@@ -83,8 +84,9 @@ export pure validate_module(m: decode.WasmModule) -> Result[Unit, ValidateError]
     let e = m.exports[k]
     match e.kind {
       decode.Func => return Err(BadExportIndex(e.index)) when e.index < 0 or e.index >= m.bodies.len()
+      decode.Table => return Err(Unsupported(1))
       decode.Mem => return Err(BadExportIndex(e.index)) when e.index < 0 or e.index >= m.memories.len()
-      else => guard e.index >= 0 else { return Err(BadExportIndex(e.index)) }
+      decode.Global => return Err(Unsupported(3))
     }
 
     var q: Int = 0
@@ -404,29 +406,29 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
       decode.I64Const(_) => stack = push(stack, Known(.I64))
       decode.F32Const(_) => stack = push(stack, Known(.F32))
       decode.F64Const(_) => stack = push(stack, Known(.F64))
-      decode.I32Load(_) => stack = validate_load(stack, frames, m.memories, .I32)?
-      decode.I32Load8U(_) => stack = validate_load(stack, frames, m.memories, .I32)?
-      decode.I32Load8S(_) => stack = validate_load(stack, frames, m.memories, .I32)?
-      decode.I32Load16U(_) => stack = validate_load(stack, frames, m.memories, .I32)?
-      decode.I32Load16S(_) => stack = validate_load(stack, frames, m.memories, .I32)?
-      decode.I64Load(_) => stack = validate_load(stack, frames, m.memories, .I64)?
-      decode.I64Load8U(_) => stack = validate_load(stack, frames, m.memories, .I64)?
-      decode.I64Load8S(_) => stack = validate_load(stack, frames, m.memories, .I64)?
-      decode.I64Load16U(_) => stack = validate_load(stack, frames, m.memories, .I64)?
-      decode.I64Load16S(_) => stack = validate_load(stack, frames, m.memories, .I64)?
-      decode.I64Load32U(_) => stack = validate_load(stack, frames, m.memories, .I64)?
-      decode.I64Load32S(_) => stack = validate_load(stack, frames, m.memories, .I64)?
-      decode.F32Load(_) => stack = validate_load(stack, frames, m.memories, .F32)?
-      decode.F64Load(_) => stack = validate_load(stack, frames, m.memories, .F64)?
-      decode.I32Store(_) => stack = validate_store(stack, frames, m.memories, .I32)?
-      decode.I32Store8(_) => stack = validate_store(stack, frames, m.memories, .I32)?
-      decode.I32Store16(_) => stack = validate_store(stack, frames, m.memories, .I32)?
-      decode.I64Store(_) => stack = validate_store(stack, frames, m.memories, .I64)?
-      decode.I64Store8(_) => stack = validate_store(stack, frames, m.memories, .I64)?
-      decode.I64Store16(_) => stack = validate_store(stack, frames, m.memories, .I64)?
-      decode.I64Store32(_) => stack = validate_store(stack, frames, m.memories, .I64)?
-      decode.F32Store(_) => stack = validate_store(stack, frames, m.memories, .F32)?
-      decode.F64Store(_) => stack = validate_store(stack, frames, m.memories, .F64)?
+      decode.I32Load(arg) => stack = validate_load(stack, frames, m.memories, arg, 2, .I32)?
+      decode.I32Load8U(arg) => stack = validate_load(stack, frames, m.memories, arg, 0, .I32)?
+      decode.I32Load8S(arg) => stack = validate_load(stack, frames, m.memories, arg, 0, .I32)?
+      decode.I32Load16U(arg) => stack = validate_load(stack, frames, m.memories, arg, 1, .I32)?
+      decode.I32Load16S(arg) => stack = validate_load(stack, frames, m.memories, arg, 1, .I32)?
+      decode.I64Load(arg) => stack = validate_load(stack, frames, m.memories, arg, 3, .I64)?
+      decode.I64Load8U(arg) => stack = validate_load(stack, frames, m.memories, arg, 0, .I64)?
+      decode.I64Load8S(arg) => stack = validate_load(stack, frames, m.memories, arg, 0, .I64)?
+      decode.I64Load16U(arg) => stack = validate_load(stack, frames, m.memories, arg, 1, .I64)?
+      decode.I64Load16S(arg) => stack = validate_load(stack, frames, m.memories, arg, 1, .I64)?
+      decode.I64Load32U(arg) => stack = validate_load(stack, frames, m.memories, arg, 2, .I64)?
+      decode.I64Load32S(arg) => stack = validate_load(stack, frames, m.memories, arg, 2, .I64)?
+      decode.F32Load(arg) => stack = validate_load(stack, frames, m.memories, arg, 2, .F32)?
+      decode.F64Load(arg) => stack = validate_load(stack, frames, m.memories, arg, 3, .F64)?
+      decode.I32Store(arg) => stack = validate_store(stack, frames, m.memories, arg, 2, .I32)?
+      decode.I32Store8(arg) => stack = validate_store(stack, frames, m.memories, arg, 0, .I32)?
+      decode.I32Store16(arg) => stack = validate_store(stack, frames, m.memories, arg, 1, .I32)?
+      decode.I64Store(arg) => stack = validate_store(stack, frames, m.memories, arg, 3, .I64)?
+      decode.I64Store8(arg) => stack = validate_store(stack, frames, m.memories, arg, 0, .I64)?
+      decode.I64Store16(arg) => stack = validate_store(stack, frames, m.memories, arg, 1, .I64)?
+      decode.I64Store32(arg) => stack = validate_store(stack, frames, m.memories, arg, 2, .I64)?
+      decode.F32Store(arg) => stack = validate_store(stack, frames, m.memories, arg, 2, .F32)?
+      decode.F64Store(arg) => stack = validate_store(stack, frames, m.memories, arg, 3, .F64)?
       decode.I32Add => stack = binop(stack, frames, .I32, .I32)?
       decode.I32Sub => stack = binop(stack, frames, .I32, .I32)?
       decode.I32Mul => stack = binop(stack, frames, .I32, .I32)?
@@ -544,8 +546,11 @@ pure validate_load(
   st: List[StackVal],
   frames: List[ControlFrame],
   memories: List[decode.Memory],
+  arg: decode.MemArg,
+  max_align: Int,
   result: decode.ValType,
 ) -> Result[List[StackVal], ValidateError] {
+  return Err(BadAlignment(arg.align)) when arg.align < 0 or arg.align > max_align
   return Err(MemoryIndex(0)) when memories.is_empty()
   unop(st, frames, .I32, result)
 }
@@ -554,8 +559,11 @@ pure validate_store(
   st: List[StackVal],
   frames: List[ControlFrame],
   memories: List[decode.Memory],
+  arg: decode.MemArg,
+  max_align: Int,
   value: decode.ValType,
 ) -> Result[List[StackVal], ValidateError] {
+  return Err(BadAlignment(arg.align)) when arg.align < 0 or arg.align > max_align
   return Err(MemoryIndex(0)) when memories.is_empty()
   let address = pop_expect(st, frames, value)?
   pop_expect(address, frames, .I32)

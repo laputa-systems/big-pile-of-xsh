@@ -375,6 +375,21 @@ pure pop2(st: List[Value]) -> Pop2Result {
   {stack: second.stack, a: second.value, b: top.value}
 }
 
+# Pops `types.len()` values from the top of `st`, ordered as `types`.
+pure pop_typed_values(st: List[Value], types: List[decode.ValType]) -> List[Value] {
+  var cur: List[Value] = st
+  var results: List[Value] = []
+  var r: Int = types.len() - 1
+  while r >= 0 {
+    let popped = pop_val(cur)
+    results = [stack_value(popped.value, types[r])] + results
+    cur = popped.stack
+    r = r - 1
+  }
+
+  results
+}
+
 pure push_val(st: List[Value], v: Value) -> List[Value] {
   st + [v]
 }
@@ -482,7 +497,6 @@ pure compute_else(body: decode.FuncBody) -> List[Int] {
         if ! stack.is_empty() {
           let top = stack[-1]
           elses[top] = pc
-          stack += [pc]
         }
       }
       decode.End => if ! stack.is_empty() { stack = drop_last(stack) }
@@ -581,7 +595,7 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
         let popped = pop_val(stack)
         stack = popped.stack
         if popped.value == 0 {
-          let target: Int = if elses[pc] >= 0 { elses[pc] } else { ends[pc] }
+          let target: Int = if elses[pc] >= 0 { elses[pc] + 1 } else { ends[pc] }
           frames = frames + [
             {
               kind: 2,
@@ -611,7 +625,6 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       decode.Else => {
         if ! frames.is_empty() {
           let f: Frame = frames[-1]
-          frames = drop_last_frames(frames)
           pc = f.end_pc - 1
         }
       }
@@ -634,12 +647,13 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
         }
       }
       decode.Br(d) => {
-        let target = branch_target(frames, d)
-        return trap_result(BadLocalIndex(d)) when target == null
+        return trap_result(BadLocalIndex(d)) when d < 0 or d > frames.len()
+        return ok_result(pop_typed_values(stack, ft.results)) when d == frames.len()
+
         let f: Frame = frames[frames.len() - 1 - d]
         if f.kind == 1 {
           pc = f.entry - 1
-          stack = keep_results(stack, f.height, f.results)
+          stack = truncate_to(stack, f.height)
           frames = frames_up_to(frames, frames.len() - 2 - d)
         } else {
           pc = f.end_pc - 1
@@ -650,11 +664,14 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       decode.BrIf(d) => {
         let popped = pop_val(stack)
         stack = popped.stack
+        return trap_result(BadLocalIndex(d)) when d < 0 or d > frames.len()
         if popped.value != 0 {
+          return ok_result(pop_typed_values(stack, ft.results)) when d == frames.len()
+
           let f: Frame = frames[frames.len() - 1 - d]
           if f.kind == 1 {
             pc = f.entry - 1
-            stack = keep_results(stack, f.height, f.results)
+            stack = truncate_to(stack, f.height)
             frames = frames_up_to(frames, frames.len() - 2 - d)
           } else {
             pc = f.end_pc - 1
@@ -1184,14 +1201,16 @@ pure stack_value(bits: Int, t: decode.ValType) -> Value {
   }
 }
 
-# Keeps the top `count` values of `st` above `height` (block results),
-# padding with defaults when the stack is short.
+# Keeps the top `results.len()` values of `st` above `height` (block
+# results), padding with defaults when the stack is short.
 pure keep_results(st: List[Value], height: Int, results: List[decode.ValType]) -> List[Value] {
   var base: List[Value] = truncate_to(st, height)
-  if st.len() >= height + results.len() {
+  let available = if st.len() > height { st.len() - height } else { 0 }
+  if available >= results.len() {
+    let start = st.len() - results.len()
     var i: Int = 0
     while i < results.len() {
-      base = base + [st[height + i]]
+      base = base + [st[start + i]]
       i = i + 1
     }
 
@@ -1236,10 +1255,6 @@ pure frames_up_to(fr: List[Frame], keep: Int) -> List[Frame] {
   }
 
   out
-}
-
-pure branch_target(fr: List[Frame], d: Int) -> Int? {
-  if d < 0 or d >= fr.len() { null } else { fr[fr.len() - 1 - d].kind }
 }
 
 ## Memory operation result.

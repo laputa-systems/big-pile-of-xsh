@@ -16,8 +16,9 @@ multi-memory, tables, globals, WASI, or float arithmetic execution
   (integer/memory/control/call/trap subset).
 - `src/encode.xsh` — module re-encoder (decode→encode round-trip).
 - `src/main.xsh` — inspector CLI: decode + validate + summarize.
-- `tests/` — 125 tests (`xsht test`), including the structured control-flow
-  regressions in `tests/control_flow_test.xsh`.
+- `tests/` — 142 tests (`xsht test`), including the structured control-flow
+  regressions in `tests/control_flow_test.xsh` and control-flow execution
+  cases in `tests/interp_test.xsh`.
 - `fixtures/` — five hand-assembled modules and two pinned WABT outputs.
 
 ## Running
@@ -56,9 +57,11 @@ executed by any test — only controlled fixtures and synthetic instructions.
 ## Status
 
 The two official memory-limit fixtures match the pinned WABT validator.
-Pinned WABT also agrees on store and local validation and both i64 select outcomes.
-Structured block/loop/if/else typing, branch/return label types and malformed
-control-flow cases are covered natively; `PARITY.md` lists a bounded WAT
-differential set for the parent WABT comparison (not run locally at this
-revision). Broader corpus coverage and wasm-tools checks remain
-open in `PARITY.md`.
+Pinned WABT also agrees on store, local and alignment validation and both i64
+select outcomes. Structured block/loop/if/else typing, branch/return label
+types and malformed control-flow cases are covered natively, and
+`tests/interp_test.xsh` executes if/else result arms, branches to the
+function label (including zero structured frames), stack-top branch results
+and zero-value loop backedges. `PARITY.md` records the bounded WAT
+differential set accepted and rejected by the pinned WABT build. Broader
+corpus coverage and wasm-tools checks remain open in `PARITY.md`.

@@ -24,9 +24,9 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
 | Module indices (types, funcs, bodies, exports, memory limits) | yes | done | `validate_add/sum/mem/div/spin` |
-| Stack-type discipline, control frames, block results | yes | done | `tests/control_flow_test.xsh` covers block/loop/if/else frames, label and end types, exact frame heights, branch/return operand types and unreachable polymorphism; five valid programs plus `tests/body_test.xsh`. `local.get/set/tee` resolve parameter and declared-local types; `select` checks the two operand types and preserves the result type. |
+| Stack-type discipline, control frames, block results | yes | done | `tests/control_flow_test.xsh` covers block/loop/if/else frames, label and end types, exact frame heights, branch/return operand types and unreachable polymorphism; five valid programs plus `tests/body_test.xsh`. `local.get/set/tee` resolve parameter and declared-local types; `select` checks the two operand types and preserves the result type. Memory instructions reject alignment exponents above their natural width (`alignment_*`), including on unreachable paths. |
 | Local/call/branch index checks | yes | done | `unknown_local`, `unknown_local_set`, `unknown_local_tee`, `unknown_local_declared_bound`, `unknown_function`, `unknown_label` cover out-of-range operands. Branches now include the implicit function label (`control_branch_to_function_label`, `control_branch_from_block_to_function_label`) and reject out-of-range depths (`control_branch_index_out_of_range`). |
-| Negative validation cases | yes | partial | Missing operands, extra results, missing end, missing memory, wrong store types and local type mismatches/underflows plus control-flow regressions: if without else, duplicate/stray else, stray end, extra block values, branch/return type and underflow errors, malformed block-type decode. Bad type index remains open. |
+| Negative validation cases | yes | partial | Missing operands, extra results, missing end, missing memory, wrong store types and local type mismatches/underflows plus control-flow regressions: if without else, duplicate/stray else, stray end, extra block values, branch/return type and underflow errors, malformed block-type decode, invalid memory alignments including unreachable `i32.load align=8`, and unsupported table/global exports (`unsupported_table_export`, `unsupported_global_export`). Bad type index remains open. |
 
 Local validation resolves the function-type parameters first, then the body's
 declared locals. `local.get` pushes that concrete value type, `local.set`
@@ -71,9 +71,15 @@ select, local.get, call, block/loop/if/else/br/br_if/return/unreachable, and
 linear memory. Compare each with the pinned WABT build using
 `wat2wasm --no-check case.wat -o case.wasm` followed by
 `wasm-validate case.wasm`: valid vectors must exit 0 and invalid vectors must
-exit nonzero. The lane worktree at this revision did not have the WABT
-binaries available, so this is the bounded differential input for the
-parent/coordinator WABT comparison; no WABT result is claimed here.
+exit nonzero. Using the pinned WABT build (`wat2wasm --version` 1.0.42),
+`wat2wasm --no-check` followed by `wasm-validate` accepted all 20 valid
+vectors (exit 0) and rejected all 21 invalid vectors (exit nonzero). The
+final valid/invalid pair are the real-callee cases aligned with
+`tests/control_flow_test.xsh::control_call_result_inside_block`. For alignment,
+`(module (memory 1) (func (result i32) i32.const 0 i32.load align=4))` was
+accepted and `(module (memory 1) (func (result i32) unreachable i32.load
+align=8))` was rejected with `alignment must not be larger than natural
+alignment (4)`.
 
 Valid (20)
 
@@ -179,7 +185,7 @@ these exact binaries. These are the two official corpus cases compared.
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
 | i32/i64 arithmetic, wrapping, signed/unsigned div/rem traps | yes | done | `add_wrap`, `add_negative`, `div_ok`, `div_neg`, `div_trap_zero` |
-| Control flow: block/loop/br/br_if/if/else/end/return | yes | done | `sum_to_*` (loop + br_if break), `spin_fuel_exhausted` |
+| Control flow: block/loop/br/br_if/if/else/end/return | yes | done | `sum_to_*` (loop + br_if break), `spin_fuel_exhausted`, plus execution regressions `if_else_result_false_adds_else_arm`, `if_else_result_true_adds_then_arm`, `nested_if_else_matches_arms`, `br_to_function_label_zero_frames`, `br_if_to_function_label_zero_frames`, `br_to_function_label_from_block`, `br_result_takes_stack_top`, `br_if_result_takes_stack_top`, `loop_backedge_keeps_zero_values` |
 | Memory load/store (i32/i64, sub-byte widths, offset) | yes | done | `mem_roundtrip` (store 42, load it) |
 | Calls (nested, depth-capped) | yes | done (mechanism) | Call dispatch + depth cap 64; no multi-function fixture yet |
 | Traps: div-by-zero, fuel exhaustion, bad export | yes | done | `div_trap_zero`, `spin_fuel_exhausted`, `bad_export` |

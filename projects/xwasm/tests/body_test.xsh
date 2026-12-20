@@ -28,6 +28,20 @@ pure check_typed_body(
   validate.validate_module(m)
 }
 
+pure check_memory_body(
+  results: List[decode.ValType],
+  code: List[decode.Instr],
+) -> Result[Unit, validate.ValidateError] {
+  let m = decode.WasmModule(
+    types: [{params: [], results: results}],
+    func_types: [0],
+    memories: [{flags: 0, min: 1, max: -1}],
+    exports: [],
+    bodies: [{locals: [], instrs: code}],
+  )
+  validate.validate_module(m)
+}
+
 test empty_function {
   assert check_body([.End]) is Ok(_)
 }
@@ -189,4 +203,90 @@ test ordered_results {
   let code: List[decode.Instr] = [.I32Const(1), .I64Const(2), .End]
   assert check_typed_body([], [.I32, .I64], [], code) is Ok(_)
   assert check_typed_body([], [.I64, .I64], [], code) is Err(.StackTypeMismatch)
+}
+
+test alignment_valid_bounds {
+  let load32 = decode.MemArg(align: 2, offset: 0)
+  assert check_memory_body([.I32], [.I32Const(0), .I32Load(load32), .End]) is Ok(_)
+  let load8 = decode.MemArg(align: 0, offset: 0)
+  assert check_memory_body([.I32], [.I32Const(0), .I32Load8S(load8), .End]) is Ok(_)
+  let load16 = decode.MemArg(align: 1, offset: 0)
+  assert check_memory_body([.I32], [.I32Const(0), .I32Load16U(load16), .End]) is Ok(_)
+  let load64 = decode.MemArg(align: 3, offset: 0)
+  assert check_memory_body([.I64], [.I32Const(0), .I64Load(load64), .End]) is Ok(_)
+  assert check_memory_body([], [.I32Const(0), .I64Const(1), .I64Store(load64), .End]) is Ok(_)
+}
+
+test alignment_rejects_too_wide_loads {
+  let bad32 = decode.MemArg(align: 3, offset: 0)
+  assert check_memory_body([.I32], [.I32Const(0), .I32Load(bad32), .End]) is Err(.BadAlignment(3))
+  let bad8 = decode.MemArg(align: 1, offset: 0)
+  assert check_memory_body([.I32], [.I32Const(0), .I32Load8U(bad8), .End]) is Err(.BadAlignment(1))
+  let bad16 = decode.MemArg(align: 2, offset: 0)
+  assert check_memory_body([.I32], [.I32Const(0), .I32Load16S(bad16), .End]) is Err(.BadAlignment(2))
+  let bad64 = decode.MemArg(align: 4, offset: 0)
+  assert check_memory_body([.I64], [.I32Const(0), .I64Load(bad64), .End]) is Err(.BadAlignment(4))
+  let bad64_32 = decode.MemArg(align: 3, offset: 0)
+  assert check_memory_body([.I64], [.I32Const(0), .I64Load32S(bad64_32), .End]) is Err(.BadAlignment(3))
+  let badf64 = decode.MemArg(align: 4, offset: 0)
+  assert check_memory_body([.F64], [.I32Const(0), .F64Load(badf64), .End]) is Err(.BadAlignment(4))
+}
+
+test alignment_rejects_unreachable_load {
+  let bad = decode.MemArg(align: 8, offset: 0)
+  assert check_memory_body([], [.Unreachable, .I32Load(bad), .Drop, .End]) is Err(.BadAlignment(8))
+  let negative = decode.MemArg(align: -1, offset: 0)
+  assert check_memory_body([], [.Unreachable, .I32Load(negative), .Drop, .End]) is Err(.BadAlignment(-1))
+}
+
+test alignment_rejects_too_wide_stores {
+  let bad32 = decode.MemArg(align: 3, offset: 0)
+  assert check_memory_body([], [.I32Const(0), .I32Const(1), .I32Store(bad32), .End]) is Err(.BadAlignment(3))
+  let bad8 = decode.MemArg(align: 1, offset: 0)
+  assert check_memory_body([], [.I32Const(0), .I32Const(1), .I32Store8(bad8), .End]) is Err(.BadAlignment(1))
+  let bad16 = decode.MemArg(align: 2, offset: 0)
+  assert check_memory_body([], [.I32Const(0), .I64Const(1), .I64Store16(bad16), .End]) is Err(.BadAlignment(2))
+  let bad64_8 = decode.MemArg(align: 1, offset: 0)
+  assert check_memory_body([], [.I32Const(0), .I64Const(1), .I64Store8(bad64_8), .End]) is Err(.BadAlignment(1))
+  let bad64 = decode.MemArg(align: 4, offset: 0)
+  assert check_memory_body([], [.Unreachable, .I64Store(bad64), .End]) is Err(.BadAlignment(4))
+  let bad64_32 = decode.MemArg(align: 3, offset: 0)
+  assert check_memory_body([], [.Unreachable, .I64Store32(bad64_32), .End]) is Err(.BadAlignment(3))
+}
+
+test alignment_rejects_decoded_store {
+  if let Ok(m) = decode.decode(store_module(65, 66, 55, 8)) {
+    assert validate.validate_module(m) is Err(.BadAlignment(8))
+  } else {
+    test.fail("invalid alignment store decode")
+  }
+}
+
+pure export_module(kind: decode.ExportKind) -> decode.WasmModule {
+  decode.WasmModule(
+    types: [{params: [], results: []}],
+    func_types: [0],
+    memories: [],
+    exports: [{name: "x", kind: kind, index: 0}],
+    bodies: [{locals: [], instrs: [.End]}],
+  )
+}
+
+test unsupported_table_export {
+  assert validate.validate_module(export_module(.Table)) is Err(.Unsupported(1))
+}
+
+test unsupported_global_export {
+  assert validate.validate_module(export_module(.Global)) is Err(.Unsupported(3))
+}
+
+test supported_func_and_mem_exports {
+  let m = decode.WasmModule(
+    types: [{params: [], results: []}],
+    func_types: [0],
+    memories: [{flags: 0, min: 1, max: -1}],
+    exports: [{name: "f", kind: .Func, index: 0}, {name: "m", kind: .Mem, index: 0}],
+    bodies: [{locals: [], instrs: [.End]}],
+  )
+  assert validate.validate_module(m) is Ok(_)
 }
