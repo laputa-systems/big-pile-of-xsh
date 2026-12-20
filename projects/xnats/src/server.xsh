@@ -108,11 +108,17 @@ export type DeliverResult = {state: broker.BrokerState, delivered: Int}
 proc deliver(state: broker.BrokerState, subject: Str, reply_to: Str?, payload: Bytes) -> DeliverResult {
   let route = broker.select_deliveries(state, subject)
   var delivered = 0
+  var current = route.state
   for sub in route.targets {
-    for entry in route.state.conns {
+    for entry in current.conns {
       if entry.id == sub.conn_id {
-        let _ = send_or(entry.conn, frame.encode_msg(subject, sub.sid, reply_to, payload))
-        delivered = delivered + 1
+        if send_or(entry.conn, frame.encode_msg(subject, sub.sid, reply_to, payload)) {
+          delivered += 1
+        } else {
+          let _ = entry.conn.close()
+          current = broker.remove_conn(current, entry.id)
+        }
+
         break
       }
     }
@@ -120,13 +126,13 @@ proc deliver(state: broker.BrokerState, subject: Str, reply_to: Str?, payload: B
 
   {
     state: {
-      next_conn_id: route.state.next_conn_id,
-      subs: route.state.subs,
-      conns: route.state.conns,
-      published: route.state.published,
-      delivered: route.state.delivered + delivered,
-      pinged: route.state.pinged,
-      queue_cursors: route.state.queue_cursors,
+      next_conn_id: current.next_conn_id,
+      subs: current.subs,
+      conns: current.conns,
+      published: current.published,
+      delivered: current.delivered + delivered,
+      pinged: current.pinged,
+      queue_cursors: current.queue_cursors,
     },
     delivered: delivered,
   }
@@ -135,16 +141,18 @@ proc deliver(state: broker.BrokerState, subject: Str, reply_to: Str?, payload: B
 # Polls every live connection once.
 proc poll_conns(state: broker.BrokerState) -> broker.BrokerState {
   var cur = state
-  var i = 0
-  while i < cur.conns.len() {
-    let c = cur.conns[i]
+  for c in state.conns {
+    if cur.conns.len() != state.conns.len() {
+      continue when c.id not in [item.id for item in cur.conns]
+    }
+
     var removed = false
     if let Ok(data) = c.conn.recv(65536, timeout: 0 * 1ms) {
       if data.is_empty() {
         let _ = c.conn.close()
         cur = broker.remove_conn(cur, c.id)
         removed = true
-      } else if bytes.concat([c.buf, data]).len() > broker.MAX_BUFFER {
+      } else if c.buf.len() + data.len() > broker.MAX_BUFFER {
         let _ = c.conn.close()
         cur = broker.remove_conn(cur, c.id)
         removed = true
@@ -159,8 +167,8 @@ proc poll_conns(state: broker.BrokerState) -> broker.BrokerState {
               let fr = frame_opt
               let res = handle_client_frame(cur, c.id, fr)
               cur = res.state
-              if ! res.out.is_empty() { let _ = send_or(c.conn, res.out) }
-              if res.close {
+              let sent = res.out.is_empty() or send_or(c.conn, res.out)
+              if res.close or ! sent {
                 let _ = c.conn.close()
                 cur = broker.remove_conn(cur, c.id)
                 removed = true
@@ -168,6 +176,11 @@ proc poll_conns(state: broker.BrokerState) -> broker.BrokerState {
               } else if fr.kind == "PUB" and fr.tokens.len() >= 3 {
                 let reply_to: Str? = if fr.tokens.len() == 4 { fr.tokens[2] } else { null }
                 let d = deliver(cur, fr.tokens[1], reply_to, fr.payload)
+                if d.state.conns.len() != cur.conns.len() {
+                  removed = c.id not in [item.id for item in d.state.conns]
+                  done = removed
+                }
+
                 cur = d.state
               }
 
@@ -184,7 +197,7 @@ proc poll_conns(state: broker.BrokerState) -> broker.BrokerState {
           }
         }
 
-        if ! removed and ! rest.is_empty() {
+        if ! removed and (! rest.is_empty() or ! c.buf.is_empty()) {
           let updated: List[broker.ConnState] = collect {
             for entry in cur.conns {
               if entry.id == c.id {
@@ -207,8 +220,6 @@ proc poll_conns(state: broker.BrokerState) -> broker.BrokerState {
         }
       }
     }
-
-    if ! removed { i = i + 1 }
   }
 
   cur
@@ -225,7 +236,11 @@ cli main serve(host: Str, port: Int) [net, time, error, io] -> Result[Int, Error
   while running {
     if let Ok(conn) = listener.accept(timeout: 0 * 1ms) {
       let id = state.next_conn_id
-      let _ = info_frame(cfg) |> send_or(conn, _)
+      if ! send_or(conn, info_frame(cfg)) {
+        let _ = conn.close()
+        continue
+      }
+
       state = {
         next_conn_id: state.next_conn_id + 1,
         subs: state.subs,

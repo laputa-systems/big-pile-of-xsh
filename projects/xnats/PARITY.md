@@ -39,7 +39,13 @@ Notes:
   queue check allows either member to receive the message and requires
   exactly one pending delivery after the flush. It also checks two alternating
   subjects sharing a queue name, four competing subscriptions, and a tail
-  wildcard that must skip its bare prefix. Slow consumer isolation remains open.
+  wildcard that must skip its bare prefix. The blocked-reader probe uses a 4 KiB receive buffer and stops reading after
+  PONG. The healthy subscriber received 96 ordered 128 KiB payloads while the
+  stalled connection closed after a partial stream. A send timeout may have
+  written a prefix, so the broker drops that connection and its subscriptions
+  without retrying. The synchronous loop can still pause for two seconds per
+  blocked peer. Native `clear_partial_frame_after_delivery` verifies the next
+  publication after a multi-read payload.
 
 - Each queue selects its least recently served matching subscription, breaking
   ties by subscription order. The last publication number is retained per

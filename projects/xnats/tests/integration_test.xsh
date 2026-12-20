@@ -330,3 +330,19 @@ test plain_unsub_removes_subscriber { |ctx|
   let _ = client.close(pub)?
   let _ = srv.handle.cancel()
 }
+
+test clear_partial_frame_after_delivery { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let sub = connect_sub(srv.port, "large", null)?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  let payload = b"z".repeat(131072)?
+  let sent = client.publish(publisher, "large", null, payload)?
+  let first = client.next_msg(sub.client)?
+  assert first.frame.payload == payload
+  let again = client.publish(sent, "large", null, b"next")?
+  let second = client.next_msg(first.client)?
+  assert second.frame.payload == b"next"
+  let _ = client.close(again)?
+  let _ = client.close(second.client)?
+  let _ = srv.handle.cancel()
+}

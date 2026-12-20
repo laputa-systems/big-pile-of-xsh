@@ -18,7 +18,7 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 | `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main) |
 | `tests/frame_test.xsh` | 14 pure parser/encoder tests (spec-derived vectors) |
 | `tests/broker_test.xsh` | 11 pure routing tests: queue fairness, fanout, multiple groups, UNSUB/connection removal |
-| `tests/integration_test.xsh` | 14 end-to-end tests: broker subprocess + XSH client on loopback |
+| `tests/integration_test.xsh` | 15 end-to-end tests: broker subprocess + XSH client on loopback |
 | `bench/` | Throughput smoke notes (see below) |
 
 ## Run
@@ -32,7 +32,7 @@ Tests (from `projects/xnats`):
 
 ```sh
 ../../.tools/xsht check src/ tests/ probes/
-../../.tools/xsht test          # 39 tests
+../../.tools/xsht test          # 40 tests
 ```
 
 ## L0 findings (see `FEEDBACK.md`)
@@ -52,7 +52,9 @@ Tests (from `projects/xnats`):
 See `PARITY.md`. Required at L1: handshake, PING/PONG, PUB/SUB, MSG,
 request/reply, UNSUB, wildcards, binary payloads, malformed-input rejection.
 Excluded at L1: JetStream, clustering, MQTT, auth/TLS, headers (HPUB/HMSG),
-slow-consumer limits, reconnect.
+per-client pending-byte limits and reconnect. The broker closes a connection
+on a failed delivery, including a two-second send timeout. A blocked peer
+can still stall the single poll loop until that timeout.
 
 ## Interop evidence (2026-12-20)
 
@@ -62,7 +64,7 @@ slow-consumer limits, reconnect.
 - Official nats.go client against XSH broker, including binary queue delivery and request/reply. See `oracle/` and `PARITY.md`.
 - Raw-socket Python client against XSH broker: INFO, PONG, MSG delivery,
   wildcard, binary, UNSUB, malformed rejection — all observed.
-- Native suite: 39 passed, 0 failed, including deterministic queue-group
+- Native suite: 40 passed, 0 failed, including deterministic queue-group
   round-robin, fanout to plain subscribers, multiple independent groups and
   UNSUB/disconnect member removal (`tests/broker_test.xsh`,
   `tests/integration_test.xsh`).

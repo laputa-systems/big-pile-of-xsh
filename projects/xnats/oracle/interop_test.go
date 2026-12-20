@@ -5,6 +5,8 @@ import (
  "bytes"
  "context"
  "fmt"
+ "io"
+ "net"
  "os/exec"
  "strings"
  "syscall"
@@ -15,7 +17,7 @@ import (
 )
 
 func TestOfficialClient(t *testing.T) {
- ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+ ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
  defer cancel()
  cmd := exec.CommandContext(ctx, "xsh", "../src/server.xsh", "serve", "127.0.0.1", "0")
  stdout, err := cmd.StdoutPipe()
@@ -101,4 +103,40 @@ func TestOfficialClient(t *testing.T) {
  if err = responder.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
  reply, err := c.Request("echo", payload, 2*time.Second)
  if err != nil || !bytes.Equal(reply.Data, payload) { t.Fatalf("reply %v, error %v", reply, err) }
+
+ checkBlockedReader(t, c, port)
+}
+
+func checkBlockedReader(t *testing.T, c *nats.Conn, port int) {
+ t.Helper()
+ slow, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+ if err != nil { t.Fatal(err) }
+ defer slow.Close()
+ if err := slow.(*net.TCPConn).SetReadBuffer(4096); err != nil { t.Fatal(err) }
+ if err := slow.SetDeadline(time.Now().Add(12*time.Second)); err != nil { t.Fatal(err) }
+ reader := bufio.NewReader(slow)
+ if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "INFO ") {
+  t.Fatalf("unexpected greeting %q: %v", line, err)
+ }
+ if _, err := io.WriteString(slow, "CONNECT {}\r\nSUB bulk 1\r\nPING\r\n"); err != nil { t.Fatal(err) }
+ if line, err := reader.ReadString('\n'); err != nil || line != "PONG\r\n" {
+  t.Fatalf("subscription barrier %q: %v", line, err)
+ }
+ healthy, err := c.SubscribeSync("bulk")
+ if err != nil { t.Fatal(err) }
+ data := bytes.Repeat([]byte{42}, 128*1024)
+ for i := range 96 {
+  data[0] = byte(i)
+  if err := c.Publish("bulk", data); err != nil { t.Fatal(err) }
+  if err := c.FlushTimeout(4*time.Second); err != nil { t.Fatal(err) }
+  msg, err := healthy.NextMsg(time.Second)
+  if err != nil || !bytes.Equal(msg.Data, data) {
+   t.Fatalf("healthy client delivery %d: %v", i, err)
+  }
+ }
+ if err := slow.SetReadDeadline(time.Now().Add(4*time.Second)); err != nil { t.Fatal(err) }
+ n, err := io.Copy(io.Discard, reader)
+ if err != nil || n == 0 || n >= int64(len(data)*96) {
+  t.Fatalf("expected partial stream and disconnect, got %d bytes and %v", n, err)
+ }
 }
