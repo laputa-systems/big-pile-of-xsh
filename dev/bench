@@ -38,6 +38,11 @@ trials() {
         if [ "$#" -eq 1 ] && [ $((trial % 2)) -eq 1 ]; then measure "$1"; fi
         trial=$((trial+1))
     done
+    echo "script=$script diagnostic=runtime-stats rows=$rows runner=$bin/xsht"
+    "$bin/xsht" runtime-stats --json "$work/stats.json" "$script" -- "$input" > "$work/output"
+    verify "$work/output" "$digest"
+    jaq -ce 'select(.tracking_active and .status == 0) |
+        {construction, controller, execution, workers}' "$work/stats.json"
 }
 script=reference/inspect.xsh
 input=$work/input

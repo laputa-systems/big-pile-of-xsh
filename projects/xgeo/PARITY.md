@@ -60,11 +60,11 @@ the C program above. Input and both output SHA-256 values are checked.
 The larger output is 26 concatenated copies of the C reference. On Darwin
 use the system time utility, on Linux install GNU time. Divide the printed
 row count by elapsed seconds for observed process throughput. RSS units
-are bytes on Darwin and KiB on GNU time. Neither measure counts allocations.
+are bytes on Darwin and KiB on GNU time. A separate pinned `xsht runtime-stats` run reports allocation traffic.
 
 To compare another **admitted** implementation, pass its absolute executable
 path as the only argument. It must accept `reference/inspect.xsh INPUT`
-from the lane directory and write the exact same rows. Runs alternate
+from this lane directory and `fixtures/encode.xsh COPIES` from xarrow, and produce identical rows for both. Runs alternate
 order. Record the candidate digest and mode separately. No native compiler
 is assumed. Use the Buildlib `performance` profile for a pass/fail check,
 and the direct command for individual samples.

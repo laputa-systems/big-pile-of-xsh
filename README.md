@@ -49,7 +49,10 @@ the same script and arguments. Every trial checks the full output digest.
 Divide rows by elapsed seconds for throughput. CPU and peak RSS include
 startup and output. Short runs can fall below the timer resolution.
 The [NATS benchmark](projects/xnats/PARITY.md) measures an idle broker
-and verified message bursts. These workloads do not count allocations.
+and verified message bursts. The codec benchmarks use `jaq` to report allocation counts
+and bytes by phase from a separate, output-checked `xsht runtime-stats`
+run on the pinned interpreter. Its timing is excluded. The optional
+runner and NATS benchmark report no allocation counts.
 
 ## Independent checks
 
