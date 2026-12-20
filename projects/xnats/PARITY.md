@@ -95,3 +95,13 @@ an entire round without an accepted connection or received data. This
 trades up to one poll interval of extra wakeup latency for lower idle CPU.
 The loop owns its sockets directly. It does not dispatch queue work
 through par-map or serialize replies on a shared descriptor.
+
+The [worker-retention release](https://github.com/laputa-systems/xsh/releases/tag/release-e9147045ad03a970245e06cf74fdf324ac56f8fe)
+passed all 51 broker and client tests. To compare it with the original
+`8a71ca7d` pair, keep the server source fixed at `8f9a911`, leave
+XNATS_SOURCE unset and alternate the two verified bin directories first
+on PATH for five pairs of single samples. Idle CPU and burst CPU ranges
+overlapped. The two burst sizes moved in opposite directions on throughput.
+These releases contain other changes as well. There is no demonstrated
+benefit for the current loop from [XSH #925](https://github.com/laputa-systems/xsh/pull/925).
+Revisit if a real parallel work queue or shared writer enters this path.
