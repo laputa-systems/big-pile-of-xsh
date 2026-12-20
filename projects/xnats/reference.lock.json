@@ -22,11 +22,11 @@
     },
     {
       "name": "nats.go",
-      "role": "golden client (reference only; not built in this slice)",
+      "role": "golden client (dev-only oracle)",
       "repo": "https://github.com/nats-io/nats.go",
       "commit": "c1987b6bbd3945da51644f0e176c154b605d4bad",
       "license": "Apache-2.0",
-      "note": "Interop at L1 uses raw-socket Python clients (protocol vectors) and the XSH client; a nats.go client run is deferred to L2."
+      "note": "Version v1.56.1-0.20261218143547-c1987b6bbd39, module sum h1:b1rrKhxaUT9qXbJAlyBG2RozJFI26PObyH/ZoQFtMmU=. Scoped loopback test and dependency checksums in oracle/."
     }
   ],
   "spec": {

@@ -38,13 +38,9 @@ export pure parse_header(line: Bytes) -> Result[Frame, FrameError] {
   let text = if let Ok(t) = line.utf8() { t } else { "" }
   fail .BadToken("header is not valid UTF-8") when text.is_empty()
 
-  let tokens = text.split(" ")
+  let tokens = [token for token in text.split(" ") if ! token.is_empty()]
   if tokens.is_empty() or tokens.len() > MAX_TOKENS {
     fail .BadToken("header token count out of range")
-  }
-
-  for token in tokens {
-    fail .BadToken("empty token in header line") when token.is_empty()
   }
 
   Ok({kind: tokens[0], tokens: tokens, payload: b"", consumed: line.len() + 2})

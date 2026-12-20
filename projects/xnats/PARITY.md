@@ -14,7 +14,7 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 | Request/reply via `_INBOX` | yes | done | `request_reply` (responder + reply) |
 | UNSUB | yes | done | Python raw-socket UNSUB test; `broker.drop_sub` |
 | Wildcards `*` / `>` | yes | done | `wildcard_delivery`; Python `bar.*` + `>` test |
-| Queue groups (one delivery per group) | yes | done (basic) | `deliver` queue_seen guard; no dedicated native test yet — L2 |
+| Queue groups (one delivery per group) | yes | partial | Native tests and `oracle/TestOfficialClient` exercise one publication, two members and one ordinary subscriber. Selection always chooses the first matching member; fairness is unproved. |
 | Binary payloads | yes | done | `binary_payload`; `frame_test::binary_payload_preserved` |
 | Incremental bounded parsing (split frames) | yes | done | `frame_test::incomplete_*`, `two_frames_in_one_buffer` |
 | Malformed input handling (bad size, oversized, missing CRLF) | yes | done | `frame_test::bad_size_*`, `oversized_*`, `payload_without_crlf_*`; integration test |
@@ -29,6 +29,13 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 | Throughput 100k msg/s | L3 target | not met | smoke: ~10.4k msg/s single connection (see README) |
 
 Notes:
+
+- `oracle/TestOfficialClient` ran against nats.go commit
+  `c1987b6bbd3945da51644f0e176c154b605d4bad`, Go 1.27.5 darwin/arm64,
+  with offline module resolution and the dependency checksums in `oracle/go.sum`.
+  From `oracle`, run `GOPROXY=off go test -v` with the admitted `xsh` in PATH.
+  It covers handshake, binary publish, ordinary subscription and one queue
+  delivery on loopback. Other required L1 interoperability remains unproved.
 
 - `client.request` currently subscribes to a fresh inbox and waits for the
   next MSG on that connection; a responder on another connection is required

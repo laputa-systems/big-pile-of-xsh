@@ -82,8 +82,7 @@ export pure drop_sub(state: BrokerState, conn_id: Int, sid: Int) -> BrokerState 
 export type SubResult = {state: BrokerState, sid: Int}
 
 ## Adds a subscription; returns the new state and the assigned sid.
-export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?) -> SubResult {
-  let sid = state.subs.len() + 1
+export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?, sid: Int) -> SubResult {
   let new_sub: Sub = Sub(conn_id:, sid:, subject:, queue:)
   {
     state: {
