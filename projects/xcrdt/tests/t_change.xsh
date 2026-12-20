@@ -89,14 +89,27 @@ test import_single_reference_changes { |ctx|
   assert write.counter == 1
   assert write.value == "first"
   assert write.predecessors == []
+  assert decoded.actor == 1
+  assert decoded.seq == 1
+  assert decoded.dependencies == []
+  assert decoded.hash == first.slice(8, first.len() - 8).sha256().hex()
+  assert decoded.hash.byte_len() == 64
   let second_decoded = change.decode(second)?
-  let doc = change.import_changes(document.empty(), [first, second])?
+  let empty = change.empty()
+  let state = change.import_changes(empty, [first, second])?
+  let doc = change.register(state, "x")
   assert doc.writes.len() == 2
   assert document.conflicts(doc).len() == 2
   assert document.winner(doc) == second_decoded.writes[0]
-  let reversed = change.import_changes(document.empty(), [second, first])?
-  assert document.conflicts(reversed).len() == 2
-  assert document.winner(reversed) == second_decoded.writes[0]
+  assert change.register(state, "y").writes == []
+  let reversed = change.import_changes(empty, [second, first])?
+  let reversed_doc = change.register(reversed, "x")
+  assert document.conflicts(reversed_doc).len() == 2
+  assert document.winner(reversed_doc) == second_decoded.writes[0]
+  let replayed = change.import_change(state, first)?
+  assert change.register(replayed, "x") == doc
+  assert replayed.changes.len() == state.changes.len()
+  assert replayed.actor_seqs.len() == state.actor_seqs.len()
 }
 
 test import_competing_branches { |ctx|
@@ -105,18 +118,32 @@ test import_competing_branches { |ctx|
   let left = (ctx.core_dir / p"fixtures/changes/branch_left.bin").read_bytes()?
   let right = (ctx.core_dir / p"fixtures/changes/branch_right.bin").read_bytes()?
   let resolved = (ctx.core_dir / p"fixtures/changes/resolved.bin").read_bytes()?
-  let left_write = change.decode(left)?.writes[0]
+  let first_decoded = change.decode(first)?
+  let second_decoded = change.decode(second)?
+  let left_decoded = change.decode(left)?
+  let right_decoded = change.decode(right)?
+  let left_write = left_decoded.writes[0]
   assert left_write.predecessors == [document.Id(actor: 1, counter: 1)]
-  let right_write = change.decode(right)?.writes[0]
+  assert left_decoded.dependencies == [first_decoded.hash]
+  assert left_decoded.seq == 2
+  let right_write = right_decoded.writes[0]
   assert right_write.predecessors == [document.Id(actor: 2, counter: 1)]
-  let resolved_write = change.decode(resolved)?.writes[0]
+  assert right_decoded.dependencies == [second_decoded.hash]
+  assert right_decoded.seq == 2
+  let resolved_decoded = change.decode(resolved)?
+  let resolved_write = resolved_decoded.writes[0]
   assert resolved_write.actor == 3
   assert resolved_write.counter == 3
   assert resolved_write.value == "resolved"
   assert resolved_write.predecessors == [document.Id(actor: 1, counter: 2), document.Id(actor: 2, counter: 2)]
-  let order_a = change.import_changes(document.empty(), [first, left, second, right])?
-  let order_b = change.import_changes(document.empty(), [second, right, first, left])?
-  for doc in [order_a, order_b] {
+  assert resolved_decoded.dependencies.len() == 2
+  assert left_decoded.hash in resolved_decoded.dependencies
+  assert right_decoded.hash in resolved_decoded.dependencies
+  let empty = change.empty()
+  let order_a = change.import_changes(empty, [first, left, second, right])?
+  let order_b = change.import_changes(empty, [second, right, first, left])?
+  for state in [order_a, order_b] {
+    let doc = change.register(state, "x")
     let visible = document.conflicts(doc)
     assert visible.len() == 2
     assert left_write in visible
@@ -124,26 +151,30 @@ test import_competing_branches { |ctx|
     assert document.winner(doc) == right_write
   }
 
-  assert change.import_change(document.empty(), resolved) is Err(_)
+  assert change.import_change(empty, resolved) is Err(_)
   let final_a = change.import_change(order_a, resolved)?
   let final_b = change.import_change(order_b, resolved)?
-  for doc in [final_a, final_b] {
+  for state in [final_a, final_b] {
+    let doc = change.register(state, "x")
     assert document.conflicts(doc) == [resolved_write]
     assert document.winner(doc) == resolved_write
   }
 
   let replayed = change.import_change(order_a, left)?
-  assert replayed == order_a
-  let replay_all = change.import_changes(document.empty(), [first, left, second, right, left])?
-  assert document.conflicts(replay_all) == document.conflicts(order_a)
+  assert change.register(replayed, "x") == change.register(order_a, "x")
+  let replay_all = change.import_changes(empty, [first, left, second, right, left])?
+  assert document.conflicts(change.register(replay_all, "x")) == document.conflicts(change.register(order_a, "x"))
 }
 
 test import_multi_operation_and_empty_string { |ctx|
   let first = (ctx.core_dir / p"fixtures/changes/single_first.bin").read_bytes()?
   let multi = (ctx.core_dir / p"fixtures/changes/multi.bin").read_bytes()?
   let blank = (ctx.core_dir / p"fixtures/changes/blank.bin").read_bytes()?
+  let branch_left = (ctx.core_dir / p"fixtures/changes/branch_left.bin").read_bytes()?
+  let empty = change.empty()
   let decoded = change.decode(multi)?
   assert decoded.writes.len() == 2
+  assert decoded.dependencies == [change.decode(first)?.hash]
   assert decoded.writes[0] == document.Write(
     actor: 1,
     counter: 2,
@@ -156,7 +187,8 @@ test import_multi_operation_and_empty_string { |ctx|
     value: "c",
     predecessors: [document.Id(actor: 1, counter: 2)],
   )
-  let doc = change.import_change(change.import_change(document.empty(), first)?, multi)?
+  let state = change.import_change(change.import_change(empty, first)?, multi)?
+  let doc = change.register(state, "x")
   assert document.conflicts(doc) == [decoded.writes[1]]
   assert document.winner(doc) == decoded.writes[1]
   let blank_decoded = change.decode(blank)?
@@ -165,15 +197,87 @@ test import_multi_operation_and_empty_string { |ctx|
   assert blank_decoded.writes[0].counter == 1
   assert blank_decoded.writes[0].value == ""
   assert blank_decoded.writes[0].value.is_empty()
-  let blank_doc = change.import_change(document.empty(), blank)?
+  let blank_state = change.import_change(empty, blank)?
+  let blank_doc = change.register(blank_state, "x")
   assert document.conflicts(blank_doc) == [blank_decoded.writes[0]]
   assert document.winner(blank_doc) == blank_decoded.writes[0]
+  assert change.import_change(empty, branch_left) is Err(_)
+  assert change.import_changes(empty, [blank, branch_left]) is Err(_)
+  assert change.import_change(blank_state, branch_left) is Err(_)
+  assert change.import_changes(empty, [first, blank]) is Err(_)
+  assert change.import_changes(empty, [blank, first]) is Err(_)
+}
+
+test concurrent_writes_on_x_and_y_remain_separate { |ctx|
+  let x_left = (ctx.core_dir / p"fixtures/changes/concurrent_x_left.bin").read_bytes()?
+  let x_right = (ctx.core_dir / p"fixtures/changes/concurrent_x_right.bin").read_bytes()?
+  let y_left = (ctx.core_dir / p"fixtures/changes/concurrent_y_left.bin").read_bytes()?
+  let y_right = (ctx.core_dir / p"fixtures/changes/concurrent_y_right.bin").read_bytes()?
+  let xl_decoded = change.decode(x_left)?
+  let xr_decoded = change.decode(x_right)?
+  let yl_decoded = change.decode(y_left)?
+  let yr_decoded = change.decode(y_right)?
+  assert xl_decoded.key == "x"
+  assert xr_decoded.key == "x"
+  assert yl_decoded.key == "y"
+  assert yr_decoded.key == "y"
+  assert xl_decoded.dependencies == []
+  assert xr_decoded.dependencies == []
+  assert yl_decoded.dependencies == []
+  assert yr_decoded.dependencies == []
+  let xl = xl_decoded.writes[0]
+  let xr = xr_decoded.writes[0]
+  let yl = yl_decoded.writes[0]
+  let yr = yr_decoded.writes[0]
+  let empty = change.empty()
+  let forward = change.import_changes(empty, [x_left, y_left, x_right, y_right])?
+  let backward = change.import_changes(empty, [y_right, x_right, y_left, x_left])?
+  for state in [forward, backward] {
+    assert state.registers.len() == 2
+    let x_doc = change.register(state, "x")
+    let y_doc = change.register(state, "y")
+    assert x_doc.writes.len() == 2
+    assert y_doc.writes.len() == 2
+    let x_visible = document.conflicts(x_doc)
+    let y_visible = document.conflicts(y_doc)
+    assert x_visible.len() == 2
+    assert y_visible.len() == 2
+    assert xl in x_visible
+    assert xr in x_visible
+    assert yl not in x_visible
+    assert yr not in x_visible
+    assert yl in y_visible
+    assert yr in y_visible
+    assert xl not in y_visible
+    assert xr not in y_visible
+    assert document.winner(x_doc) == xr
+    assert document.winner(y_doc) == yr
+  }
+
+  let replayed = change.import_change(forward, x_left)?
+  assert change.register(replayed, "x") == change.register(forward, "x")
+  assert change.register(replayed, "y") == change.register(forward, "y")
+}
+
+test reject_invalid_actor_sequences { |ctx|
+  let first = (ctx.core_dir / p"fixtures/changes/single_first.bin").read_bytes()?
+  let body = body_of(first)?
+  let empty = change.empty()
+  let state = change.import_change(empty, first)?
+  let seq3_chunk = replace_byte(body, 3, 3)? |> rechunk(_)?
+  assert change.decode(seq3_chunk)?.seq == 3
+  assert change.import_change(empty, seq3_chunk) is Err(_)
+  let seq2_without_dependency = replace_byte(body, 3, 2)? |> rechunk(_)?
+  assert change.decode(seq2_without_dependency)?.seq == 2
+  assert change.import_change(state, seq2_without_dependency) is Err(_)
+  let seq0_chunk = replace_byte(body, 3, 0)? |> rechunk(_)?
+  assert change.import_change(empty, seq0_chunk) is Err(_)
 }
 
 test reject_non_scalar_text_change { |ctx|
   let text = (ctx.core_dir / p"fixtures/changes/text.bin").read_bytes()?
   assert change.decode(text) is Err(_)
-  assert change.import_change(document.empty(), text) is Err(_)
+  assert change.import_change(change.empty(), text) is Err(_)
 }
 
 test reject_malformed_changes { |ctx|
@@ -202,4 +306,12 @@ test reject_malformed_changes { |ctx|
   assert change.decode(rechunk(replace_range(body, column_offset, 4, reordered)?)?) is Err(_)
   let short_body = body.slice(0, body.len() - 1)
   assert change.decode(rechunk(short_body)?) is Err(_)
+  let extra_bytes = bytes.concat([body, bytes.from_ints([0])?])
+  assert change.decode(rechunk(extra_bytes)?) is Err(_)
+  let unsigned_overlong = replace_range(body, 0, 1, bytes.from_ints([128, 0])?)?
+  assert change.decode(rechunk(unsigned_overlong)?) is Err(_)
+  let signed_positive_overlong = replace_range(body, 5, 5, bytes.from_ints([128, 0])?)?
+  assert change.decode(rechunk(signed_positive_overlong)?) is Err(_)
+  let signed_negative_overlong = replace_range(body, 5, 5, bytes.from_ints([255, 127])?)?
+  assert change.decode(rechunk(signed_negative_overlong)?) is Err(_)
 }

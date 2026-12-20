@@ -1,8 +1,11 @@
 ##! Bounded Automerge binary change import for root scalar string writes.
 ##! Decodes the columnar change chunk emitted by Automerge getChanges. The
 ##! supported subset is one or more root map puts of scalar string values in
-##! a single change; list elements, objects, counters, marks, compressed
-##! chunks and other value types are rejected with an error.
+##! a single change targeting one property key; list elements, objects,
+##! counters, marks, compressed chunks, extra_bytes and other value types are
+##! rejected with an error. Import state keeps independent per-key registers,
+##! verifies actor sequence continuity and full dependency hashes, accepts
+##! duplicate replay and rejects forks and missing dependencies.
 use document
 
 const MAX_CHANGE_BYTES = 1048576
@@ -29,7 +32,27 @@ const COL_EXPAND = 148
 const COL_MARK_NAME = 165
 
 ## A decoded change projected to the single root map property it writes.
-export type Decoded = {key: Str, writes: List[document.Write]}
+## `hash` and `dependencies` are full 32-byte SHA-256 digests in hex.
+export type Decoded = {
+  key: Str,
+  hash: Str,
+  actor: Int,
+  seq: Int,
+  dependencies: List[Str],
+  writes: List[document.Write],
+}
+
+## Verified metadata retained for one imported change.
+export type ChangeRecord = {key: Str, actor: Int, seq: Int, dependencies: List[Str]}
+
+## Import state: independent registers per map key, imported change records by
+## full hash, actor sequence to change hash mapping and latest sequence per actor.
+export type State = {
+  registers: Map[document.Document],
+  changes: Map[ChangeRecord],
+  actor_seqs: Map[Str],
+  actor_latest: Map[Int],
+}
 
 type IntRead = {value: Int, next: Int}
 
@@ -79,58 +102,84 @@ pure read_uleb(data: Bytes, pos: Int) -> Result[IntRead, Error] {
     let b = read_byte(data, i)?
     i = i + 1
     let payload = b.bit_and(127)
-    if shift > 56 {
-      guard payload == 0 else {
+    let next_shift = shift + 7
+    if b.bit_and(128) == 0 {
+      return Err(error.failure("leb128 overflow")) when next_shift > 64 and payload > 1
+      return Err(error.failure("leb128 overlong")) when next_shift > 7 and payload == 0
+      if shift <= 56 {
+        result = result + payload * pow2(shift)
+      } else if shift == 63 {
+        return Err(error.failure("leb128 overflow")) when payload != 0
+      } else {
         return Err(error.failure("leb128 overflow"))
       }
-    } else {
-      result = result + payload * pow2(shift)
+
+      return Ok({value: result, next: i})
     }
 
-    shift = shift + 7
-    break when b.bit_and(128) == 0
-    return Err(error.failure("leb128 overflow")) when shift > 63
-  }
+    return Err(error.failure("leb128 overflow")) when next_shift > 64
+    if shift <= 56 {
+      result = result + payload * pow2(shift)
+    } else if shift == 63 {
+      return Err(error.failure("leb128 overflow")) when payload != 0
+    } else {
+      return Err(error.failure("leb128 overflow"))
+    }
 
-  Ok({value: result, next: i})
+    shift = next_shift
+  }
 }
 
 pure read_sleb(data: Bytes, pos: Int) -> Result[IntRead, Error] {
   var result = 0
   var shift = 0
   var i = pos
-  var last = 0
+  var prev = 0
   loop {
     let b = read_byte(data, i)?
     i = i + 1
-    last = b
     let payload = b.bit_and(127)
-    if shift <= 56 {
-      result = result + payload * pow2(shift)
-    } else if shift == 63 {
-      if payload == 127 {
-        result = result + (-9223372036854775807 - 1)
-      } else if payload != 0 {
+    let next_shift = shift + 7
+    if b.bit_and(128) != 0 {
+      return Err(error.failure("leb128 overflow")) when next_shift > 64
+      if shift <= 56 {
+        result = result + payload * pow2(shift)
+      } else if shift == 63 {
+        return Err(error.failure("leb128 overflow")) when payload != 0
+      } else {
         return Err(error.failure("leb128 overflow"))
       }
+
+      prev = b
+      shift = next_shift
     } else {
-      return Err(error.failure("leb128 overflow"))
+      return Err(error.failure("leb128 overflow")) when next_shift > 64 and payload != 0 and payload != 127
+      let overlong = next_shift > 7
+        and ((payload == 0 and prev.bit_and(64) == 0) or (payload == 127 and prev.bit_and(64) != 0))
+      return Err(error.failure("leb128 overlong")) when overlong
+      if shift <= 56 {
+        result = result + payload * pow2(shift)
+      } else if shift == 63 {
+        if payload == 127 {
+          result = result + (-9223372036854775807 - 1)
+        } else if payload != 0 {
+          return Err(error.failure("leb128 overflow"))
+        }
+      } else {
+        return Err(error.failure("leb128 overflow"))
+      }
+
+      if next_shift <= 63 and payload.bit_and(64) != 0 {
+        if next_shift == 63 {
+          result = result + (-9223372036854775807 - 1)
+        } else {
+          result = result - pow2(next_shift)
+        }
+      }
+
+      return Ok({value: result, next: i})
     }
-
-    shift = shift + 7
-    break when b.bit_and(128) == 0
-    return Err(error.failure("leb128 overflow")) when shift > 70
   }
-
-  if shift <= 63 and last.bit_and(64) != 0 {
-    if shift == 63 {
-      result = result + (-9223372036854775807 - 1)
-    } else {
-      result = result - pow2(shift)
-    }
-  }
-
-  Ok({value: result, next: i})
 }
 
 pure read_length_bytes(data: Bytes, pos: Int, max_length: Int) -> Result[BytesRead, Error] {
@@ -429,6 +478,13 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   return Err(error.failure("dependency limit exceeded")) when dependencies.value > MAX_DEPENDENCIES
   let dependency_bytes = dependencies.value * 32
   return Err(error.failure("truncated change")) when dependencies.next > body.len() or dependency_bytes > body.len() - dependencies.next
+  var di = 0
+  let dependency_hashes = collect {
+    while di < dependencies.value {
+      yield body.slice(dependencies.next + di * 32, 32).hex()
+      di = di + 1
+    }
+  }
   pos = dependencies.next + dependency_bytes
   let author_read = read_single_actor(body, pos)?
   pos = author_read.next
@@ -488,8 +544,8 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     }
   }
 
-  return Err(error.failure("unexpected trailing change bytes")) when remaining != 0
-  let empty = empty_bytes()
+  return Err(error.failure("unsupported extra bytes")) when remaining != 0
+  let empty_data = empty_bytes()
   let action_column = find_column(columns, COL_ACTION)
   return Err(error.failure("missing action column")) when action_column == null
   let actions = decode_rle_uint(action_column, MAX_OPERATIONS)?
@@ -552,7 +608,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   return Err(error.failure("missing value metadata column")) when value_meta_column == null
   let metas = decode_rle_uint(value_meta_column, op_count)?
   return Err(error.failure("value metadata row count mismatch")) when metas.len() != op_count
-  let raw = find_column(columns, COL_VALUE) ?? empty
+  let raw = find_column(columns, COL_VALUE) ?? empty_data
   var raw_offset = 0
   let values = collect {
     var index = 0
@@ -603,8 +659,8 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     predecessor_actors = decode_uint_column(predecessor_actor_column, total_predecessors)?
     predecessor_counters = decode_delta_column(predecessor_counter_column, total_predecessors)?
   } else {
-    let actor_bytes = predecessor_actor_column ?? empty
-    let counter_bytes = predecessor_counter_column ?? empty
+    let actor_bytes = predecessor_actor_column ?? empty_data
+    let counter_bytes = predecessor_counter_column ?? empty_data
     return Err(error.failure("predecessor column length mismatch")) when ! actor_bytes.is_empty()
     return Err(error.failure("predecessor column length mismatch")) when ! counter_bytes.is_empty()
   }
@@ -666,23 +722,101 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     }
   }
 
-  Ok(Decoded(key: chosen_key, writes:))
+  Ok(
+    Decoded(
+      key: chosen_key,
+      hash: digest,
+      actor: author,
+      seq: sequence.value,
+      dependencies: dependency_hashes,
+      writes:,
+    ),
+  )
 }
 
-## Decode and apply one change in dependency order.
-export pure import_change(doc: document.Document, data: Bytes) -> Result[document.Document, Error] {
-  let decoded = decode(data)?
-  var next = doc
-  for write in decoded.writes {
-    next = document.apply(next, write)?
+pure depends_on(target: Str, start: List[Str], changes: Map[ChangeRecord]) -> Bool {
+  var pending = start
+  var seen = []
+  var cursor = 0
+  while cursor < pending.len() {
+    let current = pending[cursor]
+    cursor = cursor + 1
+    return true when current == target
+    if ! (current in seen) {
+      seen = [@seen, current]
+      if let Ok(record) = changes.get(current) {
+        for dependency in record.dependencies {
+          pending += [dependency]
+        }
+      }
+    }
   }
 
-  Ok(next)
+  false
 }
 
-## Decode and apply a dependency-ordered list of changes.
-export pure import_changes(doc: document.Document, changes: List[Bytes]) -> Result[document.Document, Error] {
-  var next = doc
+## Create an empty keyed import state.
+export pure empty() -> State {
+  {registers: {}, changes: {}, actor_seqs: {}, actor_latest: {}}
+}
+
+## Return the register for one property key, or an empty register if absent.
+export pure register(state: State, key: Str) -> document.Document {
+  state.registers.get(key) ?? document.empty()
+}
+
+## Decode and apply one change into keyed map state. Dependencies must already
+## be imported, actor sequences must be contiguous, duplicates are ignored and
+## forks of an actor sequence are rejected.
+export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
+  let decoded = decode(data)?
+  return Ok(state) when state.changes.get(decoded.hash) is Ok(_)
+
+  return Err(error.failure("invalid actor sequence")) when decoded.seq <= 0
+  let actor_key = f"{decoded.actor}"
+  let seq_key = f"{decoded.actor}:{decoded.seq}"
+  return Err(error.failure("forked actor sequence")) when state.actor_seqs.get(seq_key) is Ok(_)
+  for dependency in decoded.dependencies {
+    if state.changes.get(dependency) is Err(_) {
+      return Err(error.failure("missing dependency"))
+    }
+  }
+
+  let latest = state.actor_latest.get(actor_key) ?? 0
+  return Err(error.failure("invalid actor sequence")) when decoded.seq != latest + 1
+  if decoded.seq > 1 {
+    let previous_key = f"{decoded.actor}:{decoded.seq - 1}"
+    var previous = ""
+    if let Ok(hash) = state.actor_seqs.get(previous_key) {
+      previous = hash
+    }
+
+    return Err(error.failure("broken actor sequence")) when previous == ""
+    return Err(error.failure("broken actor sequence")) unless depends_on(previous, decoded.dependencies, state.changes)
+  }
+
+  var doc = state.registers.get(decoded.key) ?? document.empty()
+  for write in decoded.writes {
+    doc = document.apply(doc, write)?
+  }
+
+  let record = ChangeRecord(
+    key: decoded.key,
+    actor: decoded.actor,
+    seq: decoded.seq,
+    dependencies: decoded.dependencies,
+  )
+  Ok({
+    registers: state.registers.set(decoded.key, doc),
+    changes: state.changes.set(decoded.hash, record),
+    actor_seqs: state.actor_seqs.set(seq_key, decoded.hash),
+    actor_latest: state.actor_latest.set(actor_key, decoded.seq),
+  })
+}
+
+## Decode and apply a dependency-ordered list of changes into keyed map state.
+export pure import_changes(state: State, changes: List[Bytes]) -> Result[State, Error] {
+  var next = state
   for data in changes {
     next = import_change(next, data)?
   }

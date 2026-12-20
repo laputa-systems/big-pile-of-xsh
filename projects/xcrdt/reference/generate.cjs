@@ -49,6 +49,26 @@ const textDoc = A.from({ x: "plain text" }, "01");
 const blankChanges = changes(blankDoc);
 const textChanges = changes(textDoc);
 
+// Four concurrent root changes: two writers conflict on x and two on y.
+const xLeftDoc = A.from({ x: scalar("x-left") }, "01");
+const xRightDoc = A.from({ x: scalar("x-right") }, "02");
+const yLeftDoc = A.from({ y: scalar("y-left") }, "03");
+const yRightDoc = A.from({ y: scalar("y-right") }, "04");
+const concurrent = A.merge(A.merge(xLeftDoc, xRightDoc), A.merge(yLeftDoc, yRightDoc));
+assert.equal(String(concurrent.x), "x-right");
+assert.equal(String(concurrent.y), "y-right");
+assert.deepEqual(A.getConflicts(concurrent, "x"), { "1@01": "x-left", "1@02": "x-right" });
+assert.deepEqual(A.getConflicts(concurrent, "y"), { "1@03": "y-left", "1@04": "y-right" });
+const concurrentChanges = changes(concurrent);
+assert.equal(concurrentChanges.length, 4);
+const concurrentByActor = new Map(concurrentChanges.map(change => [A.decodeChange(change).actor, change]));
+for (const actor of ["01", "02", "03", "04"]) {
+  assert.ok(concurrentByActor.has(actor));
+}
+assert.equal(A.decodeChange(blankChanges[0]).actor, A.decodeChange(aChanges[0]).actor);
+assert.equal(A.decodeChange(blankChanges[0]).seq, 1);
+assert.notDeepEqual(blankChanges[0], aChanges[0]);
+
 assert.equal(aChanges.length, 1);
 assert.equal(bChanges.length, 1);
 assert.equal(leftChanges.length, 2);
@@ -69,6 +89,10 @@ const fixtures = {
   "multi.bin": multiChanges[1],
   "blank.bin": blankChanges[0],
   "text.bin": textChanges[0],
+  "concurrent_x_left.bin": concurrentByActor.get("01"),
+  "concurrent_x_right.bin": concurrentByActor.get("02"),
+  "concurrent_y_left.bin": concurrentByActor.get("03"),
+  "concurrent_y_right.bin": concurrentByActor.get("04"),
 };
 
 const fixtureDir = path.join(__dirname, "..", "fixtures", "changes");

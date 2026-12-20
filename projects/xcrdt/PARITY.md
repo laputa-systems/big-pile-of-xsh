@@ -7,9 +7,9 @@ Initial denominator: a root map string register with single-byte actors, explici
 | Concurrent writes and deterministic winner | Native experiment | Local tests cover opposite arrival orders and three-actor counter/actor tie-breaks; Automerge 3.6.0 matched both orders and the visible conflict set |
 | Explicit predecessor overwrite | Native experiment | Missing, duplicate, self, nonpositive, out-of-range and non-decreasing predecessors rejected; causal branch overwrites, partial overwrite and branch merge covered; visibility not validated |
 | Bounds | Partial | Write count, predecessor count and value bytes checked through `apply`; change import caps chunk bytes, operations, dependencies and columns; direct record construction bypasses checks |
-| Reference-generated changes and state | Bounded native subset | Actual release 3.6.0 `getChanges` fixtures cover single root scalar string writes, competing branches, a resolved three-actor change, a multi-operation change and an empty string value; native tests consume the fixture bytes, while pinned tip and official fixtures remain open |
-| Automerge binary change import | Bounded native subset | Uncompressed change chunks with root map scalar string puts and single-byte actors decode through real header/checksum and column decoders; malformed encodings are rejected; encoding, compressed chunks, objects, lists, text, counters and marks remain unsupported |
-| Map/list documents and bidirectional change import | Open | Required for C1; only one-way bounded root scalar string import is implemented; no change encoding/export |
+| Reference-generated changes and state | Bounded native subset | 12 actual release 3.6.0 `getChanges` fixtures cover single root scalar string writes, competing branches, a resolved three-actor change, a multi-operation change, an empty string value, and four concurrent changes whose `x` and `y` conflicts stay in independent per-key registers; native tests consume the fixture bytes, while pinned tip and official fixtures remain open |
+| Automerge binary change import | Bounded native subset | Uncompressed change chunks with root map scalar string puts (one property key per change) and single-byte actors decode through real header/checksum and column decoders into keyed map import state with independent per-key registers; full dependency hashes and actor sequence continuity are verified, duplicate replay is idempotent and actor-sequence forks are rejected; overlong signed/unsigned LEB, non-empty `extra_bytes` and malformed encodings are rejected; encoding, compressed chunks, objects, lists, text, counters and marks remain unsupported |
+| Map/list documents and bidirectional change import | Open | Required for C1; only one-way bounded root scalar string import with keyed per-property state is implemented; no change encoding/export |
 | Performance and resource measurement | Open | No paired baseline, no measured allocation or RSS |
 | XSH API inventory and producer feedback | Open | No comprehensive `xsht api` inventory or verified producer finding |
 
@@ -44,15 +44,23 @@ node reference/generate.cjs
 ```
 
 The generator writes or verifies single_first, single_second,
-branch_left, branch_right, resolved, multi, blank and text fixtures,
-checking the release version and the branch conflict semantics while
-regenerating exact bytes. Native `change.decode`, `import_change` and
-`import_changes` consume those actual bytes and reject malformed chunks:
-bad magic, chunk type, declared length, checksum, truncated or overflowing
-columns, non-normalized or compressed columns, invalid actor framing,
-invalid UTF-8 and unsupported value types. Tests re-sign structurally
-mutated bodies with a valid SHA-256 checksum so column decoding paths are
-exercised. Limitations: dependency hashes are parsed but not verified,
-the importer keeps one property key only, and unsupported chunks,
-objects, lists, text, counters, marks and change encoding return an error
-or remain unimplemented.
+branch_left, branch_right, resolved, multi, blank, text and four
+concurrent fixtures (`x`-left, `x`-right, `y`-left, `y`-right), checking
+the release version, branch conflict semantics, separate `x`/`y`
+conflicts and that `blank.bin` forks actor 01 sequence 1 relative to
+`single_first.bin` while regenerating exact bytes. Native `change.decode`,
+`change.empty`, `change.import_change`, `change.import_changes` and
+`change.register` consume those actual bytes. The keyed import state
+retains independent per-key registers, verifies actor sequence continuity
+with the previous actor change reachable from dependencies, verifies full
+32-byte dependency hashes (so `[blank.bin, branch_left.bin]` fails missing
+dependency despite matching actor/counter), accepts duplicate hash replay
+and rejects forks of an actor sequence. Malformed chunks reject bad magic,
+chunk type, declared length, checksum, truncated or overflowing columns,
+overlong signed and unsigned LEB, compressed columns, invalid actor
+framing, invalid UTF-8, non-empty `extra_bytes` and unsupported value
+types. Tests re-sign structurally mutated bodies with a valid SHA-256
+checksum so LEB and column decoding paths are exercised. Limitations:
+one property key per change, no change encoding, and unsupported chunks,
+objects, lists, text, counters, marks and `extra_bytes` return an error or
+remain unimplemented.
