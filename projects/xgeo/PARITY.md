@@ -6,7 +6,7 @@ The independent H3 C library at the locked revision was built locally. `referenc
 
 ## Differential corpus and paired decode workload
 
-Build the pinned H3 checkout with `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DENABLE_DOCS=OFF -DENABLE_FORMAT=OFF -DENABLE_LINTING=OFF` and `cmake --build build --target h3`. Verify the two source hashes in the lock. Set `h3` to its absolute build directory and `TMPDIR` to repository scratch. From this lane, using the root XSH pair with prepared caching disabled, run
+Build the pinned H3 checkout with `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DENABLE_DOCS=OFF -DENABLE_FORMAT=OFF -DENABLE_LINTING=OFF` and `cmake --build build --target h3`. Verify the listed source hashes in the lock. Set `h3` to its absolute build directory and `TMPDIR` to repository scratch. From this lane, using the root XSH pair with prepared caching disabled, run
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -O3 -I"$h3/src/h3lib/include" reference/cells.c "$h3/lib/libh3.a" -o "$TMPDIR/cells"
@@ -20,4 +20,27 @@ The corpus covers all 122 base cells at resolutions 0–15, each with one bit fl
 
 For the paired comparison, concatenate 26 copies of the ID file. Use identical copies of `reference/inspect.xsh` and `xsht-config.ini` with either the current `src/cell.xsh` or the version at `80a19ba`. Time each process with `/usr/bin/time -l` on macOS, alternating C/old/new and new/old/C for five rounds. Compare every output to the C output. The end-to-end workload includes startup, parsing, decoding and writing all rows. Run `xsht profile reference/inspect.xsh -- "$TMPDIR/ids"` separately.
 
-The rolling divisor removed 51,009 power calculations per corpus. On a busy M5 Max the median paired CPU ratio was 4.14× for baseline over revised XSH. The reference C process still used far fewer instructions. See the performance commit for spread and memory. This comparison covers ID decoding only. Native latitude/longitude conversion, centers, tolerances, neighborhoods and a million-point geometry workload remain open.
+The rolling divisor removed 51,009 power calculations per corpus. On a busy M5 Max the median paired CPU ratio was 4.14× for baseline over revised XSH. The reference C process still used far fewer instructions. See the performance commit for spread and memory. This comparison covers ID decoding only. Native centers, tolerances, neighborhoods and a million-point geometry workload remain open.
+
+## Resolution-0 geometry and great-circle distance
+
+`geo.great_circle_distance_rads`, `_km` and `_m` implement the haversine formula with the same clamping and WGS84 authalic Earth radius (`6371.007180918475` km) as H3. `cell.lat_lng_to_cell` supports resolution 0 only: it chooses the closest of the 20 icosahedron face centers, projects into face hex2d and IJK coordinates, and looks up the base cell in the resolution-0 table. `CellError.UnsupportedResolution` rejects every nonzero resolution; `CellError.InvalidLatLng` rejects nonfinite coordinates. Resolutions 1-15 conversion, cell centers, boundaries, neighborhoods and a million-point geometry workload remain unimplemented or unqualified.
+
+The geometry tables in `src/cell.xsh` are derived data from the pinned H3 source: face centers and class-II axis azimuths from `faceijk.c`, and the resolution-0 face-IJK-to-base-cell table from `baseCells.c`. Their source hashes and the parsing algorithm's `coordijk.h`, `vec3d.h`, `latLng.c` and `constants.h` hashes are recorded in `reference.lock.json`. No H3 source is imported into the production path.
+
+Using the same built H3 directory as `$h3`, compile and compare the synthetic and dense grids:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -O3 -I"$h3/src/h3lib/include" reference/geometry.c "$h3/lib/libh3.a" -lm -o "$TMPDIR/geometry"
+"$TMPDIR/geometry" generate > "$TMPDIR/points"
+"$TMPDIR/geometry" < "$TMPDIR/points" > "$TMPDIR/expected"
+xsh reference/geometry.xsh "$TMPDIR/points" > "$TMPDIR/actual"
+cmp "$TMPDIR/expected" "$TMPDIR/actual"
+"$TMPDIR/geometry" grid > "$TMPDIR/grid"
+"$TMPDIR/geometry" < "$TMPDIR/grid" > "$TMPDIR/grid-expected"
+xsh reference/geometry.xsh "$TMPDIR/grid" > "$TMPDIR/grid-actual"
+cmp "$TMPDIR/grid-expected" "$TMPDIR/grid-actual"
+"$TMPDIR/geometry" distances > "$TMPDIR/distances"
+```
+
+The 225-point synthetic grid covers both poles, all four hemisphere quadrants and either side of the antimeridian; all 225 resolution-0 IDs matched H3 C. The dense 1-degree grid matched all 65,160 IDs. The ten distance pairs printed by `distances` cover zero, quarter-turn, pole-to-pole, antipodal, near-antimeridian and oblique cases; native radians, kilometers and meters agreed with H3 C within `1e-12` rad, `1e-9` km and `1e-6` m (worst observed differences under 6e-16 rad, 4e-12 km and 4e-9 m). `tests/geo_test.xsh` embeds twenty of the synthetic cells and all ten distance pairs, plus unsupported-resolution and nonfinite-coordinate regressions.
