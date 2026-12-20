@@ -43,7 +43,10 @@ See `FEEDBACK.md` (6 findings, all reproduced with minimal XSH probes). Most imp
 
 ## Binary64 decode comparison
 
-Use Python `struct.pack("<Q", (s << 63) | (e << 52) | f)` in nested loops
+The native `binary64_exponent_sweep` test checks both signs, all exponents
+and three fractions against arithmetic expectations, including signed
+zero, infinity and NaN classification. To repeat the independent timing
+and byte comparison, use Python `struct.pack("<Q", (s << 63) | (e << 52) | f)` in nested loops
 over both signs, all 2,048 exponent fields and fractions 0, 1 and
 2⁵² − 1. Concatenate in that order. Place either `src/codec.xsh` at
 `320f56e` or the current module beside this script as `localcodec.xsh`.

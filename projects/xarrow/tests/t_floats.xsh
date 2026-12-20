@@ -58,3 +58,37 @@ test binary64_reads_respect_offset_and_bounds {
   let negative_zero = xcodec.bits_to_float_i64(-9223372036854775807 - 1)?
   assert 1.0 / negative_zero < 0.0
 }
+
+test binary64_exponent_sweep {
+  for sign in [0, 1] {
+    let high = if sign == 0 { 0 } else { -9223372036854775807 - 1 }
+    var exponent = 0
+    while exponent <= 2047 {
+      for fraction in [0, 1, 4503599627370495] {
+        let bits = high + exponent * 4503599627370496 + fraction
+        let actual = xcodec.bits_to_float_i64(bits)?
+        if exponent == 2047 and fraction != 0 {
+          assert actual != actual
+        } else {
+          var magnitude = 0.0
+          if exponent == 2047 {
+            magnitude = 1.0 / 0.0
+          } else if exponent == 0 {
+            magnitude = fraction.float() * 5e-324
+          } else {
+            let mantissa = 1.0 + fraction.float() / 4503599627370496.0
+            magnitude = mantissa * 2.0.pow((exponent - 1023).float())
+          }
+
+          let expected = if sign == 0 { magnitude } else { -magnitude }
+          assert actual == expected
+          if magnitude == 0.0 {
+            assert 1.0 / actual == 1.0 / expected
+          }
+        }
+      }
+
+      exponent += 1
+    }
+  }
+}
