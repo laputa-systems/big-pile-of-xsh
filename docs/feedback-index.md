@@ -15,9 +15,9 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | # | Deficiency | Lanes | Class | Severity | Producer issue | Status |
 |---|------------|-------|-------|----------|---------------|--------|
 | FB-1 | No shift/bitwise operators on `Int`; `bit_and`/`bit_or` reject negatives | xarrow, xgrpc, xpg, xwasm | missing primitive | high | — | recorded, unfiled |
-| FB-2 | `bytes.pack_le`/`pack_be`/`unpack_*` unsigned-only, no signedness flag | xarrow, xgrpc, xpg, xwasm | missing primitive | high | — | recorded, unfiled |
+| FB-2 | Integer pack rejects negatives. Unpack uses signed interpretation only at width 8 | xarrow, xgrpc, xpg, xwasm | missing primitive | high | — | recorded, unfiled |
 | FB-3 | No float pack / float→bits primitive (`unpack_float` only) | xarrow, xgrpc, xwasm | missing primitive | high | — | recorded, unfiled |
-| FB-4 | No `UInt`/u64 literal; `Int` overflow traps (by design) | xarrow, xgrpc, xwasm | semantic limitation | medium | — | recorded, unfiled |
+| FB-4 | `UInt` exists. Full unsigned 64-bit wire range exceeds the `Int` result of `parse_uint` | xarrow, xgrpc, xwasm | semantic limitation | medium | — | recorded, unfiled |
 | FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | — | recorded, unfiled |
 | FB-6 | No task/channel/shared-mutable-state primitive (`par-map` only, captured writes rejected) | xnats | missing primitive | high | — | recorded, unfiled |
 | FB-7 | No HTTP/2 substrate in XSH (`net` is HTTP/1.1 + raw TCP) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
@@ -27,7 +27,30 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-11 | Cross-module enum pattern parsing / constructor name collisions | xgrpc, xwasm | tooling | medium | — | recorded, unfiled |
 | FB-12 | `?`/`??` and error-family strictness friction; `with` requires `fs` effect | xnats, xpg, xwasm | tooling | low | — | recorded, unfiled |
 | FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | XSH checker | reproduced, unfiled |
-| FB-14 | `recv`/`accept` timeout-0 poll contract undocumented | xnats | docs | medium | — | recorded, unfiled |
+| FB-14 | Only `recv` lacks explicit timeout-0 poll wording. `accept` and EOF are documented | xnats | docs | medium | — | recorded, unfiled |
+
+## Producer review order
+
+1. Reproduce FB-9 on producer head using the exact validator reduction in
+   xwasm. Keep the direct indexing control and the rebinding workaround.
+   FB-10 is closed. Check FB-13 against the small two-call script before
+   proposing any changes to generic functions.
+2. Prioritize FB-1 through FB-5 together. On the locked Darwin arm64 pair
+   run `xsht api method:Int.bit_and`, `xsht api api:bytes.pack_le`,
+   `xsht api search:pack_float` and `xsht api method:Str.parse_uint`.
+   Nonnegative masks work. The float lookup returns only unpacking.
+   In a checked script, both endian packers reject −1 for widths 1, 2,
+   4 and 8. Unpack an all-FF buffer at those widths to obtain 255, 65535,
+   4294967295 and −1. `let small: UInt = 7` succeeds while
+   `"18446744073709551615".parse_uint()` returns Err. Use the signed
+   Arrow columns, Protobuf field vectors and Wasm linear memory as
+   correctness workloads before comparing implementations. H3 cell IDs
+   fit signed Int. Its digit loop exercises shifts, not the u64 ceiling.
+3. Keep FB-6 and FB-7 separate from numeric work. Review the NATS broker
+   ownership model and existing HTTP/2 producer before requesting APIs.
+   For FB-8, `xsht api search:tls` lists server acceptance and HTTP
+   facilities. The raw client upgrade and PBKDF2 probes remain unresolved.
+   FB-11, FB-12 and FB-14 need narrower tooling or documentation review.
 
 ## Recording rules
 
