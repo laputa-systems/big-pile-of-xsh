@@ -2,11 +2,11 @@
 
 A monorepo of ambitious native XSH implementations, built to find and fix deficiencies in XSH through real interoperability, conformance and performance evidence.
 
-Start with [the roadmap](docs/roadmap.md). Five independent lanes begin in parallel: xnats (NATS), xarrow (Arrow), xgrpc (gRPC/Protobuf), xpg (PostgreSQL client), xwasm (WebAssembly toolkit and reference interpreter).
+Start with [the roadmap](docs/roadmap.md). Eight independent lanes: xnats (NATS), xarrow (Arrow), xgrpc (gRPC/Protobuf), xpg (PostgreSQL client), xwasm (WebAssembly toolkit and reference interpreter), xcrdt (Automerge), xical (iCalendar), xgeo (H3).
 
 The root [sources.lock.json](sources.lock.json) seeds the XSH/xsht pair already qualified by XMCP. Use the exact matched target assets and the Buildlib XSH runner pinned in the roadmap. Verify hashes before executing anything. The coordinator's first task is to admit these tools, implement the actual Buildlib bootstrap and per-lane gates, and establish CI. Workers can simultaneously prepare their own reference locks, native probes and first slices under projects/<lane>/.
 
-Status (2026-12-20): PILE-0 foundation complete and all five lanes have an L1
+Status (2026-12-20): PILE-0 foundation implemented, qualification pending and the original five lanes have initial L1
 vertical slice verified against the pinned pair
 (`release-8a71ca7db861e02176a6e5151621bd10395ed588`):
 
@@ -23,3 +23,5 @@ Producer findings: 14 deduplicated deficiencies in
 `projects/<lane>/FEEDBACK.md`). No upstream issue filed yet; no fix consumed.
 L2–L4, producer-fix consumption and performance qualification are next; see
 the roadmap and each lane's `PARITY.md`.
+
+Owner-approved next lanes: xcrdt, xical and xgeo. Begin their L0/L1 in parallel within existing worker limits. The original five still need external oracle qualification and producer feedback consumption; see the roadmap's review checkpoint.
