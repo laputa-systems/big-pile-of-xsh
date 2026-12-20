@@ -29,6 +29,24 @@ static const struct recurrence_case cases[] = {
      {1709537400, 1710743400, 1711953000}},
     {"daily_interval", "20240101T000000", "FREQ=DAILY;INTERVAL=3;COUNT=3", 3,
      {1704085200, 1704344400, 1704603600}},
+    {"monthly_31st", "20240131T120000", "FREQ=MONTHLY;COUNT=5", 5,
+     {1706720400, 1711900800, 1717171200, 1722441600, 1725120000}},
+    {"monthly_31st_interval2", "20240831T120000", "FREQ=MONTHLY;INTERVAL=2;COUNT=4", 4,
+     {1725120000, 1730390400, 1735664400, 1756659600}},
+    {"monthly_30th", "20240130T120000", "FREQ=MONTHLY;COUNT=4", 4,
+     {1706634000, 1711814400, 1714492800, 1717084800}},
+    {"monthly_nonleap_29th", "20230129T120000", "FREQ=MONTHLY;COUNT=4", 4,
+     {1675011600, 1680109200, 1682787600, 1685379600}},
+    {"monthly_leap_interval", "20240229T120000", "FREQ=MONTHLY;INTERVAL=12;COUNT=3", 3,
+     {1709226000, 1835456400, 1961686800}},
+    {"monthly_leap_century", "20960229T120000", "FREQ=MONTHLY;INTERVAL=12;COUNT=2", 2,
+     {3981373200, 4233747600}},
+    {"monthly_interval3", "20240115T090000", "FREQ=MONTHLY;INTERVAL=3;COUNT=4", 4,
+     {1705327200, 1713186000, 1721048400, 1728997200}},
+    {"monthly_spring_gap", "20240110T023000", "FREQ=MONTHLY;COUNT=4", 4,
+     {1704871800, 1707550200, 1710055800, 1712730600}},
+    {"monthly_fall_fold", "20240903T013000", "FREQ=MONTHLY;COUNT=4", 4,
+     {1725341400, 1727933400, 1730611800, 1733207400}},
 };
 
 struct observed {
@@ -92,7 +110,7 @@ int main(void) {
 
         icaltimezone *utc = icaltimezone_get_utc_timezone();
         struct icaltimetype start = icaltime_from_timet_with_zone(946684800, 0, utc);
-        struct icaltimetype end = icaltime_from_timet_with_zone(1893456000, 0, utc);
+        struct icaltimetype end = icaltime_from_timet_with_zone(4300000000, 0, utc);
         struct observed out = {item, 0, 0};
         icalcomponent_foreach_recurrence(event, start, end, collect, &out);
         icalcomponent_free(root);
