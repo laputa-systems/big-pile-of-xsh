@@ -164,3 +164,10 @@ test reject_nonfinite_coordinates {
   assert cell.lat_lng_to_cell(geo.LatLng(lat: nan, lng: 0.0), 0) is Err(.InvalidLatLng)
   assert cell.lat_lng_to_cell(geo.LatLng(lat: 0.0, lng: inf), 0) is Err(.InvalidLatLng)
 }
+
+test projection_rounds_at_face_radius_boundary {
+  for latitude in [54.06447398110965, 54.06447398110966] {
+    let g = geo.LatLng(lat: geo.degs_to_rads(latitude), lng: geo.degs_to_rads(60.17832409518123))
+    assert cell.lat_lng_to_cell(g, 0) is Ok(577058886628933631)
+  }
+}

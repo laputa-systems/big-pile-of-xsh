@@ -44,3 +44,10 @@ cmp "$TMPDIR/grid-expected" "$TMPDIR/grid-actual"
 ```
 
 The 225-point synthetic grid covers both poles, all four hemisphere quadrants and either side of the antimeridian; all 225 resolution-0 IDs matched H3 C. The dense 1-degree grid matched all 65,160 IDs. The ten distance pairs printed by `distances` cover zero, quarter-turn, pole-to-pole, antipodal, near-antimeridian and oblique cases; native radians, kilometers and meters agreed with H3 C within `1e-12` rad, `1e-9` km and `1e-6` m (worst observed differences under 6e-16 rad, 4e-12 km and 4e-9 m). `tests/geo_test.xsh` embeds twenty of the synthetic cells and all ten distance pairs, plus unsupported-resolution and nonfinite-coordinate regressions.
+
+For the edge probe, fix longitude at 60.17832409518123 degrees and
+vary latitude from 54.06447398110961 through 54.06447398110969 in
+steps of 1e-14 degrees. The original squared-chord sine calculation
+differed from H3 at the fifth and sixth points. Deriving the sine
+from the rounded cosine matches all nine on Darwin arm64. Other
+ties remain sensitive to the platform math library.

@@ -1,5 +1,8 @@
 ##! Spherical coordinates and great-circle distance.
 
+# Adapted from H3 latLng.c and constants.h, Copyright 2016-2023, 2026 Uber Technologies, Inc.
+# Apache-2.0, see LICENSE-H3 and NOTICE-H3.
+
 ## A latitude/longitude coordinate in radians, matching H3's LatLng convention.
 export type LatLng = {lat: Float, lng: Float}
 

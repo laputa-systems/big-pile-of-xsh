@@ -36,3 +36,14 @@ Foreign tools stay outside the production import path.
 
 See the [feedback index](docs/feedback-index.md) for reproductions and
 producer priorities. No upstream fix has been consumed.
+
+## License and provenance
+
+Original code is under the [MIT license](LICENSE). Each project's
+`reference.lock.json` records the reference revision and fixture sources.
+Development oracles retain their own licenses. The resolution-zero H3
+projection, coordinate constants and lookup tables are adapted from Uber's
+H3 under [Apache-2.0](projects/xgeo/LICENSE-H3). See the
+[H3 notice](projects/xgeo/NOTICE-H3). The pinned WebAssembly memory
+fixtures were generated from the Apache-2.0 WebAssembly specification
+tests as described in [Wasm parity](projects/xwasm/PARITY.md).
