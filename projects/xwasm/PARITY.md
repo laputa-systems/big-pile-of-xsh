@@ -24,9 +24,49 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
 | Module indices (types, funcs, bodies, exports, memory limits) | yes | done | `validate_add/sum/mem/div/spin` |
-| Stack-type discipline, control frames, block results | yes | partial | Five valid programs plus `tests/body_test.xsh`. Local reads still push an unknown type. |
-| Local/call/branch index checks | yes | partial | `unknown_local`, `unknown_function`, `unknown_label` cover out-of-range operands. Function-label branches remain open. |
-| Negative validation cases | yes | partial | Missing operands, extra results, missing end, missing memory and wrong store types. Bad type index remains open. |
+| Stack-type discipline, control frames, block results | yes | partial | Five valid programs plus `tests/body_test.xsh`. `local.get/set/tee` resolve parameter and declared-local types; `select` still pushes `Unknown` and control-frame checks remain partial. |
+| Local/call/branch index checks | yes | partial | `unknown_local`, `unknown_local_set`, `unknown_local_tee`, `unknown_local_declared_bound`, `unknown_function`, `unknown_label` cover out-of-range operands. Function-label branches remain open. |
+| Negative validation cases | yes | partial | Missing operands, extra results, missing end, missing memory, wrong store types and local type mismatches/underflows. Bad type index remains open. |
+
+Local validation resolves the function-type parameters first, then the body's
+declared locals. `local.get` pushes that concrete value type, `local.set`
+pops and requires it, and `local.tee` pops and pushes the same type back; all
+three still reject out-of-range indices. Positive and negative cases live in
+`tests/body_test.xsh` (`local_get_*`, `local_set_*`, `local_tee_*`,
+`local_param_and_declared_indices`, `unknown_local_set/tee/declared_bound`).
+
+Remaining validator limitations, unchanged by this slice: `select` still
+pushes `Unknown` regardless of operand types; `br`/`br_if` check label bounds
+and stack height but not target result types, and `br` clears the stack
+without unreachable polymorphism; `return` checks result count only, not
+types; branches targeting the implicit function label remain unsupported;
+`unreachable` code is not validated polymorphically; and bad type indices
+remain open. The interpreter still stores every `local.set`/`local.tee`
+value with an `I32` tag, so typed `i64`/`f32`/`f64` local execution is not
+claimed.
+
+Coordinator WABT comparison matrix for this slice (not run by this lane):
+use `wat2wasm --no-check` then `wasm-validate` at the pinned WABT revision.
+Expected valid:
+
+- `(module (func (param i32) (result i32) local.get 0))`
+- `(module (func (result i64) (local i64) i64.const 1 local.set 0 local.get 0))`
+- `(module (func (param i32) i32.const 1 local.set 0))`
+- `(module (func (local i64) i64.const 1 local.set 0))`
+- `(module (func (param i32) (result i32) i32.const 2 local.tee 0 local.get 0 i32.add))`
+- `(module (func (result i32) (local i32) i32.const 7 local.tee 0))`
+- `(module (func (param i32) (result i64) (local i64) i32.const 1 local.set 0 i64.const 2 local.set 1 local.get 1))`
+
+Expected invalid:
+
+- `(module (func (param i32) (result i64) local.get 0))`
+- `(module (func (result i32) (local i64) local.get 0))`
+- `(module (func (param i32) i64.const 1 local.set 0))`
+- `(module (func (local i64) i32.const 1 local.set 0))`
+- `(module (func (param i32) local.set 0))`
+- `(module (func (param i32) i64.const 1 local.tee 0 drop))`
+- `(module (func (param i32) local.tee 0 drop))`
+- `(module (func (param i32) local.get 1 drop))`
 
 For the store comparisons, build the same WABT revision below with targets
 `wat2wasm wasm-validate`. Run `wat2wasm --no-check case.wat -o case.wasm`

@@ -96,6 +96,16 @@ pure local_count(m: decode.WasmModule, func: Int) -> Int {
   m.types[ti].params.len() + m.bodies[func].locals.len()
 }
 
+pure local_type(m: decode.WasmModule, func: Int, idx: Int) -> decode.ValType {
+  let ti = m.func_types[func]
+  let params = m.types[ti].params
+  if idx < params.len() {
+    params[idx]
+  } else {
+    m.bodies[func].locals[idx - params.len()]
+  }
+}
+
 pure push(st: List[StackVal], v: StackVal) -> List[StackVal] {
   st + [v]
 }
@@ -271,16 +281,21 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
       decode.LocalGet(idx) => {
         let local_idx = idx
         if local_idx < 0 or local_idx >= local_count(m, func) { return Err(LocalIndex(local_idx)) }
-        stack = push(stack, Unknown)
+        let lt = local_type(m, func, local_idx)
+        stack = push(stack, Known(lt))
       }
       decode.LocalSet(idx) => {
         let local_idx = idx
         if local_idx < 0 or local_idx >= local_count(m, func) { return Err(LocalIndex(local_idx)) }
-        stack = pop_any(stack)?
+        let lt = local_type(m, func, local_idx)
+        stack = pop_expect(stack, lt)?
       }
       decode.LocalTee(idx) => {
         let local_idx = idx
         if local_idx < 0 or local_idx >= local_count(m, func) { return Err(LocalIndex(local_idx)) }
+        let lt = local_type(m, func, local_idx)
+        stack = pop_expect(stack, lt)?
+        stack = push(stack, Known(lt))
       }
       decode.GlobalGet(_) => return Err(Unsupported(35))
       decode.GlobalSet(_) => return Err(Unsupported(36))

@@ -12,6 +12,22 @@ pure check_body(code: List[decode.Instr]) -> Result[Unit, validate.ValidateError
   validate.validate_module(m)
 }
 
+pure check_typed_body(
+  params: List[decode.ValType],
+  results: List[decode.ValType],
+  locals: List[decode.ValType],
+  code: List[decode.Instr],
+) -> Result[Unit, validate.ValidateError] {
+  let m = decode.WasmModule(
+    types: [{params: params, results: results}],
+    func_types: [0],
+    memories: [],
+    exports: [],
+    bodies: [{locals: locals, instrs: code}],
+  )
+  validate.validate_module(m)
+}
+
 test empty_function {
   assert check_body([.End]) is Ok(_)
 }
@@ -22,6 +38,84 @@ test missing_add_operands {
 
 test unknown_local {
   assert check_body([.LocalGet(0), .End]) is Err(.LocalIndex(0))
+}
+
+test unknown_local_set {
+  assert check_body([.I32Const(0), .LocalSet(0), .End]) is Err(.LocalIndex(0))
+}
+
+test unknown_local_tee {
+  assert check_body([.I32Const(0), .LocalTee(0), .End]) is Err(.LocalIndex(0))
+}
+
+test unknown_local_declared_bound {
+  assert check_typed_body(
+    [.I32],
+    [],
+    [.I64],
+    [.I32Const(0), .LocalSet(0), .I64Const(0), .LocalSet(1), .LocalGet(2), .End],
+  ) is Err(.LocalIndex(2))
+}
+
+test local_get_parameter_type {
+  assert check_typed_body([.I32], [.I32], [], [.LocalGet(0), .End]) is Ok(_)
+}
+
+test local_get_declared_local_type {
+  assert check_typed_body([], [.I64], [.I64], [.I64Const(1), .LocalSet(0), .LocalGet(0), .End]) is Ok(_)
+}
+
+test local_set_parameter_type {
+  assert check_typed_body([.I32], [], [], [.I32Const(1), .LocalSet(0), .End]) is Ok(_)
+}
+
+test local_set_declared_local_type {
+  assert check_typed_body([], [], [.I64], [.I64Const(1), .LocalSet(0), .End]) is Ok(_)
+}
+
+test local_tee_parameter_type {
+  assert check_typed_body([.I32], [.I32], [], [.I32Const(2), .LocalTee(0), .LocalGet(0), .I32Add, .End]) is Ok(_)
+}
+
+test local_tee_declared_local_type {
+  assert check_typed_body([], [.I32], [.I32], [.I32Const(7), .LocalTee(0), .End]) is Ok(_)
+}
+
+test local_param_and_declared_indices {
+  assert check_typed_body(
+    [.I32],
+    [.I64],
+    [.I64],
+    [.I32Const(1), .LocalSet(0), .I64Const(2), .LocalSet(1), .LocalGet(1), .End],
+  ) is Ok(_)
+}
+
+test local_get_parameter_wrong_result {
+  assert check_typed_body([.I32], [.I64], [], [.LocalGet(0), .End]) is Err(.StackTypeMismatch)
+}
+
+test local_get_declared_wrong_result {
+  assert check_typed_body([], [.I32], [.I64], [.LocalGet(0), .End]) is Err(.StackTypeMismatch)
+}
+
+test local_set_parameter_wrong_type {
+  assert check_typed_body([.I32], [], [], [.I64Const(1), .LocalSet(0), .End]) is Err(.StackTypeMismatch)
+}
+
+test local_set_declared_wrong_type {
+  assert check_typed_body([], [], [.I64], [.I32Const(1), .LocalSet(0), .End]) is Err(.StackTypeMismatch)
+}
+
+test local_set_underflow {
+  assert check_typed_body([.I32], [], [], [.LocalSet(0), .End]) is Err(.StackUnderflow)
+}
+
+test local_tee_wrong_type {
+  assert check_typed_body([.I32], [], [], [.I64Const(1), .LocalTee(0), .Drop, .End]) is Err(.StackTypeMismatch)
+}
+
+test local_tee_underflow {
+  assert check_typed_body([.I32], [], [], [.LocalTee(0), .Drop, .End]) is Err(.StackUnderflow)
 }
 
 test unknown_function {
