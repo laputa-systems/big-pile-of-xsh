@@ -15,8 +15,8 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | # | Deficiency | Lanes | Class | Severity | Producer issue | Status |
 |---|------------|-------|-------|----------|---------------|--------|
 | FB-1 | No shift/bitwise operators on `Int`; `bit_and`/`bit_or` reject negatives | xarrow, xgrpc, xpg, xwasm | missing primitive | high | — | recorded, unfiled |
-| FB-2 | Integer pack rejects negatives. Unpack uses signed interpretation only at width 8 | xarrow, xgrpc, xpg, xwasm | missing primitive | high | — | recorded, unfiled |
-| FB-3 | No float pack / float→bits primitive (`unpack_float` only) | xarrow, xgrpc, xwasm | missing primitive | high | — | recorded, unfiled |
+| FB-2 | Integer pack rejects negatives. Unpack uses signed interpretation only at width 8 | xarrow, xgrpc, xpg, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | candidate tested downstream |
+| FB-3 | No float pack / float→bits primitive (`unpack_float` only) | xarrow, xgrpc, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | candidate tested downstream |
 | FB-4 | `UInt` exists. Full unsigned 64-bit wire range exceeds the `Int` result of `parse_uint` | xarrow, xgrpc, xwasm | semantic limitation | medium | — | recorded, unfiled |
 | FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | — | recorded, unfiled |
 | FB-6 | No task/channel/shared-mutable-state primitive (`par-map` only, captured writes rejected) | xnats | missing primitive | high | — | recorded, unfiled |
@@ -24,7 +24,7 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
 | FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | merged, release qualification pending |
 | FB-10 | Explicit call plus implicit invocation of main, top level runs once | xnats | usage | closed | — | withdrawn after control run |
-| FB-11 | Qualified enum pattern with two bindings | xgrpc, xwasm | tooling | medium | [XSH #931](https://github.com/laputa-systems/xsh/pull/931) | grammar and parser candidate passes |
+| FB-11 | Qualified enum pattern with two bindings | xgrpc, xwasm | tooling | medium | [XSH #931](https://github.com/laputa-systems/xsh/pull/931) | merged, release qualification pending |
 | FB-12 | `?`/`??` and error-family strictness friction; `with` requires `fs` effect | xnats, xpg, xwasm | tooling | low | — | recorded, unfiled |
 | FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | merged, release qualification pending |
 | FB-14 | Only `recv` lacks explicit timeout-0 poll wording. `accept` and EOF are documented | xnats | docs | medium | — | recorded, unfiled |
@@ -67,8 +67,7 @@ Both pairs report `parse.expected-token` at the comma in the pattern.
 Moving the enum into the script and removing qualification passes.
 Matching just `pair.Single(a)` with an `else` arm also passes.
 [XSH #364](https://github.com/laputa-systems/xsh/issues/364) concerned
-unqualified imported patterns. Confirm the intended syntax with the
-producer before filing. Constructor name collisions remain unverified.
+unqualified imported patterns. Constructor name collisions remain unverified.
 
 ## Producer comparison
 
