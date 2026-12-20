@@ -58,6 +58,8 @@ export pure validate_module(m: decode.WasmModule) -> Result[Unit, ValidateError]
 
     return Err(BadMemoryLimit) when m.memories[j].min > 65536
 
+    return Err(BadMemoryLimit) when m.memories[j].flags == 1 and m.memories[j].max > 65536
+
     j = j + 1
   }
 
