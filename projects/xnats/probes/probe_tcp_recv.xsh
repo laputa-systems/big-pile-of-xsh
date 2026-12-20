@@ -14,6 +14,7 @@ cli main probe() [net, error] -> Result[Int, Error] {
     Ok(data) => print "recv0 Ok len=${data.len()}"
     Err(e) => print "recv0 Err ${e.message}"
   }
+
   conn.close()?
   listener.close()?
   Ok(0)

@@ -1,29 +1,37 @@
 ##! Forward-assembled FlatBuffers builder and reader for Arrow metadata.
 ## FlatBuffers builder: an append-only byte list with a patch list for forward references.
 export type FbPatch = {pos: Int, target: Int}
+
 ## The builder state: byte list plus pending offset patches.
 export type FbBuilder = {buf: List[Int], patches: List[FbPatch], root_pos: Int}
+
 ## A finished FlatBuffer.
 export type Fb = {data: Bytes}
+
 ## A builder plus the position of the object just built.
 export type Built = {builder: FbBuilder, pos: Int}
+
 ## A placeholder slot plus its builder.
 export type Slot = {builder: FbBuilder, pos: Int}
+
 ## Create an empty builder.
 export pure fb_new() -> FbBuilder {
   FbBuilder(buf: [], patches: [], root_pos: -1)
 }
+
 ## Append one byte.
 export pure fb_byte(builder: FbBuilder, value: Int) -> FbBuilder {
   var b = builder
   b.buf += [value % 256]
   b
 }
+
 ## Append a little-endian u16.
 export pure fb_u16(builder: FbBuilder, value: Int) -> FbBuilder {
   var b = fb_byte(builder, value % 256)
   fb_byte(b, value / 256)
 }
+
 ## Append a little-endian u32.
 export pure fb_u32(builder: FbBuilder, value: Int) -> FbBuilder {
   var b = fb_byte(builder, value % 256)
@@ -33,10 +41,12 @@ export pure fb_u32(builder: FbBuilder, value: Int) -> FbBuilder {
   b = fb_byte(b, v2 % 256)
   fb_byte(b, value / 16777216)
 }
+
 ## Append a little-endian i32.
 export pure fb_i32(builder: FbBuilder, value: Int) -> FbBuilder {
   fb_u32(builder, (value + 4294967296) % 4294967296)
 }
+
 ## Append a little-endian i64.
 export pure fb_i64(builder: FbBuilder, value: Int) -> FbBuilder {
   var b = builder
@@ -48,32 +58,39 @@ export pure fb_i64(builder: FbBuilder, value: Int) -> FbBuilder {
     v = v / 256
     i = i + 1
   }
+
   b
 }
+
 ## Append padding zeros until the position is a multiple of align.
 export pure fb_align(builder: FbBuilder, align: Int) -> FbBuilder {
   var b = builder
   while b.buf.len() % align != 0 {
     b = fb_byte(b, 0)
   }
+
   b
 }
+
 ## Append a uoffset placeholder (value 0) and return its slot position.
 ## Patch it later with fb_patch once the target object exists after the slot.
 export pure fb_placeholder(builder: FbBuilder) -> Slot {
   let b = fb_u32(builder, 0)
   {builder: b, pos: b.buf.len() - 4}
 }
+
 ## Record a patch fixing a placeholder slot to point at target.
 export pure fb_patch(builder: FbBuilder, slot: Int, target: Int) -> FbBuilder {
   var b = builder
   b.patches += [FbPatch(pos: slot, target: target)]
   b
 }
+
 ## Reserve the 4-byte root offset at buffer start.
 export pure fb_reserve_root(builder: FbBuilder) -> FbBuilder {
   fb_u32(builder, 0)
 }
+
 ## Patch the soffset at table_pos to point at vtable_pos.
 export pure fb_set_soff(builder: FbBuilder, table_pos: Int, vtable_pos: Int) -> FbBuilder {
   var b = builder
@@ -87,6 +104,7 @@ export pure fb_set_soff(builder: FbBuilder, table_pos: Int, vtable_pos: Int) -> 
   b.buf[table_pos + 3] = v / 16777216
   b
 }
+
 ## Write a vtable at the current position; returns the builder and vtable position.
 export pure fb_write_vtable(builder: FbBuilder, object_size: Int, offsets: List[Int]) -> Slot {
   let b = fb_align(builder, 2)
@@ -98,12 +116,15 @@ export pure fb_write_vtable(builder: FbBuilder, object_size: Int, offsets: List[
     next = fb_u16(next, offsets[i])
     i = i + 1
   }
+
   Slot(builder: next, pos: pos)
 }
+
 ## Append an inline i16 (for union type discriminators).
 export pure fb_i16(builder: FbBuilder, value: Int) -> FbBuilder {
   fb_u16(builder, (value + 65536) % 65536)
 }
+
 ## Read a little-endian u16 at offset.
 export pure fb_read_u16(data: Bytes, offset: Int) -> Result[Int, Error] {
   let b0 = data.byte_at(offset)
@@ -114,6 +135,7 @@ export pure fb_read_u16(data: Bytes, offset: Int) -> Result[Int, Error] {
     Ok((b0 ?? 0) + (b1 ?? 0) * 256)
   }
 }
+
 ## Read a little-endian u32 at offset.
 export pure fb_read_u32(data: Bytes, offset: Int) -> Result[Int, Error] {
   let b0 = data.byte_at(offset)
@@ -126,6 +148,7 @@ export pure fb_read_u32(data: Bytes, offset: Int) -> Result[Int, Error] {
     Ok((b0 ?? 0) + (b1 ?? 0) * 256 + (b2 ?? 0) * 65536 + (b3 ?? 0) * 16777216)
   }
 }
+
 ## Read a little-endian i32 at offset.
 export pure fb_read_i32(data: Bytes, offset: Int) -> Result[Int, Error] {
   let v = fb_read_u32(data, offset)?
@@ -135,6 +158,7 @@ export pure fb_read_i32(data: Bytes, offset: Int) -> Result[Int, Error] {
     Ok(v)
   }
 }
+
 ## Read a little-endian i64 at offset.
 export pure fb_read_i64(data: Bytes, offset: Int) -> Result[Int, Error] {
   var low = 0
@@ -145,10 +169,12 @@ export pure fb_read_i64(data: Bytes, offset: Int) -> Result[Int, Error] {
     if b == null {
       return Err(error.failure("flatbuffer i64 out of range"))
     }
+
     low = low + (b ?? 0) * place
     place = place * 256
     i = i + 1
   }
+
   let top = data.byte_at(offset + 7)
   if top == null {
     Err(error.failure("flatbuffer i64 out of range"))
@@ -158,6 +184,7 @@ export pure fb_read_i64(data: Bytes, offset: Int) -> Result[Int, Error] {
     Ok(low + (top ?? 0) * 72057594037927936)
   }
 }
+
 ## Read a little-endian i16 at offset.
 export pure fb_read_i16(data: Bytes, offset: Int) -> Result[Int, Error] {
   let v = fb_read_u16(data, offset)?
@@ -167,6 +194,7 @@ export pure fb_read_i16(data: Bytes, offset: Int) -> Result[Int, Error] {
     Ok(v)
   }
 }
+
 ## Read a little-endian byte as a signed value.
 export pure fb_read_i8(data: Bytes, offset: Int) -> Result[Int, Error] {
   let b = data.byte_at(offset)
@@ -178,20 +206,24 @@ export pure fb_read_i8(data: Bytes, offset: Int) -> Result[Int, Error] {
     Ok(b ?? 0)
   }
 }
+
 ## Resolve a uoffset at pos: returns the absolute target position.
 export pure fb_resolve(data: Bytes, pos: Int) -> Result[Int, Error] {
   let delta = fb_read_u32(data, pos)?
   Ok(pos + delta)
 }
+
 ## Resolve a soffset at pos: returns the absolute target position.
 export pure fb_resolve_soff(data: Bytes, pos: Int) -> Result[Int, Error] {
   let delta = fb_read_i32(data, pos)?
   Ok(pos - delta)
 }
+
 ## Read the root table position from the buffer start.
 export pure fb_root(data: Bytes) -> Result[Int, Error] {
   fb_read_u32(data, 0)
 }
+
 ## Read a table field: returns Ok(null) when absent, Ok(some target) when present.
 export pure fb_table_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int?, Error] {
   let vtable_pos = fb_resolve_soff(data, table_pos)?
@@ -199,12 +231,15 @@ export pure fb_table_field(data: Bytes, table_pos: Int, field_id: Int) -> Result
   if vtable_size < 4 + field_id * 2 + 2 {
     return Ok(null)
   }
+
   let offset = fb_read_u16(data, vtable_pos + 4 + field_id * 2)?
   if offset == 0 {
     return Ok(null)
   }
+
   Ok(table_pos + offset)
 }
+
 ## Read a uoffset field: returns Ok(null) when absent, else the target position.
 export pure fb_uoffset_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int?, Error] {
   let slot = fb_table_field(data, table_pos, field_id)?
@@ -215,6 +250,7 @@ export pure fb_uoffset_field(data: Bytes, table_pos: Int, field_id: Int) -> Resu
     fb_resolve(data, pos)
   }
 }
+
 ## Read a string field.
 export pure fb_string_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Str?, Error] {
   let target = fb_uoffset_field(data, table_pos, field_id)?
@@ -228,10 +264,12 @@ export pure fb_string_field(data: Bytes, table_pos: Int, field_id: Int) -> Resul
     if end > data.len() {
       return Err(error.failure("flatbuffer string overruns buffer"))
     }
+
     let raw = data[start..end]
     Ok(raw.utf8()?)
   }
 }
+
 ## Read a bool field with default false.
 export pure fb_bool_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Bool, Error] {
   let slot = fb_table_field(data, table_pos, field_id)?
@@ -242,6 +280,7 @@ export pure fb_bool_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[
     Ok(b != null and (b ?? 0) != 0)
   }
 }
+
 ## Read an i32 field with default 0.
 export pure fb_i32_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int, Error] {
   let slot = fb_table_field(data, table_pos, field_id)?
@@ -251,6 +290,7 @@ export pure fb_i32_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[I
     fb_read_i32(data, slot ?? 0)
   }
 }
+
 ## Read an i64 field with default 0.
 export pure fb_i64_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int, Error] {
   let slot = fb_table_field(data, table_pos, field_id)?
@@ -260,6 +300,7 @@ export pure fb_i64_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[I
     fb_read_i64(data, slot ?? 0)
   }
 }
+
 ## Read an i16 field with default 0.
 export pure fb_i16_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int, Error] {
   let slot = fb_table_field(data, table_pos, field_id)?
@@ -269,14 +310,17 @@ export pure fb_i16_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[I
     fb_read_i16(data, slot ?? 0)
   }
 }
+
 ## Read a vector length at a resolved vector position.
 export pure fb_vector_len(data: Bytes, vector_pos: Int) -> Result[Int, Error] {
   fb_read_u32(data, vector_pos)
 }
+
 ## Element position within a vector of fixed-width elements.
 export pure fb_vector_elem(vector_pos: Int, index: Int, elem_size: Int) -> Int {
   vector_pos + 4 + index * elem_size
 }
+
 ## Finish a builder: resolve all offset patches and emit Bytes.
 export pure fb_finish(builder: FbBuilder) -> Result[Bytes, Error] {
   var buf = builder.buf
@@ -287,6 +331,7 @@ export pure fb_finish(builder: FbBuilder) -> Result[Bytes, Error] {
     if delta <= 0 or delta > 4294967295 {
       return Err(error.failure("flatbuffer offset patch invalid"))
     }
+
     buf[patch.pos] = delta % 256
     var d1 = delta / 256
     buf[patch.pos + 1] = d1 % 256
@@ -295,5 +340,6 @@ export pure fb_finish(builder: FbBuilder) -> Result[Bytes, Error] {
     buf[patch.pos + 3] = delta / 16777216
     i = i + 1
   }
+
   bytes.from_ints(buf)
 }

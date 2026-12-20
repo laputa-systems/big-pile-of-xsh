@@ -75,10 +75,12 @@ test float_roundtrips {
     let packed = wire.float_to_fixed64(value)?
     assert wire.fixed64_to_float(packed.hi, packed.lo)? == value
   }
+
   for value in [1.0, 1.5, -1.5, 300.0, 0.5, 2.0] {
     let bits32 = wire.float_to_fixed32(value)?
     assert wire.fixed32_to_float(bits32)? == value
   }
+
   let nan = wire.float_to_fixed64(0.0 / 0.0)?
   assert wire.fixed64_to_float(nan.hi, nan.lo)? != wire.fixed64_to_float(nan.hi, nan.lo)?
   let inf = wire.float_to_fixed64(1.0 / 0.0)?
@@ -92,10 +94,12 @@ test zigzag_roundtrips {
     let z = wire.zigzag32_encode(value)?
     assert wire.zigzag32(z.hi, z.lo)? == value
   }
+
   for value in [-9223372036854775807, -2, -1, 0, 1, 2, 9223372036854775807] {
     let z = wire.zigzag64_encode(value)?
     assert wire.zigzag64(z.hi, z.lo)? == value
   }
+
   assert wire.zigzag32_encode(2147483648) is Err(_)
 }
 

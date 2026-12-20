@@ -1,0 +1,529 @@
+##! Schema-driven protobuf message codec built on xgrpc.wire.
+
+use bytes
+use xgrpc.wire
+
+## Why a message could not be encoded or decoded.
+export error MessageError =
+  Wire(error: wire.WireError) |
+  TypeMismatch(field: Str) |
+  BadPacked(field: Str) |
+  WrongWireType(field: Str, expected: Int, actual: Int) |
+  Unsupported(kind: Str) |
+  DuplicateSingular(field: Str)
+
+## One scalar kind. `enum` and `message` use the field's `type_name`.
+export enum Kind {
+    Int32,
+    Int64,
+    UInt32,
+    UInt64,
+    Sint32,
+    Sint64,
+    Fixed32,
+    Fixed64,
+    Sfixed32,
+    Sfixed64,
+    F32,
+    F64,
+    Boolean,
+    StrKind,
+    BytesKind,
+    EnumKind,
+    Nested,
+}
+
+## One field descriptor.
+export type FieldDesc = {
+  number: Int,
+  name: Str,
+  kind: Kind,
+  repeated: Bool = false,
+  packed: Bool = false,
+  type_name: Str = "",
+}
+
+## A message schema: its name and fields in declaration order.
+export type Schema = {name: Str, fields: List[FieldDesc]}
+
+## One typed field value.
+export enum Value {
+    Number(Int),
+    Unsigned(Int, Int),
+    Real(Float),
+    Flag(Bool),
+    Text(Str),
+    Blob(Bytes),
+    EnumValue(Int),
+    Message(Bytes),
+    Repeated(List[Value]),
+}
+
+## One decoded field entry.
+export type Entry = {field: FieldDesc, value: Value}
+
+## A decoded message: one entry per present field, plus unknown fields.
+export type Decoded = {schema: Schema, values: List[Entry], unknown: List[wire.Field]}
+
+pure lift_wire(error: wire.WireError) -> MessageError {
+  .Wire(error:)
+}
+
+pure lift_bytes(result: Result[Bytes, wire.WireError]) -> Result[Bytes, MessageError] {
+  match result {
+    Ok(v) => Ok(v)
+    Err(e) => Err(lift_wire(e))
+  }
+}
+
+pure lift_int(result: Result[Int, wire.WireError]) -> Result[Int, MessageError] {
+  match result {
+    Ok(v) => Ok(v)
+    Err(e) => Err(lift_wire(e))
+  }
+}
+
+pure lift_float(result: Result[Float, wire.WireError]) -> Result[Float, MessageError] {
+  match result {
+    Ok(v) => Ok(v)
+    Err(e) => Err(lift_wire(e))
+  }
+}
+
+pure lift_pair(result: Result[wire.ZigzagPair, wire.WireError]) -> Result[wire.ZigzagPair, MessageError] {
+  match result {
+    Ok(v) => Ok(v)
+    Err(e) => Err(lift_wire(e))
+  }
+}
+
+pure lift_fields(result: Result[List[wire.Field], wire.WireError]) -> Result[List[wire.Field], MessageError] {
+  match result {
+    Ok(v) => Ok(v)
+    Err(e) => Err(lift_wire(e))
+  }
+}
+
+## The canonical empty message value (no fields set).
+export pure empty(schema: Schema) -> Decoded {
+  Decoded(schema:, values: [], unknown: [])
+}
+
+## Find a field descriptor by number.
+export pure find_field(schema: Schema, number: Int) -> FieldDesc? {
+  for field in schema.fields {
+    if field.number == number { return field }
+  }
+
+  null
+}
+
+## Encode one scalar value (non-repeated, non-message) as a field.
+export pure encode_scalar(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match field.kind {
+    Int32 => encode_int32(field, value)
+    Int64 => encode_int64(field, value)
+    UInt32 => encode_uint32(field, value)
+    UInt64 => encode_uint64(field, value)
+    Sint32 => encode_sint32(field, value)
+    Sint64 => encode_sint64(field, value)
+    Fixed32 => encode_fixed32(field, value)
+    Fixed64 => encode_fixed64(field, value)
+    Sfixed32 => encode_sfixed32(field, value)
+    Sfixed64 => encode_sfixed64(field, value)
+    F32 => encode_float(field, value)
+    F64 => encode_double(field, value)
+    Boolean => encode_bool(field, value)
+    StrKind => encode_string(field, value)
+    BytesKind => encode_bytes(field, value)
+    EnumKind => encode_enum(field, value)
+    Nested => Err(.Unsupported(kind: "message"))
+  }
+}
+
+## Encode a message from its entries in schema order.
+export pure encode(schema: Schema, entries: List[Entry]) -> Result[Bytes, MessageError] {
+  var out: List[Bytes] = []
+  for entry in entries {
+    out += [encode_one(entry.field, entry.value)?]
+  }
+
+  Ok(bytes.concat(out))
+}
+
+pure encode_one(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  if field.kind == Nested {
+    return match value {
+      Message(payload) => lift_bytes(wire.encode_length_delimited(field.number, payload)),
+      else => Err(.TypeMismatch(field: field.name)),
+    }
+  }
+
+  if field.repeated {
+    if value is Repeated(_) {
+      return match value {
+        Repeated(items) => encode_repeated(field, items),
+        else => Err(.TypeMismatch(field: field.name)),
+      }
+    }
+
+    return encode_scalar(field, value)
+  }
+
+  encode_scalar(field, value)
+}
+
+pure encode_repeated(field: FieldDesc, items: List[Value]) -> Result[Bytes, MessageError] {
+  if field.packed {
+    return encode_packed(field, items)
+  }
+
+  var out: List[Bytes] = []
+  for item in items { out += [encode_scalar(field, item)?] }
+  Ok(bytes.concat(out))
+}
+
+pure encode_packed(field: FieldDesc, items: List[Value]) -> Result[Bytes, MessageError] {
+  var body: List[Bytes] = []
+  for item in items {
+    body += [encode_scalar_body(field, item)?]
+  }
+
+  lift_bytes(wire.encode_length_delimited(field.number, bytes.concat(body)))
+}
+
+pure encode_scalar_body(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  let full = encode_scalar(field, value)?
+  let tag_size = lift_bytes(wire.encode_tag(field.number, expected_wire(field.kind)))?.len()
+  Ok(full.slice(tag_size, full.len() - tag_size))
+}
+
+pure expected_wire(kind: Kind) -> Int {
+  match kind {
+    Fixed64 | Sfixed64 | F64 => 1
+    Fixed32 | Sfixed32 | F32 => 5
+    StrKind | BytesKind | Nested => 2
+    else => 0
+  }
+}
+
+pure encode_int32(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Number(n) => lift_bytes(wire.encode_int32_field(field.number, n))
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_int64(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Number(n) => lift_bytes(wire.encode_int64_field(field.number, n))
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_uint32(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Unsigned(hi, lo) => {
+      if hi != 0 { return Err(.Wire(error: .Overflow())) }
+      lift_bytes(wire.encode_uint32_field(field.number, lo))
+    }
+    Number(n) => lift_bytes(wire.encode_uint32_field(field.number, n))
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_uint64(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Unsigned(hi, lo) => lift_bytes(wire.encode_uint64_field(field.number, hi, lo))
+    Number(n) => {
+      if n < 0 { return Err(.Wire(error: .Overflow())) }
+      lift_bytes(wire.encode_uint64_field(field.number, n / 4294967296, n % 4294967296))
+    }
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_sint32(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Number(n) => {
+      let z = lift_pair(wire.zigzag32_encode(n))?
+      lift_bytes(wire.encode_varint_field(field.number, z.hi, z.lo))
+    }
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_sint64(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Number(n) => {
+      let z = lift_pair(wire.zigzag64_encode(n))?
+      lift_bytes(wire.encode_varint_field(field.number, z.hi, z.lo))
+    }
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_fixed32(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Unsigned(hi, lo) => {
+      if hi != 0 { return Err(.Wire(error: .Overflow())) }
+      lift_bytes(wire.encode_fixed32(field.number, lo))
+    }
+    Number(n) => lift_bytes(wire.encode_fixed32(field.number, n))
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_fixed64(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Unsigned(hi, lo) => lift_bytes(wire.encode_fixed64(field.number, hi, lo))
+    Number(n) => {
+      if n < 0 { return Err(.Wire(error: .Overflow())) }
+      lift_bytes(wire.encode_fixed64(field.number, n / 4294967296, n % 4294967296))
+    }
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_sfixed32(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Number(n) => {
+      if n < -2147483648 or n > 2147483647 { return Err(.Wire(error: .Overflow())) }
+      if n < 0 {
+        lift_bytes(wire.encode_fixed32(field.number, n + 4294967296))
+      } else {
+        lift_bytes(wire.encode_fixed32(field.number, n))
+      }
+    }
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_sfixed64(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Number(n) => {
+      if n < 0 {
+        var lo = n % 4294967296
+        if lo < 0 { lo += 4294967296 }
+        lift_bytes(wire.encode_fixed64(field.number, 4294967295, lo))
+      } else {
+        lift_bytes(wire.encode_fixed64(field.number, n / 4294967296, n % 4294967296))
+      }
+    }
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_float(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Real(f) => {
+      let bits = lift_int(wire.float_to_fixed32(f))?
+      lift_bytes(wire.encode_fixed32(field.number, bits))
+    }
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_double(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Real(f) => {
+      let pair = lift_pair(wire.float_to_fixed64(f))?
+      lift_bytes(wire.encode_fixed64(field.number, pair.hi, pair.lo))
+    }
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_bool(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Flag(b) => lift_bytes(wire.encode_bool_field(field.number, b))
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_string(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Text(s) => lift_bytes(wire.encode_length_delimited(field.number, bytes.from_text(s)))
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_bytes(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    Blob(b) => lift_bytes(wire.encode_length_delimited(field.number, b))
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+pure encode_enum(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+  match value {
+    EnumValue(n) => lift_bytes(wire.encode_enum_field(field.number, n))
+    Number(n) => lift_bytes(wire.encode_enum_field(field.number, n))
+    else => Err(.TypeMismatch(field: field.name))
+  }
+}
+
+## Decode a message from wire bytes against a schema.
+export pure decode(schema: Schema, data: Bytes) -> Result[Decoded, MessageError] {
+  let fields = lift_fields(wire.decode_all(data))?
+  var values: List[Entry] = []
+  var unknown: List[wire.Field] = []
+  var seen: List[Int] = []
+  for raw in fields {
+    if let desc = find_field(schema, raw.number) {
+      if ! desc.repeated and raw.number in seen {
+        return Err(.DuplicateSingular(field: desc.name))
+      }
+
+      seen += [raw.number]
+      let decoded = decode_field_value(desc, raw)?
+      values += [Entry(field: desc, value: decoded)]
+    } else {
+      unknown += [raw]
+    }
+  }
+
+  Ok(Decoded(schema:, values:, unknown:))
+}
+
+pure decode_field_value(field: FieldDesc, raw: wire.Field) -> Result[Value, MessageError] {
+  let wire_type = wire.wire_type_of(raw.wire)
+  if field.repeated and field.packed and wire_type == 2 {
+    return decode_packed(field, raw)
+  }
+
+  if wire_type != expected_wire(field.kind) {
+    return Err(.WrongWireType(field: field.name, expected: expected_wire(field.kind), actual: wire_type))
+  }
+
+  decode_scalar(field, raw)
+}
+
+pure decode_packed(field: FieldDesc, raw: wire.Field) -> Result[Value, MessageError] {
+  if let payload = wire.payload_of(raw.wire) {
+    var items: List[Value] = []
+    var offset = 0
+    while offset < payload.len() {
+      let next = lift_varint(wire.decode_varint(payload.slice(offset, payload.len() - offset)))?
+      items += [decode_packed_scalar(field, next)?]
+      offset += next.size
+    }
+
+    return Ok(Repeated(items))
+  }
+
+  Err(.BadPacked(field: field.name))
+}
+
+pure lift_varint(result: Result[wire.VarintResult, wire.WireError]) -> Result[wire.VarintResult, MessageError] {
+  match result {
+    Ok(v) => Ok(v)
+    Err(e) => Err(lift_wire(e))
+  }
+}
+
+pure decode_packed_scalar(field: FieldDesc, v: wire.VarintResult) -> Result[Value, MessageError] {
+  match field.kind {
+    Int32 => Ok(Number(lift_int(wire.varint_to_int32(v.hi, v.lo))?))
+    Int64 => Ok(Number(lift_int(wire.varint_to_int64(v.hi, v.lo))?))
+    UInt32 => Ok(Unsigned(0, uint32_bits(wire.ZigzagPair(hi: v.hi, lo: v.lo))?))
+    UInt64 => Ok(Unsigned(v.hi, v.lo))
+    Sint32 => Ok(Number(lift_int(wire.zigzag32(v.hi, v.lo))?))
+    Sint64 => Ok(Number(lift_int(wire.zigzag64(v.hi, v.lo))?))
+    Boolean => Ok(Flag(v.lo != 0))
+    EnumKind => Ok(EnumValue(lift_int(wire.varint_to_int32(v.hi, v.lo))?))
+    else => Err(.BadPacked(field: field.name))
+  }
+}
+
+pure uint32_bits(v: wire.ZigzagPair) -> Result[Int, MessageError] {
+  if v.hi != 0 { return Err(.Wire(error: .Overflow())) }
+  Ok(v.lo)
+}
+
+pure decode_scalar(field: FieldDesc, raw: wire.Field) -> Result[Value, MessageError] {
+  match field.kind {
+    Int32 => {
+      let v = wire_pair(raw)?
+      Ok(Number(lift_int(wire.varint_to_int32(v.hi, v.lo))?))
+    }
+    Int64 => {
+      let v = wire_pair(raw)?
+      Ok(Number(lift_int(wire.varint_to_int64(v.hi, v.lo))?))
+    }
+    UInt32 => {
+      let v = wire_pair(raw)?
+      Ok(Unsigned(0, uint32_bits(v)?))
+    }
+    UInt64 => {
+      let v = wire_pair(raw)?
+      Ok(Unsigned(v.hi, v.lo))
+    }
+    Sint32 => {
+      let v = wire_pair(raw)?
+      Ok(Number(lift_int(wire.zigzag32(v.hi, v.lo))?))
+    }
+    Sint64 => {
+      let v = wire_pair(raw)?
+      Ok(Number(lift_int(wire.zigzag64(v.hi, v.lo))?))
+    }
+    Fixed32 => Ok(Unsigned(0, fixed32_bits(raw)?))
+    Fixed64 => {
+      let pair = fixed64_pair(raw)?
+      Ok(Unsigned(pair.hi, pair.lo))
+    }
+    Sfixed32 => {
+      let bits = fixed32_bits(raw)?
+      if bits >= 2147483648 { Ok(Number(bits - 4294967296)) } else { Ok(Number(bits)) }
+    }
+    Sfixed64 => {
+      let pair = fixed64_pair(raw)?
+      Ok(Number(lift_int(wire.varint_to_int64(pair.hi, pair.lo))?))
+    }
+    F32 => {
+      let bits = fixed32_bits(raw)?
+      Ok(Real(lift_float(wire.fixed32_to_float(bits))?))
+    }
+    F64 => {
+      let pair = fixed64_pair(raw)?
+      Ok(Real(lift_float(wire.fixed64_to_float(pair.hi, pair.lo))?))
+    }
+    Boolean => {
+      let v = wire_pair(raw)?
+      Ok(Flag(v.lo != 0))
+    }
+    StrKind => {
+      let payload = payload_bytes(raw)?
+      match payload.utf8() {
+        Ok(s) => Ok(Text(s))
+        else => Err(.Wire(error: .BadUtf8()))
+      }
+    }
+    BytesKind => Ok(Blob(payload_bytes(raw)?))
+    EnumKind => {
+      let v = wire_pair(raw)?
+      Ok(EnumValue(lift_int(wire.varint_to_int32(v.hi, v.lo))?))
+    }
+    Nested => Ok(Message(payload_bytes(raw)?))
+  }
+}
+
+pure wire_pair(raw: wire.Field) -> Result[wire.ZigzagPair, MessageError] {
+  if let pair = wire.varint_pair_of(raw.wire) { return Ok(pair) }
+  Err(.WrongWireType(field: "", expected: 0, actual: wire.wire_type_of(raw.wire)))
+}
+
+pure fixed32_bits(raw: wire.Field) -> Result[Int, MessageError] {
+  if let bits = wire.fixed32_bits_of(raw.wire) { return Ok(bits) }
+  Err(.WrongWireType(field: "", expected: 5, actual: wire.wire_type_of(raw.wire)))
+}
+
+pure fixed64_pair(raw: wire.Field) -> Result[wire.ZigzagPair, MessageError] {
+  if let pair = wire.fixed64_pair_of(raw.wire) { return Ok(pair) }
+  Err(.WrongWireType(field: "", expected: 1, actual: wire.wire_type_of(raw.wire)))
+}
+
+pure payload_bytes(raw: wire.Field) -> Result[Bytes, MessageError] {
+  if let data = wire.payload_of(raw.wire) { return Ok(data) }
+  Err(.WrongWireType(field: "", expected: 2, actual: wire.wire_type_of(raw.wire)))
+}

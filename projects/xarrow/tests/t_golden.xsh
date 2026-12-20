@@ -1,5 +1,6 @@
 use src.ipc
 use src.types
+
 test golden_stream_matches_fixture {
   let fields = [
     types.Field(name: "id", kind: types.Int32, nullable: true),

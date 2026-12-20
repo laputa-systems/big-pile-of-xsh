@@ -9,6 +9,7 @@ cli main probe() [net, error] -> Result[Int, Error] {
     Ok(_) => print "accept0 ok"
     Err(e) => print "accept0 err ${e.message}"
   }
+
   listener.close()?
   Ok(0)
 }
