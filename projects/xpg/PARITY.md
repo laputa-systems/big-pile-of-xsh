@@ -1,11 +1,30 @@
 # xpg parity ledger
 
 Frozen at L0/L1, 2026-12-20. Pins in `reference.lock.json`.
-Interoperability against a real PostgreSQL server is
-**unproven** — no server binary was available on this host
-(see `reference.lock.json` blockers). All evidence below is
-against `src/mock_server.xsh`, an independent wire-protocol
-implementation sharing no code with `src/pg.xsh`.
+PostgreSQL 16.16 real-server evidence covers startup, simple query,
+NULL and syntax-error recovery only. Other evidence below is against
+`src/mock_server.xsh`, which shares no code with `src/pg.xsh`.
+
+## Real-server check
+
+On 2026-12-20 the locally cached `postgres:16-alpine` image with ID
+`sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585`
+ran PostgreSQL 16.16 with a fresh disposable data directory and trust
+authentication. The host port was bound to loopback and selected by Docker.
+`xsh tests/postgres_check.xsh PORT` passed: `SELECT 1, NULL`, SQLSTATE
+42601, and `SELECT 2` on the same connection. This is not the pinned
+PostgreSQL tip; the rest of L1 remains unqualified against a real server.
+To reproduce from the lane root with that cached image:
+
+```sh
+docker run -d --rm --name xpg-check -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_USER=xpg -e POSTGRES_DB=postgres -p 127.0.0.1::5432 postgres@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
+docker port xpg-check 5432/tcp
+xsh tests/postgres_check.xsh PORT
+docker stop xpg-check
+```
+
+Wait for the server to become ready before running the check. The startup
+packet regression also runs in the ordinary `xsh ../../dev/test.xsh` suite.
 
 ## L1 denominator (implemented and tested)
 
@@ -50,8 +69,7 @@ before being marked done; none is silently claimed.
 ## Denominator changes
 
 - 2026-12-20 (L0): frozen L1 as above after probing XSH socket
-  and binary APIs. Real-server comparison deferred because no
-  PostgreSQL binary is available locally (see lock).
+  and binary APIs. Real-server comparison was initially deferred.
 - 2026-12-20 (L1): `error_then_recover` required draining the
   post-error `ReadyForQuery`; this was a client bug found by
   the mock, fixed in `pg.xsh::query`. No denominator change.

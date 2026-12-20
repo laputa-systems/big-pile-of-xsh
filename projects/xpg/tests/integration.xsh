@@ -241,3 +241,7 @@ test protocol_constants_and_wire_bounds {
   assert pg.text_to_int("-42")? == -42
   assert pg.text_to_int("42x") is Err(_)
 }
+
+test startup_parameters_are_terminated {
+  assert pg.startup_message("xpg", "postgres")?.hex() == "0000002400030000757365720078706700646174616261736500706f7374677265730000"
+}

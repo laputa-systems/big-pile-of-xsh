@@ -6,13 +6,9 @@ password), simple `Query`, text-format results, error
 propagation, and clean `Terminate` — all against a mock backend
 that speaks the wire protocol on loopback.
 
-**Interoperability status: UNPROVEN against a real PostgreSQL
-server.** No `initdb`/`postgres`/`psql` binary exists on this
-host (no Homebrew postgres install or cached bottle; see
-`PARITY.md` and `reference.lock.json`). The slice is validated
-against `src/mock_server.xsh`, an independent second
-implementation of the framing that shares no code with the
-client. Do not claim real-server parity from these tests.
+**Interoperability status:** simple query, NULL and error recovery
+passed against a disposable PostgreSQL 16.16 server. Other L1
+features remain mock-only; see `PARITY.md`.
 
 ## Layout
 
@@ -20,7 +16,8 @@ client. Do not claim real-server parity from these tests.
 | --- | --- |
 | `src/pg.xsh` | Client library: wire codec, `connect`, `query`, `close`, typed text converters. |
 | `src/mock_server.xsh` | Dev-only mock backend: canned synthetic replies, `AuthenticationOk` only, `SELECT auth_md5` sentinel that requests MD5. |
-| `tests/integration.xsh` | 10 native tests; each spawns a fresh mock on `127.0.0.1:0`, waits for its port file, exercises the client, then kills/reaps the server. |
+| `tests/integration.xsh` | Native protocol and mock-backed tests. |
+| `tests/postgres_check.xsh` | Scoped real-server check against a disposable trust-authenticated server. |
 | `xsht-config.ini` | `module_path = .` so `use src.pg` resolves from the lane root. |
 
 ## Usage
