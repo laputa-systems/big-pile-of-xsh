@@ -37,6 +37,10 @@ both fail the standalone FB-9 and FB-13 checks linked above. Run
 and XSH_PREPARED_CACHE=off. FB-9 reports `compact.indexed-build`.
 Rebinding the index before subscripting passes. FB-13 reports
 `check.local-inference` with `Build(RecoveryType)` and type mismatches.
+On the relocated `ac26242` archive, the later Linux arm64 pair passed
+`xsht check .`, `xsht lint .` and all 268 tests with networking disabled
+outside loopback. Buildlib verifies the repository pin, so this separate
+compatibility result does not qualify a new pin.
 This comparison tests released binaries only. Neither result establishes
 the behavior of producer head.
 

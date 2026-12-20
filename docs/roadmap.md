@@ -2,11 +2,11 @@
 
 ## Status
 
-**Tier 2, owner-authorized eight-lane dogfood campaign, 2026-12-20.** At `cf55816`, macOS arm64 and a clean relocated Linux arm64 musl checkout with external networking disabled each passed 266 tests with zero failures or skips and all 12 pinned Buildlib checks. The [lane table](../README.md#independent-checks) links to the independent checks and exclusions. None of the eight lanes has full acceptance.
+**Tier 2, owner-authorized eight-lane dogfood campaign, 2026-12-20.** At `ac26242`, macOS arm64 and a clean relocated Linux arm64 musl checkout with external networking disabled each passed 268 tests with zero failures or skips and all 12 pinned Buildlib checks. The [lane table](../README.md#independent-checks) links to the independent checks and exclusions. None of the eight lanes has full acceptance.
 
-Hosted [dbae6f2](https://github.com/laputa-systems/big-pile-of-xsh/actions/runs/50669252985) passed macOS arm64 and both Linux architectures. Check the [current main run](https://github.com/laputa-systems/big-pile-of-xsh/actions/workflows/ci.yml?query=branch%3Amain) for subsequent changes. Run `dev/test-acquire` for the missing-timeout regression.
+Hosted [320f56e](https://github.com/laputa-systems/big-pile-of-xsh/actions/runs/50670358846) passed macOS arm64 and both Linux architectures. Check the [current main run](https://github.com/laputa-systems/big-pile-of-xsh/actions/workflows/ci.yml?query=branch%3Amain) for subsequent changes. Run `dev/test-acquire` for the missing-timeout regression.
 
-The [H3 comparison](../projects/xgeo/PARITY.md#differential-corpus-and-paired-decode-workload) matched all 3,968 rows. On a busy host the old XSH decoder consumed 4.14 times the CPU time of the revised decoder at the median of five pairs. This is a downstream algorithm improvement. Absolute throughput, broader geometry and comparable measurements for the other lanes remain open.
+The [H3 comparison](../projects/xgeo/PARITY.md#differential-corpus-and-paired-decode-workload) matched all 3,968 rows. On a busy host the old XSH decoder consumed 4.14 times the CPU time of the revised decoder at the median of five pairs. The [Arrow binary64 sweep](../projects/xarrow/PARITY.md#binary64-decode-comparison) matched Python on 12,288 inputs and reduced median retired instructions from 31.93 billion to 506 million by using the existing runtime decoder. Both improvements are downstream. Absolute throughput, representative tables, broader geometry and comparable measurements for the other lanes remain open.
 
 Next, coordinate [FB-9, FB-11 and FB-13](feedback-index.md#release-comparison-on-linux-arm64-musl) with the producer owner. The later Linux pair still reproduces all three. Check head, confirm intended semantics and qualify any fixes before changing the common pin. Expand official corpora and sustained workloads within the lane scopes below.
 
