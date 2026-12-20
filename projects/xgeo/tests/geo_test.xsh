@@ -149,6 +149,72 @@ test resolution_zero_synthetic_points {
   }
 }
 
+test resolution_zero_cell_centers_reference_tolerances {
+  let cases = [
+    {base: 0, id: 576495936675512319, lat: 1.3830407611727431, lng: 0.66363364511495881},
+    {base: 4, id: 576636674163867647, lat: 1.1292280282732159, lng: 0.18389136451249349},
+    {base: 16, id: 577058886628933631, lat: 0.80358264971898985, lng: 1.2483974196173961},
+    {base: 49, id: 578219970907865087, lat: 0.1823405716144518, lng: 1.0150434523068748},
+    {base: 58, id: 578536630256664575, lat: 0.040157968548126428, lng: -0.091549331230926803},
+    {base: 97, id: 579908820768129023, lat: -0.68242373812277446, lng: -1.0070549712835017},
+    {base: 117, id: 580612508209905663, lat: -1.1292280282732161, lng: -2.9577012890773009},
+    {base: 121, id: 580753245698260991, lat: -1.3830407611727431, lng: -2.4779590084748349},
+  ]
+  for c in cases {
+    if let Ok(id) = cell.encode(cell.Cell(resolution: 0, base: c.base, digits: [])) {
+      assert id == c.id
+      if let Ok(center) = cell.cell_to_lat_lng(id) {
+        assert (center.lat - c.lat).abs() < 1e-12
+        assert (center.lng - c.lng).abs() < 1e-12
+      } else {
+        assert false
+      }
+    } else {
+      assert false
+    }
+  }
+}
+
+test resolution_zero_cell_centers_roundtrip_all_base_cells {
+  for base in range(122) {
+    if let Ok(id) = cell.encode(cell.Cell(resolution: 0, base:, digits: [])) {
+      if let Ok(center) = cell.cell_to_lat_lng(id) {
+        if let Ok(back) = cell.lat_lng_to_cell(center, 0) {
+          assert back == id
+        } else {
+          assert false
+        }
+      } else {
+        assert false
+      }
+    } else {
+      assert false
+    }
+  }
+}
+
+test reject_cell_centers_outside_resolution_zero {
+  for id in [0, -1, 599405990164561918, 599405996607012863, 580788430070349823, 581113885512171519] {
+    assert cell.cell_to_lat_lng(id) is Err(.Invalid)
+  }
+
+  for resolution in range(1, 16) {
+    let digits = collect {
+      for _ in range(resolution) {
+        yield 0
+      }
+    }
+    if let Ok(id) = cell.encode(cell.Cell(resolution:, base: 0, digits:)) {
+      assert cell.cell_to_lat_lng(id) is Err(.UnsupportedResolution)
+    } else {
+      assert false
+    }
+  }
+
+  assert cell.cell_to_lat_lng(599405990164561919) is Err(.UnsupportedResolution)
+  assert cell.cell_to_lat_lng(581109487465660415) is Err(.UnsupportedResolution)
+}
+
 test reject_unsupported_resolution {
   let g = geo.LatLng(lat: 0.0, lng: 0.0)
   for resolution in [-1, 1, 2, 15, 16] {
