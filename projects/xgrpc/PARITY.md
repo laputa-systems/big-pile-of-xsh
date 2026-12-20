@@ -15,7 +15,7 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 | Length-delimited (string/bytes/message payloads) | done | tests/wire.xsh: string_and_bytes_match_go_goldens |
 | int32/int64 (sign-extended 10-byte varints) | done | tests/wire.xsh: negative_int32_is_ten_byte_varint, int64_bit_patterns, int64_negative_high_word (Go wrapperspb.Int64) |
 | uint32/uint64, sint32/sint64 (zigzag) | done | tests/wire.xsh: zigzag_roundtrips |
-| float (binary32) / double (binary64), incl. NaN/±inf/−0.0/subnormals | done | tests/wire.xsh: float_roundtrips; probe-verified NaN/inf/5e-324 |
+| float (binary32) / double (binary64), incl. NaN/±inf/−0.0/subnormals | done | tests/wire.xsh: float_roundtrips, float64_finite_extremes_match_go_oracle, float32_boundaries_and_rounding_match_go_oracle, float_special_bit_patterns; tests/message.xsh: packed_float_boundary_goldens_match_go_oracle |
 | enum (int32 semantics) | done | tests/message.xsh: encode_decode_roundtrip_all_kinds |
 | Nested messages | done (opaque payload) | encode stores payload Bytes; decode returns Message(Bytes). Typed nested decode needs a sub-schema — deferred. |
 | Repeated varints, packed + unpacked | partial | tests/message.xsh: mixed packed and unpacked forms, including descriptors preferring unpacked; Go v1.36.12 oracle |
@@ -73,11 +73,13 @@ with the locked module cached. Both implementations reduce 08010802 to
 0802 and merge separate FieldOptions payloads into 420410011801.
 The same offline oracle test pins packed fixed32/fixed64/sfixed32/sfixed64/f32/f64
 goldens in `tests/message.xsh`, including negative sfixed64 boundaries and
-packed length-multiple rejection.
+packed length-multiple rejection. `dev/oracle/float_boundary_test.go` pins the
+exact binary32/binary64 boundary, ties-to-even rounding, and finite-above-1e308
+bits asserted by `tests/wire.xsh` and `tests/message.xsh`.
 The opaque codec defers validation of nested bytes to the child schema.
 
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean (6 files).
-- `.tools/xsht test` (from `projects/xgrpc`) — **35 passed, 0 failed**:
-  13 wire, 16 message, 6 frame.
+- `.tools/xsht test` (from `projects/xgrpc`) — **40 passed, 0 failed**:
+  17 wire, 17 message, 6 frame.

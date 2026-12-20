@@ -193,6 +193,46 @@ test packed_fixed_width_goldens_match_go_oracle {
   assert message.encode(schema, decoded.values)?.hex() == golden
 }
 
+test packed_float_boundary_goldens_match_go_oracle {
+  let schema = fixed_schema()
+  let entries = [
+    message.Entry(
+      schema.fields[4],
+      .Repeated(
+        [
+          .Real(3.40282355e38),
+          .Real(-3.40282355e38),
+          .Real(3.4028235677973366e38),
+          .Real(1.000000059604644775390625),
+          .Real(-1.000000059604644775390625),
+          .Real(7.006492321624085e-46),
+          .Real(-7.006492321624085e-46),
+          .Real(1.1754942106924411e-38),
+        ],
+      ),
+    ),
+    message.Entry(
+      schema.fields[5],
+      .Repeated(
+        [
+          .Real(1.7976931348623157e308),
+          .Real(1.5e308),
+          .Real(-1.5e308),
+          .Real(-1.7976931348623157e308),
+          .Real(1023.9999999999999),
+        ],
+      ),
+    ),
+  ]
+  let golden = "2a20ffff7f7fffff7fff0000807f0000803f000080bf0000000000000080ffff7f003228ffffffffffffef7ff0ace1486db3ea7ff0ace1486db3eaffffffffffffffefffffffffffffff8f40"
+  let encoded = message.encode(schema, entries)?
+  assert encoded.hex() == golden
+  let decoded = message.decode(schema, encoded)?
+  assert decoded.values.len() == 2
+  assert decoded.unknown.is_empty()
+  assert message.encode(schema, decoded.values)?.hex() == golden
+}
+
 test packed_fixed_decode_ignores_encoding_preference {
   let f32 = message.FieldDesc(number: 1, name: "f32s", kind: .Fixed32, repeated: true, packed: true)
   let f64 = message.FieldDesc(2, "f64s", .Fixed64, true)

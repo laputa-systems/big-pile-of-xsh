@@ -89,6 +89,59 @@ test float_roundtrips {
   assert sub.hi == 0 and sub.lo == 1
 }
 
+test float64_finite_extremes_match_go_oracle {
+  let max = wire.float_to_fixed64(1.7976931348623157e308)?
+  assert max.hi == 2146435071 and max.lo == 4294967295
+  let big = wire.float_to_fixed64(1.5e308)?
+  assert big.hi == 2146087789 and big.lo == 1222749424
+  let neg_big = wire.float_to_fixed64(-1.5e308)?
+  assert neg_big.hi == 4293571437 and neg_big.lo == 1222749424
+  let neg_max = wire.float_to_fixed64(-1.7976931348623157e308)?
+  assert neg_max.hi == 4293918719 and neg_max.lo == 4294967295
+  let near_power = wire.float_to_fixed64(1023.9999999999999)?
+  assert near_power.hi == 1083179007 and near_power.lo == 4294967295
+  assert wire.fixed64_to_float(max.hi, max.lo)? == 1.7976931348623157e308
+  assert wire.fixed64_to_float(big.hi, big.lo)? == 1.5e308
+  assert wire.fixed64_to_float(neg_big.hi, neg_big.lo)? == -1.5e308
+  assert wire.fixed64_to_float(neg_max.hi, neg_max.lo)? == -1.7976931348623157e308
+  assert wire.fixed64_to_float(near_power.hi, near_power.lo)? == 1023.9999999999999
+}
+
+test float32_boundaries_and_rounding_match_go_oracle {
+  assert wire.float_to_fixed32(3.4028234663852886e38)? == 2139095039
+  assert wire.float_to_fixed32(3.40282355e38)? == 2139095039
+  assert wire.float_to_fixed32(3.4028235677973366e38)? == 2139095040
+  assert wire.float_to_fixed32(-3.4028234663852886e38)? == 4286578687
+  assert wire.float_to_fixed32(-3.40282355e38)? == 4286578687
+  assert wire.float_to_fixed32(-3.4028235677973366e38)? == 4278190080
+  assert wire.float_to_fixed32(1.000000059604644775390625)? == 1065353216
+  assert wire.float_to_fixed32(-1.000000059604644775390625)? == 3212836864
+  assert wire.float_to_fixed32(1.000000178813934326171875)? == 1065353218
+  assert wire.float_to_fixed32(7.006492321624085e-46)? == 0
+  assert wire.float_to_fixed32(-7.006492321624085e-46)? == 2147483648
+  assert wire.float_to_fixed32(2.1019476964872256e-45)? == 2
+  assert wire.float_to_fixed32(1.1754943508222875e-38)? == 8388608
+  assert wire.float_to_fixed32(1.1754942106924411e-38)? == 8388607
+  assert wire.float_to_fixed32(1.401298464324817e-45)? == 1
+  assert wire.fixed32_to_float(1065353216)? == 1.0
+  assert wire.fixed32_to_float(2139095039)? == 3.4028234663852886e38
+}
+
+test float_special_bit_patterns {
+  let nan64 = wire.float_to_fixed64(0.0 / 0.0)?
+  assert nan64.hi == 2146959360 and nan64.lo == 0
+  let inf64 = wire.float_to_fixed64(1.0 / 0.0)?
+  assert inf64.hi == 2146435072 and inf64.lo == 0
+  let ninf64 = wire.float_to_fixed64(-1.0 / 0.0)?
+  assert ninf64.hi == 4293918720 and ninf64.lo == 0
+  let negzero64 = wire.float_to_fixed64(-0.0)?
+  assert negzero64.hi == 2147483648 and negzero64.lo == 0
+  assert wire.float_to_fixed32(0.0 / 0.0)? == 2143289344
+  assert wire.float_to_fixed32(1.0 / 0.0)? == 2139095040
+  assert wire.float_to_fixed32(-1.0 / 0.0)? == 4278190080
+  assert wire.float_to_fixed32(-0.0)? == 2147483648
+}
+
 test zigzag_roundtrips {
   for value in [-2147483648, -2, -1, 0, 1, 2, 2147483647] {
     let z = wire.zigzag32_encode(value)?
