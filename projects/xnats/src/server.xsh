@@ -15,7 +15,7 @@ pure info_frame(cfg: Config) -> Bytes {
   bytes.concat(
     [
       bytes.from_text(
-        f"INFO {{'server_id':'xnats-1','server_name':'xnats','version':'{cfg.version}','host':'{cfg.host}','port':{cfg.port},'max_payload':{cfg.max_payload},'auth_required':false,'tls_required':false,'go':'','lang':'xsh','proto':1}}",
+        f"INFO {{\"server_id\":\"xnats-1\",\"server_name\":\"xnats\",\"version\":\"{cfg.version}\",\"host\":\"{cfg.host}\",\"port\":{cfg.port},\"max_payload\":{cfg.max_payload},\"auth_required\":false,\"tls_required\":false,\"go\":\"\",\"lang\":\"xsh\",\"proto\":1}}",
       ),
       b"\r\n",
     ],
