@@ -379,6 +379,29 @@ test import_list_creation_and_concurrent_inserts { |ctx|
   assert change.import_changes(base, [left, right, left, after, right, after])? == final_forward
 }
 
+test list_references_require_causal_history { |ctx|
+  let create = (ctx.core_dir / p"fixtures/changes/list_create.bin").read_bytes()?
+  let left = (ctx.core_dir / p"fixtures/changes/list_left.bin").read_bytes()?
+  let right = (ctx.core_dir / p"fixtures/changes/list_right.bin").read_bytes()?
+  let after = (ctx.core_dir / p"fixtures/changes/list_after.bin").read_bytes()?
+  let base = change.import_changes(change.empty(), [create, left, right])?
+  let body = body_of(after)?
+  let unrelated = rechunk(bytes.concat([bytes.from_ints([1])?, body[1..33], body[65..]]))?
+  assert change.decode(unrelated)?.dependencies == [change.decode(right)?.hash]
+  assert change.import_change(base, unrelated) is Err(_)
+}
+
+test list_and_scalar_key_conflicts_are_rejected_in_both_orders { |ctx|
+  let create = (ctx.core_dir / p"fixtures/changes/list_create.bin").read_bytes()?
+  let first = (ctx.core_dir / p"fixtures/changes/single_first.bin").read_bytes()?
+  let body = body_of(create)? |> replace_byte(_, 14, 3)?
+  assert body[25..30] == bytes.from_text("items")
+  let list_x = replace_range(body, 24, 6, b"\x01x")? |> rechunk(_)?
+  assert change.decode(list_x)?.key == "x"
+  assert change.import_changes(change.empty(), [list_x, first]) is Err(_)
+  assert change.import_changes(change.empty(), [first, list_x]) is Err(_)
+}
+
 test list_keys_integrate_with_map_registers { |ctx|
   let first = (ctx.core_dir / p"fixtures/changes/single_first.bin").read_bytes()?
   let second = (ctx.core_dir / p"fixtures/changes/single_second.bin").read_bytes()?

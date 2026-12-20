@@ -59,6 +59,7 @@ export type State = {
   actor_latest: Map[Int],
   lists: Map[document.ListDocument],
   list_objects: Map[Str],
+  list_inserts: Map[Str],
 }
 
 type IntRead = {value: Int, next: Int}
@@ -922,7 +923,7 @@ pure depends_on(target: Str, start: List[Str], changes: Map[ChangeRecord]) -> Bo
 
 ## Create an empty keyed import state.
 export pure empty() -> State {
-  {registers: {}, changes: {}, actor_seqs: {}, actor_latest: {}, lists: {}, list_objects: {}}
+  {registers: {}, changes: {}, actor_seqs: {}, actor_latest: {}, lists: {}, list_objects: {}, list_inserts: {}}
 }
 
 ## Return the register for one property key, or an empty register if absent.
@@ -978,6 +979,7 @@ export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
   var registers = state.registers
   var lists = state.lists
   var list_objects = state.list_objects
+  var list_inserts = state.list_inserts
   if decoded.creates_list {
     return Err(error.failure("list key conflict")) when state.registers.get(decoded.key) is Ok(_) or state.lists.get(
       decoded.key,
@@ -988,27 +990,34 @@ export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
     let object_key = list_object_key(object_id)
     return Err(error.failure("duplicate list object")) when state.list_objects.get(object_key) is Ok(_)
     lists = state.lists.set(decoded.key, document.empty_list())
-    list_objects = state.list_objects.set(object_key, decoded.key)
+    list_objects = state.list_objects.set(object_key, decoded.hash)
   } else if ! decoded.inserts.is_empty() {
     guard let object_id = decoded.list_object else {
       return Err(error.failure("missing list object"))
     }
     let object_key = list_object_key(object_id)
-    var key = ""
-    if let Ok(found) = state.list_objects.get(object_key) {
-      key = found
-    } else {
-      return Err(error.failure("unknown list object"))
-    }
-
+    let creation = state.list_objects.get(object_key)?
+    fail "unrelated list object" unless depends_on(creation, decoded.dependencies, state.changes)
+    let key = state.changes.get(creation)?.key
     resolved_key = key
     var doc = state.lists.get(key) ?? document.empty_list()
     for insert in decoded.inserts {
+      if let parent = insert.after {
+        let origin = list_inserts.get(list_object_key(parent))?
+        if origin != decoded.hash and ! depends_on(origin, decoded.dependencies, state.changes) {
+          fail "unrelated list parent"
+        }
+      }
+
+      let id = f"{insert.actor}:{insert.counter}"
+      fail "duplicate list operation" when list_inserts.get(id) is Ok(_) or list_objects.get(id) is Ok(_)
       doc = document.list_apply(doc, insert)?
+      list_inserts = list_inserts.set(id, decoded.hash)
     }
 
     lists = state.lists.set(key, doc)
   } else {
+    fail "list key conflict" when state.lists.get(decoded.key) is Ok(_)
     var doc = state.registers.get(decoded.key) ?? document.empty()
     for write in decoded.writes {
       doc = document.apply(doc, write)?
@@ -1030,6 +1039,7 @@ export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
     actor_latest: state.actor_latest.set(actor_key, decoded.seq),
     lists: lists,
     list_objects: list_objects,
+    list_inserts: list_inserts,
   })
 }
 
