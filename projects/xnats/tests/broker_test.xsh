@@ -1,0 +1,134 @@
+##! Native tests for broker routing: fanout, queue fairness and removal.
+##
+## Pure state fixtures built with the public broker API. They pin the
+## deterministic round-robin order over queue-group members (subscription
+## order), independent cursors per group, fanout to plain subscriptions, and
+## cursor behavior when members unsubscribe or connections disappear.
+use broker
+
+type Trace = {state: broker.BrokerState, routes: List[List[Int]]}
+
+pure add_sub(state: broker.BrokerState, conn_id: Int, subject: Str, queue: Str?, sid: Int) -> broker.BrokerState {
+  broker.add_sub(state, conn_id, subject, queue, sid).state
+}
+
+pure trace_conns(state: broker.BrokerState, subject: Str, n: Int) -> Trace {
+  var cur = state
+  var i = 0
+  let routes: List[List[Int]] = collect {
+    while i < n {
+      let route = broker.select_deliveries(cur, subject)
+      cur = route.state
+      yield [sub.conn_id for sub in route.targets]
+      i = i + 1
+    }
+  }
+
+  {state: cur, routes: routes}
+}
+
+test queue_group_round_robin_fairness {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", "workers", 1)
+  state = add_sub(state, 2, "jobs", "workers", 1)
+  state = add_sub(state, 3, "jobs", "workers", 1)
+  let tr = trace_conns(state, "jobs", 7)
+  assert tr.routes == [[1], [2], [3], [1], [2], [3], [1]]
+}
+
+test queue_groups_and_plain_subscribers_fanout {
+  var state = broker.broker_init()
+  state = add_sub(state, 10, "jobs", null, 1)
+  state = add_sub(state, 1, "jobs", "alpha", 1)
+  state = add_sub(state, 2, "jobs", "alpha", 1)
+  state = add_sub(state, 3, "jobs", "beta", 1)
+  state = add_sub(state, 4, "jobs", "beta", 1)
+  state = add_sub(state, 11, ">", null, 1)
+  let tr = trace_conns(state, "jobs", 4)
+  assert tr.routes == [[10, 1, 3, 11], [10, 2, 4, 11], [10, 1, 3, 11], [10, 2, 4, 11]]
+}
+
+test plain_subscriptions_fanout_by_connection_and_sid {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", null, 1)
+  state = add_sub(state, 1, "jobs", null, 2)
+  state = add_sub(state, 2, "jobs", null, 1)
+  let route = broker.select_deliveries(state, "jobs")
+  assert [sub.conn_id for sub in route.targets] == [1, 1, 2]
+  assert [sub.sid for sub in route.targets] == [1, 2, 1]
+}
+
+test queue_cursor_advances_only_for_matching_group {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", "workers", 1)
+  state = add_sub(state, 2, "jobs", "workers", 1)
+  state = add_sub(state, 3, "other", "other-q", 1)
+  let other = broker.select_deliveries(state, "other")
+  assert [sub.conn_id for sub in other.targets] == [3]
+  let tr = trace_conns(other.state, "jobs", 2)
+  assert tr.routes == [[1], [2]]
+}
+
+test queue_group_shares_matching_wildcard_filters {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs.*", "workers", 1)
+  state = add_sub(state, 2, "jobs.priority", "workers", 1)
+  let tr = trace_conns(state, "jobs.priority", 4)
+  assert tr.routes == [[1], [2], [1], [2]]
+}
+
+test unsub_removes_member_and_preserves_rotation {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", "workers", 1)
+  state = add_sub(state, 2, "jobs", "workers", 2)
+  state = add_sub(state, 3, "jobs", "workers", 3)
+  let first = broker.select_deliveries(state, "jobs")
+  assert [sub.conn_id for sub in first.targets] == [1]
+  state = broker.drop_sub(first.state, 2, 2)
+  assert [sub.conn_id for sub in state.subs] == [1, 3]
+  let tr = trace_conns(state, "jobs", 4)
+  assert tr.routes == [[3], [1], [3], [1]]
+}
+
+test removing_last_group_member_resets_cursor {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", "workers", 1)
+  state = add_sub(state, 2, "jobs", "workers", 2)
+  let first = broker.select_deliveries(state, "jobs")
+  assert [sub.conn_id for sub in first.targets] == [1]
+  state = broker.drop_sub(first.state, 1, 1)
+  let second = broker.select_deliveries(state, "jobs")
+  assert [sub.conn_id for sub in second.targets] == [2]
+  state = broker.drop_sub(second.state, 2, 2)
+  assert state.queue_cursors.is_empty()
+  state = add_sub(state, 4, "jobs", "workers", 4)
+  state = add_sub(state, 5, "jobs", "workers", 5)
+  let tr = trace_conns(state, "jobs", 3)
+  assert tr.routes == [[4], [5], [4]]
+}
+
+test connection_removal_only_drops_its_subscriptions {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", "alpha", 1)
+  state = add_sub(state, 2, "jobs", "beta", 1)
+  state = add_sub(state, 3, "jobs", "alpha", 1)
+  state = add_sub(state, 4, "jobs", "beta", 1)
+  let first = broker.select_deliveries(state, "jobs")
+  assert [sub.conn_id for sub in first.targets] == [1, 2]
+  state = broker.remove_conn(first.state, 1)
+  assert [sub.conn_id for sub in state.subs] == [2, 3, 4]
+  let tr = trace_conns(state, "jobs", 4)
+  assert tr.routes == [[4, 3], [2, 3], [4, 3], [2, 3]]
+}
+
+test plain_unsub_removes_only_that_subscriber {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", null, 1)
+  state = add_sub(state, 2, "jobs", null, 1)
+  state = add_sub(state, 3, "jobs", null, 1)
+  let first = broker.select_deliveries(state, "jobs")
+  assert [sub.conn_id for sub in first.targets] == [1, 2, 3]
+  state = broker.drop_sub(first.state, 2, 1)
+  let tr = trace_conns(state, "jobs", 2)
+  assert tr.routes == [[1, 3], [1, 3]]
+}
