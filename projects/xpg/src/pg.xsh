@@ -249,8 +249,8 @@ export pure framed_message(kind: Str, payload: Bytes) -> Result[Bytes, PgError] 
 export pure startup_message(user: Str, database: Str) -> Result[Bytes, PgError] {
   var parts = []
   parts += [i32_bytes(196608)?]
-  parts += [text_bytes("user")?, text_bytes(user)?, zero_byte()?]
-  parts += [text_bytes("database")?, text_bytes(database)?, zero_byte()?]
+  parts += [text_bytes("user")?, zero_byte()?, text_bytes(user)?, zero_byte()?]
+  parts += [text_bytes("database")?, zero_byte()?, text_bytes(database)?, zero_byte()?]
   parts += [zero_byte()?]
   let payload = bytes.concat(parts)
   let length = i32_bytes(payload.len() + 4)?
