@@ -1,9 +1,10 @@
 # xgrpc — gRPC and Protocol Buffers in XSH
 
-Native protobuf wire codec (L1 vertical slice) plus gRPC length-prefixed
-message framing and HTTP/2 frame-header helpers. No HTTP/2 state machine,
-no schema/descriptor parsing, no code generation, no RPC runtime yet —
-see `PARITY.md` for the frozen denominator and explicit gaps.
+Native protobuf wire codec (L1 vertical slice), a bounded
+FileDescriptorProto metadata decoder, gRPC length-prefixed message framing
+and HTTP/2 frame-header helpers. No HTTP/2 state machine, no full schema
+parsing or `.proto` parsing, no code generation, no RPC runtime yet — see
+`PARITY.md` for the frozen denominator and explicit gaps.
 
 ## Layout
 
@@ -13,12 +14,17 @@ see `PARITY.md` for the frozen denominator and explicit gaps.
   all scalar kinds, nested (as opaque payloads), repeated/packed (varint
   and fixed-width), enums, unknown-field preservation, last-value scalar
   decoding and opaque nested message merging.
+- `src/xgrpc/descriptor.xsh` — bounded FileDescriptorProto decoder using
+  the message codec: file name/package/syntax, top-level message names and
+  their field definitions (name, number, label, type, type_name). Nested
+  messages/enums, dependencies, services, extensions, options, `json_name`,
+  oneof, source info and Editions are rejected explicitly.
 - `src/xgrpc/frame.xsh` — gRPC message framing (1-byte flag + 4-byte
   big-endian length) and HTTP/2 9-byte frame headers.
-- `tests/` — 40 tests: golden vectors from the Go protobuf oracle,
-  roundtrips, packed/unpacked equivalence, packed fixed-width goldens and
-  malformed lengths, IEEE binary32/binary64 boundary and rounding regressions,
-  negative cases.
+- `tests/` — 46 tests: golden vectors from the Go protobuf oracle,
+  descriptorpb FileDescriptorProto goldens, roundtrips, packed/unpacked
+  equivalence, packed fixed-width goldens and malformed lengths, IEEE
+  binary32/binary64 boundary and rounding regressions, negative cases.
 - `reference.lock.json` — pins and golden-oracle provenance.
 - `PARITY.md` — parity ledger. `FEEDBACK.md` — XSH deficiencies found.
 
@@ -27,7 +33,7 @@ see `PARITY.md` for the frozen denominator and explicit gaps.
 ```sh
 cd projects/xgrpc
 ../../.tools/xsht check .        # clean
-../../.tools/xsht test           # 40 passed
+../../.tools/xsht test           # 46 passed
 ```
 
 ## Design notes
@@ -46,14 +52,17 @@ cd projects/xgrpc
   packed and unpacked repeated fields decode identically, non-minimal
   varints are accepted, unknown fields are preserved verbatim.
   Re-encoding normalises to the schema's field order.
-- **Errors are typed**: `wire.WireError` and `message.MessageError`
-  carry payloads (bad wire type, bad field number,
-  wrong wire type, bad packed body, UTF-8 failures).
+- **Errors are typed**: `wire.WireError`, `message.MessageError` and
+  `descriptor.DescriptorError` carry payloads (bad wire type, bad field
+  number, wrong wire type, bad packed body, UTF-8 failures, unsupported
+  descriptor fields, missing/invalid field definitions).
 
 ## Status
 
-Initial slice implemented: wire codec + schema codec + framing helpers.
-Deferred (explicitly unsupported, see PARITY.md): descriptor parsing,
-`.proto` code generation, maps, oneof, presence, well-known types,
+Initial slice implemented: wire codec + schema codec + bounded
+FileDescriptorProto decoder + framing helpers.
+Deferred (explicitly unsupported, see PARITY.md): full descriptor/schema
+coverage (nested messages, enums, services, options, Editions), `.proto`
+parsing and code generation, maps, oneof, presence, well-known types,
 HTTP/2 transport, metadata/status/trailers, TLS, compression,
 deadlines/cancellation, and any RPC client/server.

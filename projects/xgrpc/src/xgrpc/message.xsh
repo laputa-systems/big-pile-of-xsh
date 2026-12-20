@@ -117,6 +117,25 @@ export pure find_field(schema: Schema, number: Int) -> FieldDesc? {
   null
 }
 
+## The text of a string value, or null for other kinds.
+export pure text_of(value: Value) -> Str? {
+  if let Text(text) = value { text } else { null }
+}
+
+## The integer of a number or enum value, or null for other kinds.
+export pure int_of(value: Value) -> Int? {
+  match value {
+    Number(n) => n
+    EnumValue(n) => n
+    else => null
+  }
+}
+
+## The payload of a nested message value, or null for other kinds.
+export pure payload_of(value: Value) -> Bytes? {
+  if let Message(payload) = value { payload } else { null }
+}
+
 ## Encode one scalar value (non-repeated, non-message) as a field.
 export pure encode_scalar(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
   match field.kind {
