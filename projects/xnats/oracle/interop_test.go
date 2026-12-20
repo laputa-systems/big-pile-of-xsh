@@ -7,6 +7,7 @@ import (
  "fmt"
  "os/exec"
  "strings"
+ "syscall"
  "testing"
  "time"
 
@@ -20,7 +21,16 @@ func TestOfficialClient(t *testing.T) {
  stdout, err := cmd.StdoutPipe()
  if err != nil { t.Fatal(err) }
  if err = cmd.Start(); err != nil { t.Fatal(err) }
- defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+ defer func() {
+  if err := cmd.Process.Kill(); err != nil {
+   t.Errorf("stopping broker: %v", err)
+  }
+  err := cmd.Wait()
+  exit, ok := err.(*exec.ExitError)
+  if !ok || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+   t.Errorf("unexpected broker exit: %v", err)
+  }
+ }()
  line, err := bufio.NewReader(stdout).ReadString('\n')
  if err != nil { t.Fatal(err) }
  var port int
