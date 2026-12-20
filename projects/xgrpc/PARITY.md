@@ -11,7 +11,7 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 |---|---|---|
 | Varint encode/decode, minimal + non-minimal acceptance | done | tests/wire.xsh: varint_150, varint_max_and_min_roundtrip, varint_rejects_overlong_and_truncated. Goldens: Go protowire. |
 | Tag encode/decode (field ≤ 2^29−1, wire 0/1/2/5) | done | tests/wire.xsh: field_tag_varint_150, field_rejects_bad_wire_and_field_number |
-| fixed32 / fixed64 (unsigned bit patterns) | done | tests/wire.xsh: fixed32_and_fixed64_match_go_goldens |
+| fixed32 / fixed64 (unsigned bit patterns) | done | tests/wire.xsh: fixed32_and_fixed64_match_go_goldens; tests/message.xsh: packed_fixed_width_goldens_match_go_oracle |
 | Length-delimited (string/bytes/message payloads) | done | tests/wire.xsh: string_and_bytes_match_go_goldens |
 | int32/int64 (sign-extended 10-byte varints) | done | tests/wire.xsh: negative_int32_is_ten_byte_varint, int64_bit_patterns |
 | uint32/uint64, sint32/sint64 (zigzag) | done | tests/wire.xsh: zigzag_roundtrips |
@@ -19,7 +19,7 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 | enum (int32 semantics) | done | tests/message.xsh: encode_decode_roundtrip_all_kinds |
 | Nested messages | done (opaque payload) | encode stores payload Bytes; decode returns Message(Bytes). Typed nested decode needs a sub-schema — deferred. |
 | Repeated varints, packed + unpacked | partial | tests/message.xsh: mixed packed and unpacked forms, including descriptors preferring unpacked; Go v1.36.12 oracle |
-| Repeated fixed-width packed fields | missing | packed fixed-width decoding is not implemented |
+| Repeated fixed-width packed fields | done | tests/message.xsh: packed_fixed_width_goldens_match_go_oracle, packed_fixed_decode_ignores_encoding_preference, packed_fixed_rejects_malformed_lengths; Go v1.36.12 oracle |
 | Unknown fields | done (preserved in `Decoded.unknown`) | tests/message.xsh: unknown_fields_are_preserved_not_dropped |
 | Field order freedom | done | tests/message.xsh: field_order_is_not_significant |
 | Duplicate singular field | last scalar wins, opaque nested payloads concatenate | tests/message.xsh `duplicate_singular_last_wins`, `duplicate_nested_merges_payloads` |
@@ -71,10 +71,13 @@ The independent duplicate vectors use Go Protobuf v1.36.12. Run
 `cd dev/oracle && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -count=1`
 with the locked module cached. Both implementations reduce 08010802 to
 0802 and merge separate FieldOptions payloads into 420410011801.
+The same offline oracle test pins packed fixed32/fixed64/sfixed32/sfixed64/f32/f64
+goldens in `tests/message.xsh`, including negative sfixed64 boundaries and
+packed length-multiple rejection.
 The opaque codec defers validation of nested bytes to the child schema.
 
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean (6 files).
-- `.tools/xsht test` (from `projects/xgrpc`) — **31 passed, 0 failed**:
-  13 wire, 12 message, 6 frame.
+- `.tools/xsht test` (from `projects/xgrpc`) — **35 passed, 0 failed**:
+  13 wire, 16 message, 6 frame.

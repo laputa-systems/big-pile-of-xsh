@@ -295,9 +295,13 @@ pure encode_sfixed32(field: FieldDesc, value: Value) -> Result[Bytes, MessageErr
 pure encode_sfixed64(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
   if let Number(n) = value {
     if n < 0 {
-      var lo = n % 4294967296
-      if lo < 0 { lo += 4294967296 }
-      lift_bytes(wire.encode_fixed64(field.number, 4294967295, lo))
+      let q = n / 4294967296
+      let r = n % 4294967296
+      if r < 0 {
+        lift_bytes(wire.encode_fixed64(field.number, q + 4294967295, r + 4294967296))
+      } else {
+        lift_bytes(wire.encode_fixed64(field.number, q + 4294967296, r))
+      }
     } else {
       lift_bytes(wire.encode_fixed64(field.number, n / 4294967296, n % 4294967296))
     }
@@ -390,7 +394,7 @@ export pure decode(schema: Schema, data: Bytes) -> Result[Decoded, MessageError]
 
 pure decode_field_value(field: FieldDesc, raw: wire.Field) -> Result[Value, MessageError] {
   let wire_type = wire.wire_type_of(raw.wire)
-  return decode_packed(field, raw) when field.repeated and expected_wire(field.kind) == 0 and wire_type == 2
+  return decode_packed(field, raw) when field.repeated and expected_wire(field.kind) != 2 and wire_type == 2
 
   if wire_type != expected_wire(field.kind) {
     fail .WrongWireType(field: field.name, expected: expected_wire(field.kind), actual: wire_type)
@@ -401,19 +405,93 @@ pure decode_field_value(field: FieldDesc, raw: wire.Field) -> Result[Value, Mess
 
 pure decode_packed(field: FieldDesc, raw: wire.Field) -> Result[Value, MessageError] {
   if let payload = wire.payload_of(raw.wire) {
-    var offset = 0
-    let items: List[Value] = collect {
-      while offset < payload.len() {
-        let next = lift_varint(wire.decode_varint(payload.slice(offset, payload.len() - offset)))?
-        yield decode_packed_scalar(field, next)?
-        offset += next.size
-      }
-    }
-
-    return Ok(Repeated(items))
+    let width = expected_wire(field.kind)
+    return decode_packed_varints(field, payload) when width == 0
+    return decode_packed_fixed32(field, payload) when width == 5
+    return decode_packed_fixed64(field, payload) when width == 1
+    fail .BadPacked(field: field.name)
   }
 
   Err(.BadPacked(field: field.name))
+}
+
+pure decode_packed_varints(field: FieldDesc, payload: Bytes) -> Result[Value, MessageError] {
+  var offset = 0
+  let items: List[Value] = collect {
+    while offset < payload.len() {
+      let next = lift_varint(wire.decode_varint(payload.slice(offset, payload.len() - offset)))?
+      yield decode_packed_scalar(field, next)?
+      offset += next.size
+    }
+  }
+
+  Ok(Repeated(items))
+}
+
+pure decode_packed_fixed32(field: FieldDesc, payload: Bytes) -> Result[Value, MessageError] {
+  fail .BadPacked(field: field.name) when payload.len() % 4 != 0
+  var offset = 0
+  let items: List[Value] = collect {
+    while offset < payload.len() {
+      let bits = unpack_fixed32(payload.slice(offset, 4), field)?
+      yield decode_fixed32_bits(field, bits)?
+      offset += 4
+    }
+  }
+
+  Ok(Repeated(items))
+}
+
+pure decode_packed_fixed64(field: FieldDesc, payload: Bytes) -> Result[Value, MessageError] {
+  fail .BadPacked(field: field.name) when payload.len() % 8 != 0
+  var offset = 0
+  let items: List[Value] = collect {
+    while offset < payload.len() {
+      let pair = unpack_fixed64(payload.slice(offset, 8), field)?
+      yield decode_fixed64_bits(field, pair)?
+      offset += 8
+    }
+  }
+
+  Ok(Repeated(items))
+}
+
+pure unpack_fixed32(slice: Bytes, field: FieldDesc) -> Result[Int, MessageError] {
+  if let Ok(bits) = bytes.unpack_le(slice, 4) {
+    Ok(bits)
+  } else {
+    Err(.BadPacked(field: field.name))
+  }
+}
+
+pure unpack_fixed64(slice: Bytes, field: FieldDesc) -> Result[wire.ZigzagPair, MessageError] {
+  let lo_result = bytes.unpack_le(slice[..4], 4)
+  let hi_result = bytes.unpack_le(slice[4..8], 4)
+  if let Ok(lo) = lo_result {
+    if let Ok(hi) = hi_result {
+      return Ok(wire.ZigzagPair(hi:, lo:))
+    }
+  }
+
+  Err(.BadPacked(field: field.name))
+}
+
+pure decode_fixed32_bits(field: FieldDesc, bits: Int) -> Result[Value, MessageError] {
+  match field.kind {
+    Fixed32 => Ok(Unsigned(0, bits))
+    Sfixed32 => if bits >= 2147483648 { Ok(Number(bits - 4294967296)) } else { Ok(Number(bits)) }
+    F32 => Ok(Real(lift_float(wire.fixed32_to_float(bits))?))
+    else => Err(.BadPacked(field: field.name))
+  }
+}
+
+pure decode_fixed64_bits(field: FieldDesc, pair: wire.ZigzagPair) -> Result[Value, MessageError] {
+  match field.kind {
+    Fixed64 => Ok(Unsigned(pair.hi, pair.lo))
+    Sfixed64 => Ok(Number(lift_int(wire.varint_to_int64(pair.hi, pair.lo))?))
+    F64 => Ok(Real(lift_float(wire.fixed64_to_float(pair.hi, pair.lo))?))
+    else => Err(.BadPacked(field: field.name))
+  }
 }
 
 pure lift_varint(result: Result[wire.VarintResult, wire.WireError]) -> Result[wire.VarintResult, MessageError] {
@@ -468,27 +546,12 @@ pure decode_scalar(field: FieldDesc, raw: wire.Field) -> Result[Value, MessageEr
       let v = wire_pair(raw)?
       Ok(Number(lift_int(wire.zigzag64(v.hi, v.lo))?))
     }
-    Fixed32 => Ok(Unsigned(0, fixed32_bits(raw)?))
-    Fixed64 => {
-      let pair = fixed64_pair(raw)?
-      Ok(Unsigned(pair.hi, pair.lo))
-    }
-    Sfixed32 => {
-      let bits = fixed32_bits(raw)?
-      if bits >= 2147483648 { Ok(Number(bits - 4294967296)) } else { Ok(Number(bits)) }
-    }
-    Sfixed64 => {
-      let pair = fixed64_pair(raw)?
-      Ok(Number(lift_int(wire.varint_to_int64(pair.hi, pair.lo))?))
-    }
-    F32 => {
-      let bits = fixed32_bits(raw)?
-      Ok(Real(lift_float(wire.fixed32_to_float(bits))?))
-    }
-    F64 => {
-      let pair = fixed64_pair(raw)?
-      Ok(Real(lift_float(wire.fixed64_to_float(pair.hi, pair.lo))?))
-    }
+    Fixed32 => decode_fixed32_bits(field, fixed32_bits(raw)?)
+    Fixed64 => decode_fixed64_bits(field, fixed64_pair(raw)?)
+    Sfixed32 => decode_fixed32_bits(field, fixed32_bits(raw)?)
+    Sfixed64 => decode_fixed64_bits(field, fixed64_pair(raw)?)
+    F32 => decode_fixed32_bits(field, fixed32_bits(raw)?)
+    F64 => decode_fixed64_bits(field, fixed64_pair(raw)?)
     Boolean => {
       let v = wire_pair(raw)?
       Ok(Flag(v.lo != 0))

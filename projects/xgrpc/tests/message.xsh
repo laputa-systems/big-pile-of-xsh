@@ -23,6 +23,20 @@ pure demo_schema() -> message.Schema {
   )
 }
 
+pure fixed_schema() -> message.Schema {
+  message.Schema(
+    "PackedFixed",
+    [
+      message.FieldDesc(number: 1, name: "f32s", kind: .Fixed32, repeated: true, packed: true),
+      message.FieldDesc(number: 2, name: "f64s", kind: .Fixed64, repeated: true, packed: true),
+      message.FieldDesc(number: 3, name: "sf32s", kind: .Sfixed32, repeated: true, packed: true),
+      message.FieldDesc(number: 4, name: "sf64s", kind: .Sfixed64, repeated: true, packed: true),
+      message.FieldDesc(number: 5, name: "floats", kind: .F32, repeated: true, packed: true),
+      message.FieldDesc(number: 6, name: "doubles", kind: .F64, repeated: true, packed: true),
+    ],
+  )
+}
+
 test encode_decode_roundtrip_all_kinds {
   let schema = demo_schema()
   let entries = [
@@ -142,4 +156,92 @@ test packed_input_ignores_encoding_preference {
   assert decoded.values == [message.Entry(field, .Repeated([.Number(1), .Number(2)])), message.Entry(field, .Number(3))]
   let mixed = message.decode(schema, bytes.from_ints([80, 1, 82, 2, 2, 3])?)?
   assert mixed.values == [message.Entry(field, .Number(1)), message.Entry(field, .Repeated([.Number(2), .Number(3)]))]
+}
+
+test packed_fixed_width_goldens_match_go_oracle {
+  let schema = fixed_schema()
+  let golden = "0a0801000000ffffffff12100100000000000000ffffffffffffffff1a0cffffffff00000080ffffff7f2220fffffffffffffffffffffffffeffffff0000000000000080ffffffffffffff7f2a0c0000c03f000000c0000050403210000000000000f83f00000000000000c0"
+  let entries = [
+    message.Entry(schema.fields[0], .Repeated([.Unsigned(0, 1), .Unsigned(0, 4294967295)])),
+    message.Entry(schema.fields[1], .Repeated([.Unsigned(0, 1), .Unsigned(4294967295, 4294967295)])),
+    message.Entry(schema.fields[2], .Repeated([.Number(-1), .Number(-2147483648), .Number(2147483647)])),
+    message.Entry(
+      schema.fields[3],
+      .Repeated([.Number(-1), .Number(-4294967297), .Number(-9223372036854775807 - 1), .Number(9223372036854775807)]),
+    ),
+    message.Entry(schema.fields[4], .Repeated([.Real(1.5), .Real(-2.0), .Real(3.25)])),
+    message.Entry(schema.fields[5], .Repeated([.Real(1.5), .Real(-2.0)])),
+  ]
+  let encoded = message.encode(schema, entries)?
+  assert encoded.hex() == golden
+  let decoded = message.decode(schema, encoded)?
+  assert decoded.values.len() == 6
+  assert decoded.unknown.is_empty()
+  assert decoded.values[0].value == .Repeated([.Unsigned(0, 1), .Unsigned(0, 4294967295)])
+  assert decoded.values[1].value == .Repeated([.Unsigned(0, 1), .Unsigned(4294967295, 4294967295)])
+  assert decoded.values[2].value == .Repeated([.Number(-1), .Number(-2147483648), .Number(2147483647)])
+  assert decoded.values[3].value == .Repeated(
+    [
+      .Number(-1),
+      .Number(-4294967297),
+      .Number(-9223372036854775807 - 1),
+      .Number(9223372036854775807),
+    ],
+  )
+  assert decoded.values[4].value == .Repeated([.Real(1.5), .Real(-2.0), .Real(3.25)])
+  assert decoded.values[5].value == .Repeated([.Real(1.5), .Real(-2.0)])
+  assert message.encode(schema, decoded.values)?.hex() == golden
+}
+
+test packed_fixed_decode_ignores_encoding_preference {
+  let f32 = message.FieldDesc(number: 1, name: "f32s", kind: .Fixed32, repeated: true, packed: true)
+  let f64 = message.FieldDesc(2, "f64s", .Fixed64, true)
+  let schema = message.Schema("MixedFixed", [f32, f64])
+  let f32_data = bytes.from_ints([13, 7, 0, 0, 0, 10, 8, 8, 0, 0, 0, 9, 0, 0, 0])?
+  let decoded32 = message.decode(schema, f32_data)?
+  assert decoded32.values == [
+    message.Entry(f32, .Unsigned(0, 7)),
+    message.Entry(f32, .Repeated([.Unsigned(0, 8), .Unsigned(0, 9)])),
+  ]
+  assert message.encode(schema, decoded32.values)?.hex() == "0d070000000a080800000009000000"
+  let f64_data = bytes.from_ints([18, 8, 10, 0, 0, 0, 0, 0, 0, 0, 17, 11, 0, 0, 0, 0, 0, 0, 0])?
+  let decoded64 = message.decode(schema, f64_data)?
+  assert decoded64.values == [
+    message.Entry(f64, .Repeated([.Unsigned(0, 10)])),
+    message.Entry(f64, .Unsigned(0, 11)),
+  ]
+  assert message.encode(schema, decoded64.values)?.hex() == "110a00000000000000110b00000000000000"
+}
+
+test packed_fixed_rejects_malformed_lengths {
+  let schema = fixed_schema()
+  assert message.decode(schema, bytes.from_ints([10, 3, 1, 2, 3])?) is Err(_)
+  assert message.decode(schema, bytes.from_ints([10, 5, 1, 2, 3, 4, 5])?) is Err(_)
+  assert message.decode(schema, bytes.from_ints([10, 8, 1, 2, 3, 4])?) is Err(_)
+  assert message.decode(schema, bytes.from_ints([18, 4, 1, 2, 3, 4])?) is Err(_)
+  assert message.decode(schema, bytes.from_ints([18, 7, 1, 2, 3, 4, 5, 6, 7])?) is Err(_)
+  assert message.decode(schema, bytes.from_ints([18, 16, 1, 2, 3, 4])?) is Err(_)
+  assert message.decode(schema, bytes.from_ints([42, 3, 1, 2, 3])?) is Err(_)
+  assert message.decode(schema, bytes.from_ints([50, 4, 1, 2, 3, 4])?) is Err(_)
+  assert message.decode(schema, bytes.from_ints([13, 1, 2, 3])?) is Err(_)
+  assert message.decode(schema, bytes.from_ints([17, 1, 2, 3, 4, 5, 6, 7])?) is Err(_)
+  let empty = message.decode(schema, bytes.from_ints([10, 0])?)?
+  assert empty.values == [message.Entry(schema.fields[0], .Repeated([]))]
+}
+
+test duplicate_fixed_singular_last_wins {
+  let schema = message.Schema(
+    "SingleFixed",
+    [
+      message.FieldDesc(1, "f32", .Fixed32),
+      message.FieldDesc(2, "f64", .Fixed64),
+    ],
+  )
+  let data = bytes.from_ints([13, 1, 0, 0, 0, 13, 2, 0, 0, 0, 17, 1, 0, 0, 0, 0, 0, 0, 0, 17, 2, 0, 0, 0, 0, 0, 0, 0])?
+  let decoded = message.decode(schema, data)?
+  assert decoded.values == [
+    message.Entry(schema.fields[0], .Unsigned(0, 2)),
+    message.Entry(schema.fields[1], .Unsigned(0, 2)),
+  ]
+  assert message.encode(schema, decoded.values)?.hex() == "0d02000000110200000000000000"
 }
