@@ -691,7 +691,9 @@ export pure decode_utf8_column(validity: Bytes, offsets: Bytes, data: Bytes, len
   }
 
   let first_offset = xcodec.unpack_int32_le(offsets, 0)?
-  return Err(error.failure("utf8 offsets must start at zero")) when first_offset != 0
+  if first_offset < 0 or first_offset > data.len() {
+    return Err(error.failure("utf8 first offset out of range"))
+  }
 
   var out: List[Str?] = []
   var i = 0

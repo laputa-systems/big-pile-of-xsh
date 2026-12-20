@@ -325,9 +325,18 @@ test decode_record_batch_rejects_utf8_buffer_extent_mismatch {
   )
   assert ipc.decode_record_batch_message(truncated_data, framed.body, fields) is Err(_)
   let validity = bytes.from_ints([1])?
-  let nonzero_offsets = bytes.from_ints([1, 0, 0, 0, 1, 0, 0, 0])?
-  let data = bytes.from_ints([65])?
-  assert ipc.decode_utf8_column(validity, nonzero_offsets, data, 1) is Err(_)
+  let beyond = bytes.from_ints([2, 0, 0, 0])?
+  assert ipc.decode_utf8_column(validity, beyond, b"A", 0) is Err(_)
+  let reversed = bytes.from_ints([1, 0, 0, 0, 0, 0, 0, 0])?
+  assert ipc.decode_utf8_column(validity, reversed, b"A", 1) is Err(_)
+}
+
+test decode_utf8_with_unused_prefix {
+  let validity = bytes.from_ints([5])?
+  let offsets = bytes.from_ints([1, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0])?
+  let decoded = ipc.decode_utf8_column(validity, offsets, b"abcde", 3)?
+  let expected: List[Str?] = ["b", null, "cde"]
+  assert decoded == expected
 }
 
 test read_stream_rejects_record_batch_null_count_mismatch {
