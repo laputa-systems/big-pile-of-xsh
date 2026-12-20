@@ -40,6 +40,17 @@ if outside the default Go bin directory. The server digest, Python
 wheel and protoc download currently target this host. The native
 profile runs on all three supported platforms.
 
+## Performance
+
+Run `dev/check performance` for five trials at two sizes each of H3
+decoding and Arrow integer and float encoding. Use `dev/bench /absolute/path/to/runner`
+to alternate the locked interpreter with another executable accepting
+the same script and arguments. Every trial checks the full output digest.
+Divide rows by elapsed seconds for throughput. CPU and peak RSS include
+startup and output. Short runs can fall below the timer resolution.
+The [NATS benchmark](projects/xnats/PARITY.md) measures an idle broker
+and verified message bursts. These workloads do not count allocations.
+
 ## Independent checks
 
 These are bounded comparisons. Each lane's parity ledger records its gaps.
@@ -49,8 +60,8 @@ Foreign tools stay outside the production import path.
 |---|---:|---|
 | [xnats](projects/xnats/PARITY.md) | 51 | Pinned nats-server and nats.go, including delivery limits, queues, request/reply and a stalled subscriber |
 | [xarrow](projects/xarrow/PARITY.md) | 69 | Five primitive columns in both directions with PyArrow 26.0.1, including nullable sliced multi-batch streams |
-| [xgrpc](projects/xgrpc/PARITY.md) | 47 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries and descriptor metadata, no RPC transport |
-| [xpg](projects/xpg/PARITY.md) | 23 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of nullable bound parameters, multiple results and error recovery on 20devel |
+| [xgrpc](projects/xgrpc/PARITY.md) | 48 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries and descriptor metadata, no RPC transport |
+| [xpg](projects/xpg/PARITY.md) | 24 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of nullable bound parameters, multiple results and error recovery on 20devel |
 | [xwasm](projects/xwasm/PARITY.md) | 142 | Two official memory bounds, 68 WAT validation cases and select execution with pinned WABT |
 | [xcrdt](projects/xcrdt/PARITY.md) | 25 | 16 Automerge 3.6.0 change fixtures, keyed conflicts, concurrent list inserts, dependencies, actor forks and replay |
 | [xical](projects/xical/PARITY.md) | 31 | Pinned libical, 11 serialized content lines, five malformed cases and 33 recurrence instants |

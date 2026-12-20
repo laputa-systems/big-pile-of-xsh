@@ -71,6 +71,11 @@ xarrow)
     wheel=$work/${url##*/}
     fetch "$url" "$wheel" "$(pin '.independent_verification.pyarrow.sha256')"
     cd "$project"
+    for copies in 1 8; do
+        python3 fixtures/encode_reference.py "$copies" > "$work/expected"
+        xsh fixtures/encode.xsh "$copies" > "$work/actual"
+        cmp "$work/expected" "$work/actual"
+    done
     python3 fixtures/verify.py fixtures/expected_stream.hex
     uv run --no-project --python 3.14.11 --with "$wheel" python fixtures/interop.py
     ;;

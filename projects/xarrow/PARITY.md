@@ -74,3 +74,14 @@ NaNs by class only. Both versions matched all 12,288 values. On a busy
 M5 Max median retired instructions fell from 31.93 billion to 506 million.
 The process includes startup and decimal output. This exponent sweep
 does not estimate throughput for typical Arrow tables.
+
+## Signed integer and float encoding benchmark
+
+From the root, `dev/check oracle-xarrow` compares every encoded row with
+Python `struct.pack("<qd", ...)`. The same inputs in `dev/check performance`
+exercise 64 and 512 signed Int64 and Float64 pairs including signed zero,
+subnormals and finite extremes. Each run includes hex output. For a
+same-runner comparison use `xsh fixtures/encode.xsh 8` in each version
+of this lane and alternate versions over five pairs. The [generic packing
+candidate](https://github.com/laputa-systems/xsh/pull/932) reduced retired
+instructions on macOS arm64 while preserving the full output.
