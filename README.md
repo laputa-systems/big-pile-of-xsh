@@ -7,10 +7,12 @@ Start with [the roadmap](docs/roadmap.md). Eight independent lanes: xnats (NATS)
 ## Run the native gates
 
 From the repository root, `dev/check` acquires the locked tools, verifies
-their digests and runs Buildlib. Use `dev/check xpg` for one lane. The
+their digests with sha256sum and runs Buildlib. Use `dev/check xpg` for one lane. The
 full profile runs format checking, static checking, lint and all eight
 nonempty suites. Each lane freezes discovered test IDs and rejects an
-empty selection. The native workflow runs this profile once per platform.
+empty selection. Hosted CI uses `make test` to run this profile on
+macOS arm64 with sandbox-exec and on both Linux architectures with
+Docker and a pinned Alpine image. The tests can use loopback only.
 
 For offline runs after acquisition, retain the directory reported by
 `dev/acquire`. From the root, set PATH to include it first, clear
@@ -29,7 +31,7 @@ after acquisition and excludes these comparisons.
 The [launcher](dev/oracle) uses the lane locks, fresh scratch directories
 and loopback servers. It downloads and checks source archives and uses
 Go modules with checked-in checksums. Use a non-root account with Go
-1.27.5, Node 26.14, Python 3.14.11, uv, jaq, curl, OpenSSL, sha256sum,
+1.27.5, Node 26.14, Python 3.14.11, uv, jaq, curl, sha256sum,
 unzip, tar, CMake, Ninja, Make, Bison 3.8, Flex and a C/C++ toolchain.
 On Apple Silicon Homebrew, prepend `/opt/homebrew/opt/bison/bin` to PATH.
 Install the [pinned NATS server](projects/xnats/reference.lock.json)

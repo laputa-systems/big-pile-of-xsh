@@ -9,7 +9,7 @@ The mock backend shares no code with the client.
 
 The expanded probe passed on a clean macOS arm64 build of the locked
 PostgreSQL source tip (20devel). Verify the codeload tar.gz hash, place
-Bison 3.8 on PATH and run `./configure --prefix="$TMPDIR/pg-install" --without-icu --without-readline --without-zlib`, `make -j2` and `make install`.
+Bison 3.8 on PATH and run `./configure --prefix="$TMPDIR/pg-install" --without-icu --without-readline --without-zlib` in the PostgreSQL source tree. Build with two jobs and run the PostgreSQL install target there.
 Using only those binaries, create a disposable cluster with `initdb -D "$data" -A trust -U xpg --no-locale --encoding=UTF8`. Start with
 `pg_ctl -D "$data" -l "$TMPDIR/server.log" -o "-c unix_socket_directories='' -h 127.0.0.1 -p $port" -w start`
 on a free ephemeral loopback port. Run `xsh tests/postgres_check.xsh "$port"`

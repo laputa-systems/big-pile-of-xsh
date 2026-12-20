@@ -20,6 +20,7 @@
     "package": "@automerge/automerge",
     "version": "3.6.0",
     "node": "v26.14.0",
+    "sha256": "683923a97e13b77bd6af6fc59ea151f44cf80455cee793dc81a43036e0048717",
     "url": "https://registry.npmjs.org/@automerge/automerge/-/automerge-3.6.0.tgz",
     "integrity": "sha512-YnN/bq1jmBKZEehhpyN7NOYSrphzE32nlJ+eIDB+lVtMF3VavTcmhR/1SayUdulcVIAYeFWQ7J7TADEZKi04Pg==",
     "license": "MIT"

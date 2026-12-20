@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+[ "$#" -le 1 ] || { echo 'usage: dev/bench [runner]' >&2; exit 2; }
 root=$PWD
 bin=$(dev/acquire)
 export PATH="$bin:$PATH" XSH_PREPARED_CACHE=off XSH_MODULE_PATH=''
@@ -7,12 +8,15 @@ xsh dev/check-runtime.xsh
 mkdir -p .work/tmp
 work=$(mktemp -d "$root/.work/tmp/bench.XXXXXXXX")
 trap 'rm -r "$work"' EXIT
-trap 'exit 1' INT TERM
+trap 'trap - INT; kill -s INT "$$"' INT
+trap 'trap - TERM; kill -s TERM "$$"' TERM
+trap 'trap - HUP; kill -s HUP "$$"' HUP
 case $(uname -s) in
     Darwin) stats=-l ;;
     Linux) stats=-v ;;
     *) exit 2 ;;
 esac
+/usr/bin/time "$stats" true 2>"$work/probe" || { cat "$work/probe" >&2; exit 1; }
 cd projects/xgeo
 xsh --version
 uname -smr
