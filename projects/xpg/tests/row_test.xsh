@@ -24,6 +24,11 @@ test extended_rejects_invalid_text_and_excess_payload {
   assert pg.bind_message(["x\0y"]) is Err(_)
   let half = b"z".repeat(8388608)?.utf8()?
   assert pg.bind_message([half, half]) is Err(_)
+  let remainder = b"z".repeat(8388592)?.utf8()?
+  let frame = pg.bind_message([half, remainder])?
+  assert frame.len() == 16777221
+  assert frame[..5].hex() == "4201000004"
+  assert pg.bind_message([half, remainder + "z"]) is Err(_)
 }
 
 test extended_message_encoding {
