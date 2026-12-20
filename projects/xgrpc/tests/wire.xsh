@@ -113,7 +113,7 @@ test float32_boundaries_and_rounding_match_go_oracle {
   assert wire.float_to_fixed32(3.4028235677973366e38)? == 2139095040
   assert wire.float_to_fixed32(-3.4028234663852886e38)? == 4286578687
   assert wire.float_to_fixed32(-3.40282355e38)? == 4286578687
-  assert wire.float_to_fixed32(-3.4028235677973366e38)? == 4278190080
+  assert wire.float_to_fixed32(-3.4028235677973366e38)? == 4286578688
   assert wire.float_to_fixed32(1.000000059604644775390625)? == 1065353216
   assert wire.float_to_fixed32(-1.000000059604644775390625)? == 3212836864
   assert wire.float_to_fixed32(1.000000178813934326171875)? == 1065353218
@@ -138,7 +138,7 @@ test float_special_bit_patterns {
   assert negzero64.hi == 2147483648 and negzero64.lo == 0
   assert wire.float_to_fixed32(0.0 / 0.0)? == 2143289344
   assert wire.float_to_fixed32(1.0 / 0.0)? == 2139095040
-  assert wire.float_to_fixed32(-1.0 / 0.0)? == 4278190080
+  assert wire.float_to_fixed32(-1.0 / 0.0)? == 4286578688
   assert wire.float_to_fixed32(-0.0)? == 2147483648
 }
 

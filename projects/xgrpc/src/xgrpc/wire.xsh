@@ -440,7 +440,7 @@ export pure float_to_fixed64(value: Float) -> Result[ZigzagPair, WireError] {
 export pure float_to_fixed32(value: Float) -> Result[Int, WireError] {
   guard value == value else { return Ok(2143289344) }
   return Ok(2139095040) when value >= 3.4028235677973366e38
-  return Ok(4278190080) when value <= -3.4028235677973366e38
+  return Ok(4286578688) when value <= -3.4028235677973366e38
   if value == 0.0 {
     guard ! (1.0 / value < -1.0e308) else { return Ok(2147483648) }
     return Ok(0)

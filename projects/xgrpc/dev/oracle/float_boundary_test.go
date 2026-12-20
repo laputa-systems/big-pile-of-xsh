@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
-const floatBoundaryGolden = "2a20ffff7f7fffff7fff0000807f0000803f000080bf0000000000000080ffff7f00" +
+const floatBoundaryGolden = "2a24ffff7f7fffff7fff0000807f000080ff0000803f000080bf0000000000000080ffff7f00" +
 	"3228ffffffffffffef7ff0ace1486db3ea7ff0ace1486db3eaffffffffffffffefffffffffffffff8f40"
 
 func TestFloatBoundaryBits(t *testing.T) {
@@ -75,6 +75,7 @@ func TestFloatBoundaryMessageGolden(t *testing.T) {
 		3.40282355e38,
 		-3.40282355e38,
 		3.4028235677973366e38,
+		-3.4028235677973366e38,
 		1.000000059604644775390625,
 		-1.000000059604644775390625,
 		7.006492321624085e-46,

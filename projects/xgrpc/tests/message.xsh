@@ -203,6 +203,7 @@ test packed_float_boundary_goldens_match_go_oracle {
           .Real(3.40282355e38),
           .Real(-3.40282355e38),
           .Real(3.4028235677973366e38),
+          .Real(-3.4028235677973366e38),
           .Real(1.000000059604644775390625),
           .Real(-1.000000059604644775390625),
           .Real(7.006492321624085e-46),
@@ -224,7 +225,7 @@ test packed_float_boundary_goldens_match_go_oracle {
       ),
     ),
   ]
-  let golden = "2a20ffff7f7fffff7fff0000807f0000803f000080bf0000000000000080ffff7f003228ffffffffffffef7ff0ace1486db3ea7ff0ace1486db3eaffffffffffffffefffffffffffffff8f40"
+  let golden = "2a24ffff7f7fffff7fff0000807f000080ff0000803f000080bf0000000000000080ffff7f003228ffffffffffffef7ff0ace1486db3ea7ff0ace1486db3eaffffffffffffffefffffffffffffff8f40"
   let encoded = message.encode(schema, entries)?
   assert encoded.hex() == golden
   let decoded = message.decode(schema, encoded)?
