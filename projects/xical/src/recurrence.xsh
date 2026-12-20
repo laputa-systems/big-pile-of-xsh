@@ -186,27 +186,6 @@ pure validate_rule(rule: Rule) -> Result[Rule, RecurrenceError] {
   })
 }
 
-pure is_leap_year(year: Int) -> Bool {
-  (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
-}
-
-pure month_length(year: Int, month: Int) -> Int {
-  if month == 2 {
-    return 29 when is_leap_year(year)
-    return 28
-  }
-
-  return 30 when month == 4 or month == 6 or month == 9 or month == 11
-  31
-}
-
-pure require_start(start: timezone.DateTime) -> Result[timezone.DateTime, RecurrenceError] {
-  match timezone.utc_seconds(start) {
-    Ok(_) => Ok(start)
-    Err(error) => Err(Timezone(error))
-  }
-}
-
 pure expand_daily(
   rule: Rule,
   start: timezone.DateTime,
@@ -277,35 +256,29 @@ pure expand_monthly(
   start: timezone.DateTime,
   zone: timezone.Timezone,
 ) -> Result[List[Occurrence], RecurrenceError] {
-  let checked_start = require_start(start)?
-  let month_index = (checked_start.year - 1) * 12 + (checked_start.month - 1)
+  return Err(Timezone(timezone.InvalidDateTime)) unless timezone.valid_date_time(start)
+  var index = (start.year - 1) * 12 + start.month - 1
   var occurrences: List[Occurrence] = []
-  var step = 0
-  var scanned = 0
-  let scan_limit = rule.count * 16 + 16
-  while occurrences.len() < rule.count and scanned < scan_limit {
-    let index = month_index + step * rule.interval
+  while occurrences.len() < rule.count {
     let year = index / 12 + 1
     return Err(Timezone(timezone.OutOfRange)) when year > 9999
-    let month = index % 12 + 1
-    if checked_start.day <= month_length(year, month) {
-      let local = timezone.DateTime(
-        year:,
-        month:,
-        day: checked_start.day,
-        hour: checked_start.hour,
-        minute: checked_start.minute,
-        second: checked_start.second,
-      )
+    let local = timezone.DateTime(
+      year:,
+      month: index % 12 + 1,
+      day: start.day,
+      hour: start.hour,
+      minute: start.minute,
+      second: start.second,
+    )
+
+    if timezone.valid_date_time(local) {
       let utc = require_utc(zone, local)?
       occurrences += [{local: local, utc: utc}]
     }
 
-    step += 1
-    scanned += 1
+    index += rule.interval
   }
 
-  return Err(UnsatisfiableRule) when occurrences.len() < rule.count
   Ok(occurrences)
 }
 
@@ -317,12 +290,10 @@ export pure expand(
 ) -> Result[List[Occurrence], RecurrenceError] {
   let checked_rule = validate_rule(rule)?
   let checked_zone = require_zone(zone)?
-  let occurrences = if checked_rule.frequency == .Daily {
-    expand_daily(checked_rule, start, checked_zone)?
-  } else if checked_rule.frequency == .Weekly {
-    expand_weekly(checked_rule, start, checked_zone)?
-  } else {
-    expand_monthly(checked_rule, start, checked_zone)?
+  let occurrences = match checked_rule.frequency {
+    Daily => expand_daily(checked_rule, start, checked_zone)?,
+    Weekly => expand_weekly(checked_rule, start, checked_zone)?,
+    Monthly => expand_monthly(checked_rule, start, checked_zone)?,
   }
 
   var i = 1

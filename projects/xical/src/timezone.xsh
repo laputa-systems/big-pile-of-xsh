@@ -54,7 +54,8 @@ pure days_in_month(year: Int, month: Int) -> Int {
   31
 }
 
-pure valid_date_time(dt: DateTime) -> Bool {
+## Whether the civil fields form a valid Gregorian date and time before zone resolution.
+export pure valid_date_time(dt: DateTime) -> Bool {
   return false when dt.year < 1 or dt.year > 9999
   return false when dt.month < 1 or dt.month > 12
   return false when dt.day < 1 or dt.day > days_in_month(dt.year, dt.month)
