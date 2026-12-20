@@ -111,23 +111,8 @@ static int check(FILE *in) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 2 && (!strcmp(argv[1], "generate") || !strcmp(argv[1], "ids")))
-        return ids();
+    if (argc == 2 && !strcmp(argv[1], "generate")) return ids();
     if (argc == 1) return check(stdin);
-    if (argc == 2 && !strcmp(argv[1], "check")) return check(stdin);
-    if (argc == 3 && !strcmp(argv[1], "check")) {
-        FILE *in = fopen(argv[2], "r");
-        if (!in) {
-            perror(argv[2]);
-            return 1;
-        }
-        int status = check(in);
-        if (fclose(in) != 0) {
-            perror(argv[2]);
-            return 1;
-        }
-        return status;
-    }
-    fprintf(stderr, "usage: %s [generate | ids | check [FILE]]\n", argv[0]);
+    fprintf(stderr, "usage: %s [generate]\n", argv[0]);
     return 1;
 }

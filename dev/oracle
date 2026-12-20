@@ -87,6 +87,7 @@ xcrdt)
     node check.cjs
     cp -R "$project/reference" "$project/fixtures" .
     node reference/generate.cjs
+    NODE_PATH="$work/node_modules" node "$project/reference/encode_check.cjs"
     ;;
 xgeo)
     source_tree uber/h3 "$(pin .reference.commit)" "$(pin .reference.archive_sha256)"
@@ -99,6 +100,10 @@ xgeo)
     (cd "$project" && xsh reference/inspect.xsh "$work/ids") > actual
     cmp expected actual
     cc -std=c11 -O3 -Ibuild/src/h3lib/include "$project/reference/geometry.c" build/lib/libh3.a -lm -o geometry
+    cc -std=c11 -O3 -Ibuild/src/h3lib/include "$project/reference/centers.c" build/lib/libh3.a -lm -o centers
+    ./centers generate > center-ids
+    (cd "$project" && xsh reference/centers.xsh "$work/center-ids") > centers.out
+    ./centers < centers.out
     for corpus in generate grid; do
         ./geometry "$corpus" > points
         test -s points
