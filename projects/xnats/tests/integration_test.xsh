@@ -113,3 +113,41 @@ test request_subscribes_before_publish { |ctx|
   let _ = client.close(reply.client)?
   let _ = srv.handle.cancel()
 }
+
+test queue_subscription_preserves_sid { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let c = client.connect("127.0.0.1", srv.port)?
+  let _ = c.conn.send(b"SUB jobs workers 42\r\n", timeout: 3 * 1s)?
+  let ready = client.ping(c)?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  let _ = client.publish(publisher, "jobs", null, b"work")?
+  let got = client.next_msg(ready)?
+  assert got.frame.tokens[2] == "42"
+  assert got.frame.payload == b"work"
+  let _ = client.close(got.client)?
+  let _ = client.close(publisher)?
+  let _ = srv.handle.cancel()
+}
+
+test queue_group_delivers_once { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let a = client.connect("127.0.0.1", srv.port)?
+  let a_sub = client.subscribe(a, "jobs", "workers")
+  let a_ready = client.ping(a_sub.client)?
+  let b = client.connect("127.0.0.1", srv.port)?
+  let b_sub = client.subscribe(b, "jobs", "workers")
+  let b_ready = client.ping(b_sub.client)?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  let _ = client.publish(publisher, "jobs", null, b"work")?
+  let got = client.next_msg(a_ready)?
+  assert got.frame.payload == b"work"
+  match b_ready.conn.recv(1024, timeout: 100 * 1ms) {
+    Ok(_) => test.fail("second queue member received data")
+    Err(_) => {}
+  }
+
+  let _ = client.close(got.client)?
+  let _ = client.close(b_ready)?
+  let _ = client.close(publisher)?
+  let _ = srv.handle.cancel()
+}

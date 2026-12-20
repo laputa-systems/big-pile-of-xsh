@@ -14,7 +14,7 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 | Request/reply via `_INBOX` | yes | done | `request_reply` (responder + reply) |
 | UNSUB | yes | done | Python raw-socket UNSUB test; `broker.drop_sub` |
 | Wildcards `*` / `>` | yes | done | `wildcard_delivery`; Python `bar.*` + `>` test |
-| Queue groups (one delivery per group) | yes | done (basic) | `deliver` queue_seen guard; no dedicated native test yet — L2 |
+| Queue groups (one delivery per group) | yes | partial | Native `queue_group_delivers_once` and `queue_subscription_preserves_sid`; official client interoperability and fairness unverified. Selection always chooses the first matching member. |
 | Binary payloads | yes | done | `binary_payload`; `frame_test::binary_payload_preserved` |
 | Incremental bounded parsing (split frames) | yes | done | `frame_test::incomplete_*`, `two_frames_in_one_buffer` |
 | Malformed input handling (bad size, oversized, missing CRLF) | yes | done | `frame_test::bad_size_*`, `oversized_*`, `payload_without_crlf_*`; integration test |
@@ -29,6 +29,10 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 | Throughput 100k msg/s | L3 target | not met | smoke: ~10.4k msg/s single connection (see README) |
 
 Notes:
+
+- Official nats.go interoperability remains an L1 blocker; the pinned client
+  was absent from the local Go module cache during this slice. Native tests
+  do not establish external parity.
 
 - `client.request` currently subscribes to a fresh inbox and waits for the
   next MSG on that connection; a responder on another connection is required

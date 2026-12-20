@@ -79,10 +79,12 @@ proc handle_client_frame(state: broker.BrokerState, conn_id: Int, fr: frame.Fram
     }
     "SUB" => {
       guard fr.tokens.len() >= 3 else { return {state: state, out: b"-ERR 'SUB' bad format\r\n", close: true} }
-      let sid = if let Ok(n) = fr.tokens[2].parse_int_decimal() { n } else { 0 }
+      guard fr.tokens.len() <= 4 else { return {state: state, out: b"-ERR 'SUB' bad format\r\n", close: true} }
+      let sid_token = if fr.tokens.len() == 4 { fr.tokens[3] } else { fr.tokens[2] }
+      let sid = if let Ok(n) = sid_token.parse_int_decimal() { n } else { 0 }
       return {state: state, out: b"-ERR 'SUB' bad sid\r\n", close: true} when sid <= 0
-      let queue: Str? = if fr.tokens.len() > 3 { fr.tokens[3] } else { null }
-      {state: broker.add_sub(state, conn_id, fr.tokens[1], queue).state, out: b"", close: false}
+      let queue: Str? = if fr.tokens.len() == 4 { fr.tokens[2] } else { null }
+      {state: broker.add_sub(state, conn_id, fr.tokens[1], queue, sid).state, out: b"", close: false}
     }
     "UNSUB" => {
       guard fr.tokens.len() >= 2 else { return {state: state, out: b"-ERR 'UNSUB' bad format\r\n", close: true} }

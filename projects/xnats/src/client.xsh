@@ -90,7 +90,7 @@ export proc subscribe(client: Client, subject: Str, queue: Str?) [net, error] ->
   let line = if queue == null {
     bytes.from_text(f"SUB {subject} {sid}\r\n")
   } else {
-    bytes.from_text(f"SUB {subject} {sid} {queue}\r\n")
+    bytes.from_text(f"SUB {subject} {queue} {sid}\r\n")
   }
   let _ = client.conn.send(line, timeout: 5 * 1s)?
   {client: {conn: client.conn, buf: client.buf, next_sid: sid + 1, inbox_n: client.inbox_n}, sid: sid}
