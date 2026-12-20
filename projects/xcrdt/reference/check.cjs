@@ -12,4 +12,82 @@ const initial = A.from({ x: "first" }, "01");
 const next = A.change(A.clone(initial, "02"), doc => { doc.x = "new"; });
 assert.equal(next.x, "new");
 assert.equal(A.getConflicts(next, "x"), undefined);
-console.log("Both merge orders and causal overwrite matched");
+
+// Multi-actor cases use immutable scalar strings so each write is one
+// operation and explicit counters align with the native register model.
+const scalar = value => new A.ImmutableString(value);
+const visible = doc => String(doc.x);
+
+function branchDocs() {
+  const a = A.from({ x: scalar("first") }, "01");
+  const b = A.from({ x: scalar("second") }, "02");
+  return {
+    left: A.change(A.clone(a, "01"), doc => { doc.x = scalar("left"); }),
+    right: A.change(A.clone(b, "02"), doc => { doc.x = scalar("right"); }),
+  };
+}
+
+// Causal branch overwrites converge in both merge orders.
+for (const reversed of [false, true]) {
+  const { left, right } = branchDocs();
+  const merged = reversed ? A.merge(right, left) : A.merge(left, right);
+  assert.equal(visible(merged), "right");
+  assert.deepEqual(A.getConflicts(merged, "x"), { "2@01": "left", "2@02": "right" });
+}
+
+// Merging both branches through actor 03 resolves the conflict.
+{
+  const { left, right } = branchDocs();
+  const merged = A.merge(left, right);
+  const resolved = A.change(A.clone(merged, "03"), doc => { doc.x = scalar("resolved"); });
+  assert.equal(visible(resolved), "resolved");
+  assert.equal(A.getConflicts(resolved, "x"), undefined);
+}
+
+// Overwriting one branch keeps the concurrent branch visible.
+{
+  const a = A.from({ x: scalar("first") }, "01");
+  const b = A.from({ x: scalar("second") }, "02");
+  const left = A.change(A.clone(a, "01"), doc => { doc.x = scalar("left"); });
+  const merged = A.merge(left, b);
+  assert.equal(visible(merged), "left");
+  assert.deepEqual(A.getConflicts(merged, "x"), { "2@01": "left", "1@02": "second" });
+}
+
+// Three concurrent actors: actor 03 wins the equal-counter tie-break.
+{
+  const a = A.from({ x: scalar("a") }, "01");
+  const b = A.from({ x: scalar("b") }, "02");
+  const c = A.from({ x: scalar("c") }, "03");
+  const merged = A.merge(A.merge(a, b), c);
+  assert.equal(visible(merged), "c");
+  assert.deepEqual(A.getConflicts(merged, "x"), { "1@01": "a", "1@02": "b", "1@03": "c" });
+  const resolved = A.change(A.clone(merged, "04"), doc => { doc.x = scalar("all"); });
+  assert.equal(visible(resolved), "all");
+  assert.equal(A.getConflicts(resolved, "x"), undefined);
+}
+
+// A higher counter wins even when the actor is lower.
+{
+  const base = A.from({ x: scalar("old") }, "01");
+  const high = A.change(A.clone(base, "01"), doc => { doc.x = scalar("new"); });
+  const low = A.from({ x: scalar("low") }, "02");
+  const merged = A.merge(high, low);
+  assert.equal(visible(merged), "new");
+  assert.deepEqual(A.getConflicts(merged, "x"), { "2@01": "new", "1@02": "low" });
+}
+
+// Replaying a duplicate branch change does not change conflicts or heads.
+{
+  const { left, right } = branchDocs();
+  const duplicate = A.clone(left);
+  const merged = A.merge(left, right);
+  const replayed = A.merge(merged, duplicate);
+  assert.equal(visible(replayed), "right");
+  assert.deepEqual(A.getConflicts(replayed, "x"), { "2@01": "left", "2@02": "right" });
+  assert.deepEqual(A.getHeads(replayed), A.getHeads(merged));
+}
+
+// Invalid causal histories are rejected only by the native apply boundary;
+// Automerge's public API constructs valid changes, so no oracle case exists.
+console.log("Both merge orders, causal overwrite, multi-actor conflicts and replay matched");
