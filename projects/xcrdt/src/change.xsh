@@ -31,7 +31,8 @@ const COL_PRED_COUNTER = 115
 const COL_EXPAND = 148
 const COL_MARK_NAME = 165
 
-## A decoded change projected to the single root map property it writes.
+## A decoded change projected to the root map property it writes or the root
+## list it creates, or to scalar string insertions into one existing list.
 ## `hash` and `dependencies` are full 32-byte SHA-256 digests in hex.
 export type Decoded = {
   key: Str,
@@ -40,18 +41,24 @@ export type Decoded = {
   seq: Int,
   dependencies: List[Str],
   writes: List[document.Write],
+  creates_list: Bool,
+  list_object: document.Id?,
+  inserts: List[document.ListInsert],
 }
 
 ## Verified metadata retained for one imported change.
 export type ChangeRecord = {key: Str, actor: Int, seq: Int, dependencies: List[Str]}
 
-## Import state: independent registers per map key, imported change records by
-## full hash, actor sequence to change hash mapping and latest sequence per actor.
+## Import state: independent scalar registers per map key, independent list
+## sequences per list key, imported change records by full hash, actor sequence
+## to change hash mapping, latest sequence per actor and list object to key.
 export type State = {
   registers: Map[document.Document],
   changes: Map[ChangeRecord],
   actor_seqs: Map[Str],
   actor_latest: Map[Int],
+  lists: Map[document.ListDocument],
+  list_objects: Map[Str],
 }
 
 type IntRead = {value: Int, next: Int}
@@ -246,6 +253,17 @@ pure null_ints(count: Int) -> List[Int?] {
 
 pure null_strings(count: Int) -> List[Str?] {
   let out: List[Str?] = collect {
+    var i = 0
+    while i < count {
+      yield null
+      i = i + 1
+    }
+  }
+  out
+}
+
+pure null_ids(count: Int) -> List[document.Id?] {
+  let out: List[document.Id?] = collect {
     var i = 0
     while i < count {
       yield null
@@ -551,26 +569,53 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   let actions = decode_rle_uint(action_column, MAX_OPERATIONS)?
   return Err(error.failure("change has no operations")) when actions.is_empty()
   let op_count = actions.len()
+  var has_make_list = false
+  var has_set = false
   for action in actions {
-    guard action == 1 else {
+    guard let value = action else {
+      return Err(error.failure("unexpected null action"))
+    }
+    if value == 2 {
+      has_make_list = true
+    } else if value == 1 {
+      has_set = true
+    } else {
       return Err(error.failure("unsupported operation action"))
     }
   }
 
+  return Err(error.failure("unsupported mixed operations")) when has_make_list and has_set
   let obj_actor_column = find_column(columns, COL_OBJ_ACTOR)
   let obj_counter_column = find_column(columns, COL_OBJ_COUNTER)
   let obj_actor_missing = obj_actor_column == null
   let obj_counter_missing = obj_counter_column == null
   return Err(error.failure("invalid object columns")) when obj_actor_missing != obj_counter_missing
+  var objects: List[document.Id?] = null_ids(op_count)
   if obj_actor_column != null {
     let obj_actors = decode_uint_column(obj_actor_column, op_count)?
     let obj_counters = decode_uint_column(obj_counter_column, op_count)?
-    var i = 0
-    while i < op_count {
-      let actor = obj_actors[i]
-      let counter = obj_counters[i]
-      return Err(error.failure("unsupported non-root object")) when actor != null or (counter != null and counter != 0)
-      i = i + 1
+    objects = collect {
+      var index = 0
+      while index < op_count {
+        let actor_index = obj_actors[index]
+        let counter = obj_counters[index]
+        if actor_index == null {
+          if counter != null {
+            return Err(error.failure("invalid object columns")) when counter != 0
+          }
+
+          yield null
+        } else {
+          guard counter != null else {
+            return Err(error.failure("invalid object columns"))
+          }
+          return Err(error.failure("invalid object columns")) when counter <= 0
+          let actor = resolve_actor(actor_index, author, others)?
+          yield document.Id(actor:, counter:)
+        }
+
+        index = index + 1
+      }
     }
   }
 
@@ -578,30 +623,95 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   let key_counters = decode_delta_column(find_column(columns, COL_KEY_COUNTER), op_count)?
   let key_strings = decode_string_column(find_column(columns, COL_KEY_STRING), op_count)?
   var chosen_key = ""
+  var has_prop_key = false
+  var has_seq_key = false
   var i = 0
-  while i < op_count {
-    let actor = key_actors[i]
-    let counter = key_counters[i]
-    let key = key_strings[i]
-    return Err(error.failure("unsupported key")) when key == null
-    return Err(error.failure("invalid key columns")) when actor != null or counter != null
-    if i == 0 {
-      chosen_key = key
-    } else if key != chosen_key {
-      return Err(error.failure("unsupported multiple keys"))
-    }
+  let seq_keys: List[document.Id?] = collect {
+    while i < op_count {
+      let actor_index = key_actors[i]
+      let counter = key_counters[i]
+      let key = key_strings[i]
+      if key != null {
+        if actor_index != null or counter != null {
+          return Err(error.failure("invalid key columns"))
+        }
 
-    i = i + 1
+        if has_prop_key {
+          return Err(error.failure("unsupported multiple keys")) when key != chosen_key
+        } else {
+          chosen_key = key
+          has_prop_key = true
+        }
+
+        yield null
+      } else {
+        guard counter != null else {
+          return Err(error.failure("invalid key columns"))
+        }
+        if actor_index == null {
+          guard counter == 0 else {
+            return Err(error.failure("invalid key columns"))
+          }
+          has_seq_key = true
+          yield null
+        } else {
+          guard counter > 0 else {
+            return Err(error.failure("invalid key columns"))
+          }
+          let actor = resolve_actor(actor_index, author, others)?
+          has_seq_key = true
+          yield document.Id(actor:, counter:)
+        }
+      }
+
+      i = i + 1
+    }
   }
 
   let insert_column = find_column(columns, COL_INSERT)
   return Err(error.failure("missing insert column")) when insert_column == null
-  let inserts = decode_boolean(insert_column, op_count)?
-  return Err(error.failure("insert column row count mismatch")) when inserts.len() != op_count
-  for inserted in inserts {
-    guard ! inserted else {
-      return Err(error.failure("unsupported list insert"))
+  let insert_flags = decode_boolean(insert_column, op_count)?
+  return Err(error.failure("insert column row count mismatch")) when insert_flags.len() != op_count
+  var has_insert_flag = false
+  var has_plain_flag = false
+  for inserted in insert_flags {
+    if inserted {
+      has_insert_flag = true
+    } else {
+      has_plain_flag = true
     }
+  }
+
+  return Err(error.failure("unsupported mixed insert flags")) when has_insert_flag and has_plain_flag
+  var root_objects = 0
+  var child_objects = 0
+  var chosen_object: document.Id? = null
+  for obj in objects {
+    if obj == null {
+      root_objects = root_objects + 1
+    } else {
+      let object_id = obj
+      child_objects = child_objects + 1
+      if chosen_object == null {
+        chosen_object = object_id
+      } else {
+        return Err(error.failure("unsupported multiple objects")) when chosen_object != object_id
+      }
+    }
+  }
+
+  if has_make_list {
+    return Err(error.failure("unsupported list creation")) when ! has_prop_key or has_seq_key
+    return Err(error.failure("unsupported list creation")) when has_insert_flag or child_objects != 0
+    return Err(error.failure("unsupported list creation")) when op_count != 1
+  } else if has_seq_key {
+    return Err(error.failure("unsupported list insert")) when has_prop_key or ! has_insert_flag
+    return Err(error.failure("unsupported list insert")) when root_objects != 0
+    return Err(error.failure("unsupported list insert")) when chosen_object == null
+  } else {
+    return Err(error.failure("unsupported list insert")) when has_insert_flag
+    return Err(error.failure("unsupported non-root object")) when child_objects != 0
+    return Err(error.failure("unsupported key")) when ! has_prop_key
   }
 
   let value_meta_column = find_column(columns, COL_VALUE_META)
@@ -616,17 +726,22 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
       guard let meta = metas[index] else {
         return Err(error.failure("unexpected null value metadata"))
       }
-      return Err(error.failure("unsupported value type")) when meta.bit_and(15) != 6
-      let size = meta / 16
-      return Err(error.failure("write limit exceeded")) when size > MAX_STRING_BYTES
-      return Err(error.failure("truncated value column")) when raw_offset > raw.len() or size > raw.len() - raw_offset
-      if let Ok(text) = raw.slice(raw_offset, size).utf8() {
-        yield text
+      if has_make_list {
+        return Err(error.failure("invalid list value metadata")) when meta != 0
+        yield ""
       } else {
-        return Err(error.failure("invalid UTF-8 string value"))
+        return Err(error.failure("unsupported value type")) when meta.bit_and(15) != 6
+        let size = meta / 16
+        return Err(error.failure("write limit exceeded")) when size > MAX_STRING_BYTES
+        return Err(error.failure("truncated value column")) when raw_offset > raw.len() or size > raw.len() - raw_offset
+        if let Ok(text) = raw.slice(raw_offset, size).utf8() {
+          raw_offset = raw_offset + size
+          yield text
+        } else {
+          return Err(error.failure("invalid UTF-8 string value"))
+        }
       }
 
-      raw_offset = raw_offset + size
       index = index + 1
     }
   }
@@ -648,6 +763,10 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
       yield count
       index = index + 1
     }
+  }
+
+  if has_make_list or has_seq_key {
+    return Err(error.failure("unsupported list predecessor")) when total_predecessors != 0
   }
 
   let predecessor_actor_column = find_column(columns, COL_PRED_ACTOR)
@@ -713,6 +832,49 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     }
   }
 
+  if has_make_list {
+    let list_object = document.Id(actor: author, counter: start_op.value)
+    return Ok(
+      Decoded(
+        key: chosen_key,
+        hash: digest,
+        actor: author,
+        seq: sequence.value,
+        dependencies: dependency_hashes,
+        writes: [],
+        creates_list: true,
+        list_object:,
+        inserts: [],
+      ),
+    )
+  } else if has_seq_key {
+    guard let target = chosen_object else {
+      return Err(error.failure("invalid list object"))
+    }
+    let list_inserts = collect {
+      var index = 0
+      while index < op_count {
+        let counter = add_checked(start_op.value, index)?
+        let after = seq_keys[index]
+        yield document.ListInsert(actor: author, counter:, after:, value: values[index])
+        index = index + 1
+      }
+    }
+    return Ok(
+      Decoded(
+        key: "",
+        hash: digest,
+        actor: author,
+        seq: sequence.value,
+        dependencies: dependency_hashes,
+        writes: [],
+        creates_list: false,
+        list_object: target,
+        inserts: list_inserts,
+      ),
+    )
+  }
+
   let writes = collect {
     var index = 0
     while index < op_count {
@@ -730,6 +892,9 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
       seq: sequence.value,
       dependencies: dependency_hashes,
       writes:,
+      creates_list: false,
+      list_object: null,
+      inserts: [],
     ),
   )
 }
@@ -757,12 +922,26 @@ pure depends_on(target: Str, start: List[Str], changes: Map[ChangeRecord]) -> Bo
 
 ## Create an empty keyed import state.
 export pure empty() -> State {
-  {registers: {}, changes: {}, actor_seqs: {}, actor_latest: {}}
+  {registers: {}, changes: {}, actor_seqs: {}, actor_latest: {}, lists: {}, list_objects: {}}
 }
 
 ## Return the register for one property key, or an empty register if absent.
 export pure register(state: State, key: Str) -> document.Document {
   state.registers.get(key) ?? document.empty()
+}
+
+## Return the list sequence for one property key, or an empty list if absent.
+export pure list(state: State, key: Str) -> document.ListDocument {
+  state.lists.get(key) ?? document.empty_list()
+}
+
+## Return visible list string values for one key in deterministic order.
+export pure list_values(state: State, key: Str) -> List[Str] {
+  document.list_values(list(state, key))
+}
+
+pure list_object_key(id: document.Id) -> Str {
+  f"{id.actor}:{id.counter}"
 }
 
 ## Decode and apply one change into keyed map state. Dependencies must already
@@ -795,22 +974,62 @@ export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
     return Err(error.failure("broken actor sequence")) unless depends_on(previous, decoded.dependencies, state.changes)
   }
 
-  var doc = state.registers.get(decoded.key) ?? document.empty()
-  for write in decoded.writes {
-    doc = document.apply(doc, write)?
+  var resolved_key = decoded.key
+  var registers = state.registers
+  var lists = state.lists
+  var list_objects = state.list_objects
+  if decoded.creates_list {
+    return Err(error.failure("list key conflict")) when state.registers.get(decoded.key) is Ok(_) or state.lists.get(
+      decoded.key,
+    ) is Ok(_)
+    guard let object_id = decoded.list_object else {
+      return Err(error.failure("missing list object"))
+    }
+    let object_key = list_object_key(object_id)
+    return Err(error.failure("duplicate list object")) when state.list_objects.get(object_key) is Ok(_)
+    lists = state.lists.set(decoded.key, document.empty_list())
+    list_objects = state.list_objects.set(object_key, decoded.key)
+  } else if ! decoded.inserts.is_empty() {
+    guard let object_id = decoded.list_object else {
+      return Err(error.failure("missing list object"))
+    }
+    let object_key = list_object_key(object_id)
+    var key = ""
+    if let Ok(found) = state.list_objects.get(object_key) {
+      key = found
+    } else {
+      return Err(error.failure("unknown list object"))
+    }
+
+    resolved_key = key
+    var doc = state.lists.get(key) ?? document.empty_list()
+    for insert in decoded.inserts {
+      doc = document.list_apply(doc, insert)?
+    }
+
+    lists = state.lists.set(key, doc)
+  } else {
+    var doc = state.registers.get(decoded.key) ?? document.empty()
+    for write in decoded.writes {
+      doc = document.apply(doc, write)?
+    }
+
+    registers = state.registers.set(decoded.key, doc)
   }
 
   let record = ChangeRecord(
-    key: decoded.key,
+    key: resolved_key,
     actor: decoded.actor,
     seq: decoded.seq,
     dependencies: decoded.dependencies,
   )
   Ok({
-    registers: state.registers.set(decoded.key, doc),
+    registers: registers,
     changes: state.changes.set(decoded.hash, record),
     actor_seqs: state.actor_seqs.set(seq_key, decoded.hash),
     actor_latest: state.actor_latest.set(actor_key, decoded.seq),
+    lists: lists,
+    list_objects: list_objects,
   })
 }
 

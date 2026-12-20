@@ -90,4 +90,33 @@ for (const reversed of [false, true]) {
 
 // Invalid causal histories are rejected only by the native apply boundary;
 // Automerge's public API constructs valid changes, so no oracle case exists.
-console.log("Both merge orders, causal overwrite, multi-actor conflicts and replay matched");
+
+// Root list creation and concurrent scalar string insertions converge in both
+// merge orders with deterministic sibling order by descending operation id.
+function listPair() {
+  const base = A.from({ items: [] }, "05");
+  const left = A.change(A.clone(base, "05"), doc => {
+    doc.items.insertAt(0, scalar("a1"));
+    doc.items.insertAt(0, scalar("a2"));
+  });
+  const right = A.change(A.clone(base, "06"), doc => {
+    doc.items.insertAt(0, scalar("b1"));
+  });
+  return { left, right };
+}
+
+for (const reversed of [false, true]) {
+  const { left, right } = listPair();
+  const merged = reversed ? A.merge(right, left) : A.merge(left, right);
+  assert.deepEqual(merged.items.map(String), ["a2", "b1", "a1"]);
+}
+
+{
+  const { left, right } = listPair();
+  const merged = A.merge(left, right);
+  const replayed = A.merge(A.clone(merged), A.clone(left));
+  assert.deepEqual(replayed.items.map(String), ["a2", "b1", "a1"]);
+  assert.deepEqual(A.getHeads(replayed), A.getHeads(merged));
+}
+
+console.log("Both merge orders, causal overwrite, multi-actor conflicts, list inserts and replay matched");

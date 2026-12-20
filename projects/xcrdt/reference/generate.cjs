@@ -49,6 +49,54 @@ const textDoc = A.from({ x: "plain text" }, "01");
 const blankChanges = changes(blankDoc);
 const textChanges = changes(textDoc);
 
+// Root list creation followed by concurrent scalar string insertions at the
+// list head. Actor 05 inserts two items in one change (counters 2 and 3) and
+// actor 06 inserts one concurrent item (counter 2) so sibling order exercises
+// both the counter and actor tie-breaks. Actor 07 then inserts after an
+// existing item from actor 05 to cover non-head element keys and non-author
+// actor table entries.
+function listPair() {
+  const base = A.from({ items: [] }, "05");
+  const left = A.change(A.clone(base, "05"), doc => {
+    doc.items.insertAt(0, scalar("a1"));
+    doc.items.insertAt(0, scalar("a2"));
+  });
+  const right = A.change(A.clone(base, "06"), doc => {
+    doc.items.insertAt(0, scalar("b1"));
+  });
+  return { base, left, right };
+}
+
+const listPairDocs = listPair();
+const listBaseChanges = changes(listPairDocs.base);
+const listLeftChanges = changes(listPairDocs.left);
+const listRightChanges = changes(listPairDocs.right);
+const listMerged = A.merge(A.clone(listPairDocs.left), A.clone(listPairDocs.right));
+const listMergedReversed = A.merge(A.clone(listPairDocs.right), A.clone(listPairDocs.left));
+for (const merged of [listMerged, listMergedReversed]) {
+  assert.deepEqual(merged.items.map(String), ["a2", "b1", "a1"]);
+}
+const listReplay = A.merge(A.clone(listMerged), A.clone(listPairDocs.left));
+assert.deepEqual(listReplay.items.map(String), ["a2", "b1", "a1"]);
+assert.deepEqual(A.getHeads(listReplay), A.getHeads(listMerged));
+const listAfterDoc = A.change(A.clone(listMerged, "07"), doc => {
+  doc.items.insertAt(1, scalar("tail"));
+});
+assert.deepEqual(listAfterDoc.items.map(String), ["a2", "tail", "b1", "a1"]);
+const listAfterReversed = A.merge(A.clone(listMergedReversed), A.clone(listAfterDoc));
+assert.deepEqual(listAfterReversed.items.map(String), ["a2", "tail", "b1", "a1"]);
+const listAfterChanges = changes(listAfterDoc);
+assert.equal(listBaseChanges.length, 1);
+assert.equal(listLeftChanges.length, 2);
+assert.equal(listRightChanges.length, 2);
+assert.equal(listAfterChanges.length, 4);
+assert.deepEqual(listLeftChanges[0], listBaseChanges[0]);
+assert.deepEqual(listRightChanges[0], listBaseChanges[0]);
+const listAfterByActor = new Map(listAfterChanges.map(change => [A.decodeChange(change).actor, change]));
+for (const actor of ["05", "06", "07"]) {
+  assert.ok(listAfterByActor.has(actor));
+}
+
 // Four concurrent root changes: two writers conflict on x and two on y.
 const xLeftDoc = A.from({ x: scalar("x-left") }, "01");
 const xRightDoc = A.from({ x: scalar("x-right") }, "02");
@@ -93,6 +141,10 @@ const fixtures = {
   "concurrent_x_right.bin": concurrentByActor.get("02"),
   "concurrent_y_left.bin": concurrentByActor.get("03"),
   "concurrent_y_right.bin": concurrentByActor.get("04"),
+  "list_create.bin": listBaseChanges[0],
+  "list_left.bin": listLeftChanges[1],
+  "list_right.bin": listRightChanges[1],
+  "list_after.bin": listAfterByActor.get("07"),
 };
 
 const fixtureDir = path.join(__dirname, "..", "fixtures", "changes");

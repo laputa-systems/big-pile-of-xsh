@@ -6,10 +6,10 @@ Initial denominator: a root map string register with single-byte actors, explici
 | --- | --- | --- |
 | Concurrent writes and deterministic winner | Native experiment | Local tests cover opposite arrival orders and three-actor counter/actor tie-breaks; Automerge 3.6.0 matched both orders and the visible conflict set |
 | Explicit predecessor overwrite | Native experiment | Missing, duplicate, self, nonpositive, out-of-range and non-decreasing predecessors rejected; causal branch overwrites, partial overwrite and branch merge covered; visibility not validated |
-| Bounds | Partial | Write count, predecessor count and value bytes checked through `apply`; change import caps chunk bytes, operations, dependencies and columns; direct record construction bypasses checks |
-| Reference-generated changes and state | Bounded native subset | 12 actual release 3.6.0 `getChanges` fixtures cover single root scalar string writes, competing branches, a resolved three-actor change, a multi-operation change, an empty string value, and four concurrent changes whose `x` and `y` conflicts stay in independent per-key registers; native tests consume the fixture bytes, while pinned tip and official fixtures remain open |
-| Automerge binary change import | Bounded native subset | Uncompressed change chunks with root map scalar string puts (one property key per change) and single-byte actors decode through real header/checksum and column decoders into keyed map import state with independent per-key registers; full dependency hashes and actor sequence continuity are verified, duplicate replay is idempotent and actor-sequence forks are rejected; overlong signed/unsigned LEB, non-empty `extra_bytes` and malformed encodings are rejected; encoding, compressed chunks, objects, lists, text, counters and marks remain unsupported |
-| Map/list documents and bidirectional change import | Open | Required for C1; only one-way bounded root scalar string import with keyed per-property state is implemented; no change encoding/export |
+| Bounds | Partial | Write count, predecessor count and value bytes checked through `apply`; list count, parent validity and value bytes checked through `list_apply`; change import caps chunk bytes, operations, dependencies and columns; direct record construction bypasses checks |
+| Reference-generated changes and state | Bounded native subset | 16 actual release 3.6.0 `getChanges` fixtures cover single root scalar string writes, competing branches, a resolved three-actor change, a multi-operation change, an empty string value, four concurrent changes whose `x` and `y` conflicts stay in independent per-key registers, a root list creation, two concurrent actor insert changes into that list (multi-op actor 05 and actor 06), and an actor 07 insertion after an existing element; `generate.cjs` and `check.cjs` verify both list merge orders and replay against release 3.6.0, native tests consume the fixture bytes, while pinned tip and official fixtures remain open |
+| Automerge binary change import | Bounded native subset | Uncompressed change chunks with root map scalar string puts (one property key per change), root map list creation (no predecessors), or scalar string insertions into one existing root list (head or existing element key, empty predecessors) and single-byte actors decode through real header/checksum and column decoders into keyed map import state with independent per-key registers and list sequences plus a list-object-to-key map; full dependency hashes and actor sequence continuity are verified, duplicate replay is idempotent and actor-sequence forks are rejected; list siblings and descendants converge to deterministic order across arrival/merge orders and replay; overlong signed/unsigned LEB, non-empty `extra_bytes`, malformed encodings, unsupported actions, value types, list predecessors, unknown list objects and missing list parents are rejected; encoding, compressed chunks, map/text/counter/mark objects, list updates/deletes and nested objects remain unsupported |
+| Map/list documents and bidirectional change import | Bounded native subset | One-way bounded root list creation and concurrent scalar string insertions are imported alongside keyed root map scalar string registers; required C1 work still lacks change encoding/export, map creation, list edits/deletes and full conflict normalization |
 | Performance and resource measurement | Open | No paired baseline, no measured allocation or RSS |
 | XSH API inventory and producer feedback | Open | No comprehensive `xsht api` inventory or verified producer finding |
 
@@ -26,13 +26,16 @@ reference, separate from the source tip.
 
 The probe also checks multi-actor causal branch overwrites in both
 merge orders, overwriting one branch while retaining the other, three
-concurrent actors, actor 03 resolving both branches and a higher-counter
-lower-actor win. Those cases use immutable scalar strings so each write
-is one operation and counters align with the native model. Release 3.6.0
-matched them and kept conflicts and heads stable after replaying a
-duplicate branch change. Invalid causal histories remain a native
-`apply` boundary because Automerge's public API constructs valid
-changes; no malformed-change oracle is claimed.
+concurrent actors, actor 03 resolving both branches, a higher-counter
+lower-actor win and root list creation with concurrent scalar string
+insertions plus duplicate-change replay. Those cases use immutable scalar
+strings so each write is one operation and counters align with the native
+model. Release 3.6.0 matched them, including list order `[a2, b1, a1]`
+in both merge orders and stable heads/order after replay, and kept
+conflicts and heads stable after replaying a duplicate branch change.
+Invalid causal histories remain a native `apply` boundary because
+Automerge's public API constructs valid changes; no malformed-change
+oracle is claimed.
 
 `fixtures/changes/` holds binary change chunks generated by the locked
 release 3.6.0 `getChanges` with a fixed clock. Run with the same NODE_PATH
@@ -44,23 +47,33 @@ node reference/generate.cjs
 ```
 
 The generator writes or verifies single_first, single_second,
-branch_left, branch_right, resolved, multi, blank, text and four
-concurrent fixtures (`x`-left, `x`-right, `y`-left, `y`-right), checking
-the release version, branch conflict semantics, separate `x`/`y`
-conflicts and that `blank.bin` forks actor 01 sequence 1 relative to
-`single_first.bin` while regenerating exact bytes. Native `change.decode`,
-`change.empty`, `change.import_change`, `change.import_changes` and
-`change.register` consume those actual bytes. The keyed import state
-retains independent per-key registers, verifies actor sequence continuity
-with the previous actor change reachable from dependencies, verifies full
-32-byte dependency hashes (so `[blank.bin, branch_left.bin]` fails missing
+branch_left, branch_right, resolved, multi, blank, text, four
+concurrent map fixtures (`x`-left, `x`-right, `y`-left, `y`-right) and
+four list fixtures (`list_create`, `list_left`, `list_right`,
+`list_after`), checking the release version, branch conflict semantics,
+separate `x`/`y` conflicts, both list merge orders, list replay, the
+after-element insertion and that `blank.bin` forks actor 01 sequence 1
+relative to `single_first.bin` while regenerating exact bytes. Native
+`change.decode`, `change.empty`, `change.import_change`,
+`change.import_changes`, `change.register`, `change.list` and
+`change.list_values` consume those actual bytes. The keyed import state
+retains independent per-key scalar registers and list sequences plus a
+list-object-to-key mapping, verifies actor sequence continuity with the
+previous actor change reachable from dependencies, verifies full 32-byte
+dependency hashes (so `[blank.bin, branch_left.bin]` fails missing
 dependency despite matching actor/counter), accepts duplicate hash replay
-and rejects forks of an actor sequence. Malformed chunks reject bad magic,
+and rejects forks of an actor sequence. List import verifies the list
+object was created, orders concurrent siblings by descending operation id
+(counter, then actor), depth-first, rejects missing element parents and
+keeps list and scalar keys separate. Malformed chunks reject bad magic,
 chunk type, declared length, checksum, truncated or overflowing columns,
 overlong signed and unsigned LEB, compressed columns, invalid actor
-framing, invalid UTF-8, non-empty `extra_bytes` and unsupported value
-types. Tests re-sign structurally mutated bodies with a valid SHA-256
-checksum so LEB and column decoding paths are exercised. Limitations:
-one property key per change, no change encoding, and unsupported chunks,
-objects, lists, text, counters, marks and `extra_bytes` return an error or
-remain unimplemented.
+framing, invalid UTF-8, non-empty `extra_bytes`, unsupported value types,
+unsupported actions, list predecessors, unknown list objects and missing
+list parents. Tests re-sign structurally mutated bodies with a valid
+SHA-256 checksum so LEB and column decoding paths are exercised.
+Limitations: one property key per root map change, list creation only
+without predecessors, list insertions only scalar strings at the head or
+after an existing element, no change encoding, and unsupported chunks,
+objects, map creation, text, counters, marks, list updates/deletes and
+`extra_bytes` return an error or remain unimplemented.

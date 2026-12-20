@@ -245,3 +245,66 @@ test reject_invalid_causal_histories {
   assert document.conflicts(accepted) == [valid]
   assert document.winner(accepted) == valid
 }
+
+test list_sequence_orders_siblings_and_replay {
+  let a1 = document.ListInsert(actor: 5, counter: 2, after: null, value: "a1")
+  let a2 = document.ListInsert(actor: 5, counter: 3, after: null, value: "a2")
+  let b1 = document.ListInsert(actor: 6, counter: 2, after: null, value: "b1")
+  var forward = document.empty_list()
+  for insert in [a1, a2, b1] {
+    forward = document.list_apply(forward, insert)?
+  }
+
+  var backward = document.empty_list()
+  for insert in [b1, a2, a1] {
+    backward = document.list_apply(backward, insert)?
+  }
+
+  assert document.list_values(forward) == ["a2", "b1", "a1"]
+  assert document.list_values(backward) == ["a2", "b1", "a1"]
+  assert document.list_order(forward) == document.list_order(backward)
+  let tail = document.ListInsert(actor: 7, counter: 4, after: document.Id(actor: 5, counter: 3), value: "tail")
+  let with_tail = document.list_apply(forward, tail)?
+  assert document.list_values(with_tail) == ["a2", "tail", "b1", "a1"]
+  assert document.list_apply(with_tail, tail)? == with_tail
+}
+
+test reject_invalid_list_inserts {
+  let base = document.ListInsert(actor: 5, counter: 2, after: null, value: "a")
+  let doc = document.list_apply(document.empty_list(), base)?
+  assert document.list_apply(doc, base)? == doc
+  let conflicting = document.ListInsert(actor: 5, counter: 2, after: null, value: "other")
+  assert document.list_apply(doc, conflicting) is Err(_)
+  let zero_counter = document.ListInsert(actor: 5, counter: 0, after: null, value: "a")
+  assert document.list_apply(doc, zero_counter) is Err(_)
+  let high_actor = document.ListInsert(actor: 256, counter: 3, after: null, value: "a")
+  assert document.list_apply(doc, high_actor) is Err(_)
+  let missing = document.ListInsert(actor: 5, counter: 4, after: document.Id(actor: 9, counter: 1), value: "b")
+  assert document.list_apply(doc, missing) is Err(_)
+  let too_high = document.ListInsert(actor: 5, counter: 4, after: document.Id(actor: 5, counter: 4), value: "b")
+  assert document.list_apply(doc, too_high) is Err(_)
+  let low_actor = document.ListInsert(actor: 5, counter: 4, after: document.Id(actor: -1, counter: 1), value: "b")
+  assert document.list_apply(doc, low_actor) is Err(_)
+  let invalid_counter = document.ListInsert(actor: 5, counter: 4, after: document.Id(actor: 5, counter: 0), value: "b")
+  assert document.list_apply(doc, invalid_counter) is Err(_)
+}
+
+test list_bounds_reject_excess {
+  var doc = document.empty_list()
+  var counter = 1
+  while counter <= 256 {
+    doc = document.list_apply(doc, document.ListInsert(actor: 1, counter:, after: null, value: "x"))?
+    counter = counter + 1
+  }
+
+  assert document.list_order(doc).len() == 256
+  let extra = document.ListInsert(actor: 1, counter: 257, after: null, value: "x")
+  assert document.list_apply(doc, extra) is Err(_)
+  var value = ""
+  while value.byte_len() < 4097 {
+    value = value + "x"
+  }
+
+  let oversized = document.ListInsert(actor: 2, counter: 2, after: null, value:)
+  assert document.list_apply(document.empty_list(), oversized) is Err(_)
+}
