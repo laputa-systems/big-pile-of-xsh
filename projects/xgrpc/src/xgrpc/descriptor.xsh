@@ -2,7 +2,7 @@
 ##! Reads the file name (1), package (2), syntax (12), top-level
 ##! message_type (4) names and their field (2) definitions (name, number,
 ##! label, type, type_name) through the existing xgrpc.message schema
-##! decoder. Only proto2/proto3 syntax labels (or an absent syntax) are
+##! decoder. Only proto2/proto3 labels, empty or absent syntax are
 ##! accepted. Nested messages, nested enums, extensions, services,
 ##! dependencies, options, json_name, oneof, source info and Editions are
 ##! out of scope and rejected explicitly when present. Malformed wire
@@ -11,6 +11,9 @@
 ##! and bad enum values are errors rather than silent defaults.
 
 use xgrpc.message
+
+## Explicit syntax field values. Omission is represented by null.
+export enum Syntax { Empty, Proto2, Proto3 }
 
 ## Why a descriptor could not be decoded.
 export error DescriptorError =
@@ -63,7 +66,7 @@ export type FieldDescriptor = {
   number: Int,
   label: Label,
   type: FieldType,
-  type_name: Str,
+  type_name: Str?,
 }
 
 ## One top-level message definition from DescriptorProto.
@@ -75,8 +78,8 @@ export type MessageDescriptor = {
 ## The decoded subset of FileDescriptorProto.
 export type FileDescriptor = {
   name: Str,
-  package: Str,
-  syntax: Str,
+  package: Str?,
+  syntax: Syntax?,
   messages: List[MessageDescriptor],
 }
 
@@ -222,7 +225,7 @@ pure decode_field(payload: Bytes) -> Result[FieldDescriptor, DescriptorError] {
   let label = label_from_value(label_value)?
   let type_value = required_int(decoded, "FieldDescriptorProto", "type")?
   let kind = field_type_from_value(type_value)?
-  let type_name = text_field(decoded, "type_name") ?? ""
+  let type_name = text_field(decoded, "type_name")
   Ok(FieldDescriptor(name:, number:, label:, type: kind, type_name:))
 }
 
@@ -246,13 +249,17 @@ export pure decode_file(data: Bytes) -> Result[FileDescriptor, DescriptorError] 
   }
 
   let name = required_text(decoded, "FileDescriptorProto", "name")?
-  let package = text_field(decoded, "package") ?? ""
-  let syntax_opt = text_field(decoded, "syntax")
-  if let syntax_check = syntax_opt {
-    fail .UnsupportedSyntax(syntax: syntax_check) when syntax_check != "" and syntax_check != "proto2" and syntax_check != "proto3"
+  let package = text_field(decoded, "package")
+  var syntax: Syntax? = null
+  if let value = text_field(decoded, "syntax") {
+    match value {
+      "" => syntax = Empty
+      "proto2" => syntax = Proto2
+      "proto3" => syntax = Proto3
+      else => fail .UnsupportedSyntax(syntax: value)
+    }
   }
 
-  let syntax = syntax_opt ?? ""
   let messages: List[MessageDescriptor] = [decode_message_type(p)? for p in nested_payloads(decoded, "message_type")]
   Ok(FileDescriptor(name:, package:, syntax:, messages:))
 }

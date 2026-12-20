@@ -78,8 +78,12 @@ required field and absent package, and a minimal file with absent syntax and
 package. `tests/descriptor.xsh` consumes those exact byte sequences and
 also rejects malformed and out-of-scope descriptor fields.
 
+The descriptor decoder rejects inputs above 64 KiB before wire decoding.
+Omitted package, syntax and type name fields yield null. Empty strings
+remain distinct from omission. Syntax uses Empty, Proto2 and Proto3.
+
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean (8 files).
-- `.tools/xsht test` (from `projects/xgrpc`) — **46 passed, 0 failed**:
-  17 wire, 17 message, 6 frame, 6 descriptor.
+- `.tools/xsht test` (from `projects/xgrpc`) — **48 passed, 0 failed**:
+  17 wire, 17 message, 6 frame, 8 descriptor.

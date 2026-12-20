@@ -290,7 +290,7 @@ test file_descriptor_golden_matches_go_descriptorpb {
   let file = descriptor.decode_file(golden_bytes())?
   assert file.name == "descriptor_golden.proto"
   assert file.package == "oracle.golden"
-  assert file.syntax == "proto3"
+  assert file.syntax == descriptor.Proto3
   assert file.messages.len() == 2
   assert file.messages[0].name == "Outer"
   assert file.messages[0].fields.len() == 3
@@ -299,14 +299,14 @@ test file_descriptor_golden_matches_go_descriptorpb {
     number: 1,
     label: .Optional,
     type: .Int32,
-    type_name: "",
+    type_name: null,
   )
   assert file.messages[0].fields[1] == descriptor.FieldDescriptor(
     name: "tags",
     number: 2,
     label: .Repeated,
     type: .StringType,
-    type_name: "",
+    type_name: null,
   )
   assert file.messages[0].fields[2] == descriptor.FieldDescriptor(
     name: "child",
@@ -322,7 +322,7 @@ test file_descriptor_golden_matches_go_descriptorpb {
       number: 1,
       label: .Optional,
       type: .Boolean,
-      type_name: "",
+      type_name: null,
     ),
   ]
 }
@@ -330,8 +330,8 @@ test file_descriptor_golden_matches_go_descriptorpb {
 test proto2_descriptor_golden_matches_go_descriptorpb {
   let file = descriptor.decode_file(proto2_golden_bytes())?
   assert file.name == "legacy.proto"
-  assert file.package == ""
-  assert file.syntax == "proto2"
+  assert file.package == null
+  assert file.syntax == descriptor.Proto2
   assert file.messages.len() == 1
   assert file.messages[0] == descriptor.MessageDescriptor(
     "Legacy",
@@ -341,20 +341,30 @@ test proto2_descriptor_golden_matches_go_descriptorpb {
         number: 7,
         label: .Required,
         type: .Sint64,
-        type_name: "",
+        type_name: null,
       ),
     ],
   )
 }
 
-test minimal_descriptor_golden_defaults_syntax_and_package {
+test minimal_descriptor_golden_preserves_missing_fields {
   let file = descriptor.decode_file(default_golden_bytes())?
   assert file == descriptor.FileDescriptor(
     name: "default.proto",
-    package: "",
-    syntax: "",
+    package: null,
+    syntax: null,
     messages: [],
   )
+}
+
+test explicit_empty_descriptor_fields_preserve_presence {
+  let raw = bytes.concat([default_golden_bytes(), b"\x12\0b\0"])
+  let file = descriptor.decode_file(raw)?
+  assert file.package == ""
+  assert file.syntax == descriptor.Empty
+  let field = bytes.concat([field_wire("id", 1, 1, 5, "")?, b"2\0"])
+  let explicit = descriptor.decode_file(file_with_field(field)?)?
+  assert explicit.messages[0].fields[0].type_name == ""
 }
 
 test rejects_malformed_wire_fields {
@@ -420,6 +430,11 @@ test rejects_unsupported_descriptor_scope {
     [valid_field, wire.encode_length_delimited(10, bytes.from_text("id"))?],
   )?
   assert descriptor.decode_file(file_with_field(with_json_name)?) is Err(_)
+  for extra in [b"H\0", b"\x88\x01\x01"] {
+    let extended = bytes.concat([valid_field, extra])
+    assert descriptor.decode_file(file_with_field(extended)?) is Err(_)
+  }
+
   let valid_message = message_wire("M", [valid_field])?
   let with_nested = bytes.concat(
     [valid_message, wire.encode_length_delimited(3, wire.encode_length_delimited(1, bytes.from_text("N"))?)?],
