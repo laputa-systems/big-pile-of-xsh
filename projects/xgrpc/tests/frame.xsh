@@ -47,8 +47,8 @@ test http2_frame_header_rejects_bad_values {
 }
 
 test framed_message_carries_decodable_payload {
-  let schema = message.Schema(name: "Demo", fields: [message.FieldDesc(number: 1, name: "id", kind: message.Int32)])
-  let encoded = message.encode(schema, [message.Entry(field: schema.fields[0], value: message.Number(300))])?
+  let schema = message.Schema("Demo", [message.FieldDesc(1, "id", .Int32)])
+  let encoded = message.encode(schema, [message.Entry(schema.fields[0], .Number(300))])?
   let framed = frame.encode_message(encoded, 4096)?
   let decoded = frame.decode_message(framed)?
   let value = message.decode(schema, decoded.payload)?

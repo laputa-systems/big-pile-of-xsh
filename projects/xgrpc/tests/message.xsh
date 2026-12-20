@@ -6,19 +6,19 @@ use xgrpc.wire
 
 pure demo_schema() -> message.Schema {
   message.Schema(
-    name: "Demo",
-    fields: [
-      message.FieldDesc(number: 1, name: "id", kind: message.Int32),
-      message.FieldDesc(number: 2, name: "name", kind: message.StrKind),
-      message.FieldDesc(number: 3, name: "score", kind: message.F32),
-      message.FieldDesc(number: 4, name: "weight", kind: message.F64),
-      message.FieldDesc(number: 5, name: "active", kind: message.Boolean),
-      message.FieldDesc(number: 6, name: "tags", kind: message.StrKind, repeated: true),
-      message.FieldDesc(number: 7, name: "scores", kind: message.Int32, repeated: true, packed: true),
-      message.FieldDesc(number: 8, name: "delta", kind: message.Sint32),
-      message.FieldDesc(number: 9, name: "blob", kind: message.BytesKind),
-      message.FieldDesc(number: 10, name: "kind", kind: message.EnumKind),
-      message.FieldDesc(number: 11, name: "inner", kind: message.Nested, type_name: "Inner"),
+    "Demo",
+    [
+      message.FieldDesc(1, "id", .Int32),
+      message.FieldDesc(2, "name", .StrKind),
+      message.FieldDesc(3, "score", .F32),
+      message.FieldDesc(4, "weight", .F64),
+      message.FieldDesc(5, "active", .Boolean),
+      message.FieldDesc(6, "tags", .StrKind, true),
+      message.FieldDesc(number: 7, name: "scores", kind: .Int32, repeated: true, packed: true),
+      message.FieldDesc(8, "delta", .Sint32),
+      message.FieldDesc(9, "blob", .BytesKind),
+      message.FieldDesc(10, "kind", .EnumKind),
+      message.FieldDesc(number: 11, name: "inner", kind: .Nested, type_name: "Inner"),
     ],
   )
 }
@@ -26,19 +26,19 @@ pure demo_schema() -> message.Schema {
 test encode_decode_roundtrip_all_kinds {
   let schema = demo_schema()
   let entries = [
-    message.Entry(field: schema.fields[0], value: message.Number(300)),
-    message.Entry(field: schema.fields[1], value: message.Text("hello")),
-    message.Entry(field: schema.fields[2], value: message.Real(1.5)),
-    message.Entry(field: schema.fields[3], value: message.Real(3.14159)),
-    message.Entry(field: schema.fields[4], value: message.Flag(true)),
-    message.Entry(field: schema.fields[5], value: message.Repeated([message.Text("a"), message.Text("b")])),
+    message.Entry(schema.fields[0], .Number(300)),
+    message.Entry(schema.fields[1], .Text("hello")),
+    message.Entry(schema.fields[2], .Real(1.5)),
+    message.Entry(schema.fields[3], .Real(3.14159)),
+    message.Entry(schema.fields[4], .Flag(true)),
+    message.Entry(schema.fields[5], .Repeated([.Text("a"), .Text("b")])),
     message.Entry(
-      field: schema.fields[6],
-      value: message.Repeated([message.Number(1), message.Number(2), message.Number(300)]),
+      schema.fields[6],
+      .Repeated([.Number(1), .Number(2), .Number(300)]),
     ),
-    message.Entry(field: schema.fields[7], value: message.Number(-2)),
-    message.Entry(field: schema.fields[8], value: message.Blob(bytes.from_ints([0, 255])?)),
-    message.Entry(field: schema.fields[9], value: message.EnumValue(3)),
+    message.Entry(schema.fields[7], .Number(-2)),
+    message.Entry(schema.fields[8], .Blob(bytes.from_ints([0, 255])?)),
+    message.Entry(schema.fields[9], .EnumValue(3)),
   ]
   let encoded = message.encode(schema, entries)?
   let decoded = message.decode(schema, encoded)?
@@ -78,7 +78,7 @@ test field_order_is_not_significant {
 
 test negative_int32_roundtrips_as_ten_bytes {
   let schema = demo_schema()
-  let encoded = message.encode(schema, [message.Entry(field: schema.fields[0], value: message.Number(-1))])?
+  let encoded = message.encode(schema, [message.Entry(schema.fields[0], .Number(-1))])?
   assert encoded.hex() == "08ffffffffffffffffff01"
   let decoded = message.decode(schema, encoded)?
   assert decoded.values[0].value == message.Number(-1)
@@ -104,8 +104,15 @@ test invalid_utf8_string_is_rejected {
 test sint32_zigzag_roundtrip {
   let schema = demo_schema()
   for value in [-2147483648, -2, -1, 0, 1, 2, 2147483647] {
-    let encoded = message.encode(schema, [message.Entry(field: schema.fields[7], value: message.Number(value))])?
+    let encoded = message.encode(schema, [message.Entry(schema.fields[7], .Number(value))])?
     let decoded = message.decode(schema, encoded)?
     assert decoded.values[0].value == message.Number(value)
   }
+}
+
+test empty_message_and_mismatched_descriptor {
+  let schema = demo_schema()
+  assert message.decode(schema, b"")? == message.empty(schema)
+  let bad = message.Entry(message.FieldDesc(1, "id", .StrKind), .Text("wrong"))
+  assert message.encode(schema, [bad]) is Err(_)
 }

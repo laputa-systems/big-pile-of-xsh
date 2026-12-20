@@ -7,5 +7,5 @@
 ## poll loop or a different sharing primitive (none exists at this pin).
 cli main probe() -> Int {
   let xs = [1, 2, 3] |> par-map(jobs: 2) { |x| x * 2 } |> collect()
-  0
+  if xs.len() == 3 { 0 } else { 1 }
 }

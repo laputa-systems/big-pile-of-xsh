@@ -29,9 +29,9 @@ export pure decode_u(data: Bytes, pos: Int) -> Result[LebRead, LebError] {
   loop {
     let b = byte_at(data, i)?
     i = i + 1
-    let payload: Int = b.bit_and(127)
+    let payload = b.bit_and(127)
     if shift > 56 {
-      if payload != 0 {
+      guard payload == 0 else {
         return Err(Overflow(shift))
       }
     } else {
@@ -39,13 +39,9 @@ export pure decode_u(data: Bytes, pos: Int) -> Result[LebRead, LebError] {
     }
 
     shift = shift + 7
-    if b.bit_and(128) == 0 {
-      break
-    }
+    break when b.bit_and(128) == 0
 
-    if shift > 63 {
-      return Err(Overflow(shift))
-    }
+    return Err(Overflow(shift)) when shift > 63
   }
 
   Ok({value: result, next: i})
@@ -63,9 +59,9 @@ export pure decode_s(data: Bytes, pos: Int) -> Result[LebRead, LebError] {
     let b = byte_at(data, i)?
     last = b
     i = i + 1
-    let payload: Int = b.bit_and(127)
+    let payload = b.bit_and(127)
     if shift > 56 {
-      if payload != 0 {
+      guard payload == 0 else {
         return Err(Overflow(shift))
       }
     } else {
@@ -73,13 +69,9 @@ export pure decode_s(data: Bytes, pos: Int) -> Result[LebRead, LebError] {
     }
 
     shift = shift + 7
-    if b.bit_and(128) == 0 {
-      break
-    }
+    break when b.bit_and(128) == 0
 
-    if shift > 63 {
-      return Err(Overflow(shift))
-    }
+    return Err(Overflow(shift)) when shift > 63
   }
 
   if shift < 64 and last.bit_and(64) != 0 {
@@ -92,46 +84,49 @@ export pure decode_s(data: Bytes, pos: Int) -> Result[LebRead, LebError] {
 ## Encodes `value` as unsigned LEB128. `value` must be in
 ## [0, 2^63 - 1]; negative values return Overflow.
 export pure encode_u(value: Int) -> Result[Bytes, LebError] {
-  if value < 0 {
+  guard value >= 0 else {
     return Err(Overflow(value))
   }
 
-  var out: List[Int] = []
+  var out = []
   var v: Int = value
   loop {
-    if v < 128 {
-      out = out + [v]
+    guard v >= 128 else {
+      out += [v]
       break
     }
 
-    out = out + [v.bit_and(127) + 128]
+    out += [v.bit_and(127) + 128]
     v = v / 128
   }
 
-  match bytes.from_ints(out) {
-    Ok(b) => Ok(b)
-    else => Err(Overflow(value))
+  if let Ok(b) = bytes.from_ints(out) {
+    Ok(b)
+  } else {
+    Err(Overflow(value))
   }
 }
 
 ## Encodes `value` as signed LEB128 with minimal length.
 export pure encode_s(value: Int) -> Result[Bytes, LebError] {
-  var out: List[Int] = []
   var v: Int = value
-  loop {
-    let byte: Int = (v % 128 + 128) % 128
-    v = (v - byte) / 128
-    if (v == 0 and byte.bit_and(64) == 0) or (v == -1 and byte.bit_and(64) != 0) {
-      out = out + [byte]
-      break
-    }
+  let out = collect {
+    loop {
+      let byte = (v % 128 + 128) % 128
+      v = (v - byte) / 128
+      if (v == 0 and byte.bit_and(64) == 0) or (v == -1 and byte.bit_and(64) != 0) {
+        yield byte
+        break
+      }
 
-    out = out + [byte + 128]
+      yield byte + 128
+    }
   }
 
-  match bytes.from_ints(out) {
-    Ok(b) => Ok(b)
-    else => Err(Overflow(value))
+  if let Ok(b) = bytes.from_ints(out) {
+    Ok(b)
+  } else {
+    Err(Overflow(value))
   }
 }
 

@@ -9,13 +9,13 @@
 cli main probe() [net, error] -> Result[Int, Error] {
   let listener = net.listen("127.0.0.1", 0)?
   print "READY ${listener.port}"
-  let conn = listener.accept(timeout: time.seconds(10))?
-  match conn.recv(64, timeout: time.millis(0)) {
+  let conn = listener.accept(timeout: 10 * 1s)?
+  match conn.recv(64, timeout: 0 * 1ms) {
     Ok(data) => print "recv0 Ok len=${data.len()}"
     Err(e) => print "recv0 Err ${e.message}"
   }
 
-  conn.close()?
-  listener.close()?
+  conn.close()
+  listener.close()
   Ok(0)
 }

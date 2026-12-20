@@ -42,9 +42,9 @@ export pure subject_matches(pattern: Str, subject: Str) -> Bool {
   var si = 0
   while pi < ptoks.len() {
     let p = ptoks[pi]
-    if p == ">" { return si <= stoks.len() }
-    if si >= stoks.len() { return false }
-    if p != "*" and p != stoks[si] { return false }
+    return si <= stoks.len() when p == ">"
+    return false when si >= stoks.len()
+    return false when p != "*" and p != stoks[si]
     pi = pi + 1
     si = si + 1
   }
@@ -54,11 +54,7 @@ export pure subject_matches(pattern: Str, subject: Str) -> Bool {
 
 ## Removes all subscriptions belonging to a connection.
 export pure drop_subs_for(state: BrokerState, conn_id: Int) -> BrokerState {
-  var subs: List[Sub] = []
-  for s in state.subs {
-    if s.conn_id != conn_id { subs = subs.push(s) }
-  }
-
+  var subs: List[Sub] = [s for s in state.subs if s.conn_id != conn_id]
   {
     next_conn_id: state.next_conn_id,
     subs: subs,
@@ -71,11 +67,7 @@ export pure drop_subs_for(state: BrokerState, conn_id: Int) -> BrokerState {
 
 ## Removes one subscription by sid on one connection.
 export pure drop_sub(state: BrokerState, conn_id: Int, sid: Int) -> BrokerState {
-  var subs: List[Sub] = []
-  for s in state.subs {
-    if s.conn_id != conn_id or s.sid != sid { subs = subs.push(s) }
-  }
-
+  var subs: List[Sub] = [s for s in state.subs if s.conn_id != conn_id or s.sid != sid]
   {
     next_conn_id: state.next_conn_id,
     subs: subs,
@@ -92,7 +84,7 @@ export type SubResult = {state: BrokerState, sid: Int}
 ## Adds a subscription; returns the new state and the assigned sid.
 export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?) -> SubResult {
   let sid = state.subs.len() + 1
-  let new_sub: Sub = {conn_id: conn_id, sid: sid, subject: subject, queue: queue}
+  let new_sub: Sub = Sub(conn_id:, sid:, subject:, queue:)
   {
     state: {
       next_conn_id: state.next_conn_id,
@@ -108,16 +100,8 @@ export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?)
 
 ## Removes a connection from the state and drops its subscriptions.
 export pure remove_conn(state: BrokerState, conn_id: Int) -> BrokerState {
-  var subs: List[Sub] = []
-  for s in state.subs {
-    if s.conn_id != conn_id { subs = subs.push(s) }
-  }
-
-  var conns: List[ConnState] = []
-  for c in state.conns {
-    if c.id != conn_id { conns = conns.push(c) }
-  }
-
+  let subs = drop_subs_for(state, conn_id).subs
+  var conns: List[ConnState] = [c for c in state.conns if c.id != conn_id]
   {
     next_conn_id: state.next_conn_id,
     subs: subs,

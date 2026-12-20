@@ -4,7 +4,7 @@ use src.fb as fbmod
 use src.types
 
 ## The metadata version written by this implementation (V5).
-export const METADATA_VERSION: Int = 4
+export const METADATA_VERSION = 4
 
 ## One Buffer metadata entry.
 export type BufferMeta = {offset: Int, length: Int}
@@ -64,7 +64,7 @@ pure build_empty_type_at(builder: fbmod.FbBuilder, slot: Int) -> Result[fbmod.Fb
   fbmod.fb_patch(b, slot, pos)
 }
 
-pure build_field_shell(builder: fbmod.FbBuilder, name: Str, nullable: Bool, type_id: Int) -> Result[FieldShell, Error] {
+pure build_field_shell(builder: fbmod.FbBuilder, nullable: Bool, type_id: Int) -> Result[FieldShell, Error] {
   var b = fbmod.fb_align(builder, 4)
   let pos = b.buf.len()
   b = fbmod.fb_i32(b, -12)
@@ -79,14 +79,14 @@ pure build_field_shell(builder: fbmod.FbBuilder, name: Str, nullable: Bool, type
   let type_slot = type_slot_result.pos
   let vt = fbmod.fb_write_vtable(b, 16, [4, 8, 10, 12])
   b = fbmod.fb_set_soff(vt.builder, pos, vt.pos)
-  Ok(FieldShell(builder: b, pos: pos, name_slot: name_slot, type_slot: type_slot))
+  Ok(FieldShell(builder: b, pos:, name_slot:, type_slot:))
 }
 
 ## Write an IPC stream message: continuation, metadata length, padded metadata, body.
 export pure write_ipc_message(metadata: Bytes, body: Bytes) -> Result[Bytes, Error] {
   let meta_len = metadata.len()
   let padded_meta_len = (meta_len + 7) / 8 * 8
-  var parts: List[Bytes] = []
+  var parts = []
   parts += [xcodec.pack_u32_le(4294967295)?]
   parts += [xcodec.pack_u32_le(meta_len)?]
   parts += [metadata]
@@ -136,13 +136,14 @@ export pure build_schema_flatbuffer(fields: List[types.Field]) -> Result[Bytes, 
   b = fbmod.fb_patch(b, union_value_slot, schema_pos)
   let vector_pos = b.buf.len()
   b = fbmod.fb_u32(b, fields.len())
-  var field_slots: List[Int] = []
   var i = 0
-  while i < fields.len() {
-    let slot_result = fbmod.fb_placeholder(b)
-    b = slot_result.builder
-    field_slots += [slot_result.pos]
-    i = i + 1
+  let field_slots: List[Int] = collect {
+    while i < fields.len() {
+      let slot_result = fbmod.fb_placeholder(b)
+      b = slot_result.builder
+      yield slot_result.pos
+      i = i + 1
+    }
   }
 
   b = fbmod.fb_patch(b, fields_slot, vector_pos)
@@ -151,7 +152,6 @@ export pure build_schema_flatbuffer(fields: List[types.Field]) -> Result[Bytes, 
     let field = fields[j]
     let shell = build_field_shell(
       b,
-      field.name,
       field.nullable,
       match field.kind {
         types.Int32 => 2,
@@ -186,11 +186,12 @@ export pure write_schema_message(fields: List[types.Field]) -> Result[Bytes, Err
 }
 
 pure repeat_int(value: Int, count: Int) -> List[Int] {
-  var out: List[Int] = []
   var i = 0
-  while i < count {
-    out += [value]
-    i = i + 1
+  let out: List[Int] = collect {
+    while i < count {
+      yield value
+      i = i + 1
+    }
   }
 
   out
@@ -198,41 +199,25 @@ pure repeat_int(value: Int, count: Int) -> List[Int] {
 
 ## Validity flags for an int column.
 export pure validity_flags(values: List[Int?]) -> List[Bool] {
-  var flags: List[Bool] = []
-  for v in values {
-    flags += [v != null]
-  }
-
+  var flags = [v != null for v in values]
   flags
 }
 
 ## Validity flags for a float column.
 export pure validity_flags_float(values: List[Float?]) -> List[Bool] {
-  var flags: List[Bool] = []
-  for v in values {
-    flags += [v != null]
-  }
-
+  var flags = [v != null for v in values]
   flags
 }
 
 ## Validity flags for a bool column.
 export pure validity_flags_bool(values: List[Bool?]) -> List[Bool] {
-  var flags: List[Bool] = []
-  for v in values {
-    flags += [v != null]
-  }
-
+  var flags = [v != null for v in values]
   flags
 }
 
 ## Validity flags for a string column.
 export pure validity_flags_str(values: List[Str?]) -> List[Bool] {
-  var flags: List[Bool] = []
-  for v in values {
-    flags += [v != null]
-  }
-
+  var flags = [v != null for v in values]
   flags
 }
 
@@ -289,65 +274,65 @@ export pure split_column(col: types.Column) -> Result[ColumnBuffers, Error] {
   match col {
     types.I32Col(values) => {
       let validity = xcodec.encode_validity_bitmap(validity_flags(values))?
-      var parts: List[Bytes] = []
-      for v in values {
-        parts += [xcodec.pack_int32_le(if v == null { 0 } else { v ?? 0 })?]
+      let parts: List[Bytes] = collect {
+        for v in values {
+          yield xcodec.pack_int32_le(if v == null { 0 } else { v })?
+        }
       }
 
-      Ok(ColumnBuffers(validity: validity, values: [bytes.concat(parts)], null_count: count_nulls_int(values)))
+      Ok(ColumnBuffers(validity, [bytes.concat(parts)], count_nulls_int(values)))
     }
     types.I64Col(values) => {
       let validity = xcodec.encode_validity_bitmap(validity_flags(values))?
-      var parts: List[Bytes] = []
-      for v in values {
-        parts += [xcodec.pack_int64_le(if v == null { 0 } else { v ?? 0 })?]
+      let parts: List[Bytes] = collect {
+        for v in values {
+          yield xcodec.pack_int64_le(if v == null { 0 } else { v })?
+        }
       }
 
-      Ok(ColumnBuffers(validity: validity, values: [bytes.concat(parts)], null_count: count_nulls_int(values)))
+      Ok(ColumnBuffers(validity, [bytes.concat(parts)], count_nulls_int(values)))
     }
     types.F64Col(values) => {
       let validity = xcodec.encode_validity_bitmap(validity_flags_float(values))?
-      var parts: List[Bytes] = []
-      for v in values {
-        parts += [xcodec.pack_float64_le(if v == null { 0.0 } else { v ?? 0.0 })?]
+      let parts: List[Bytes] = collect {
+        for v in values {
+          yield xcodec.pack_float64_le(if v == null { 0.0 } else { v })?
+        }
       }
 
-      Ok(ColumnBuffers(validity: validity, values: [bytes.concat(parts)], null_count: count_nulls_float(values)))
+      Ok(ColumnBuffers(validity, [bytes.concat(parts)], count_nulls_float(values)))
     }
     types.BoolCol(values) => {
       let validity = xcodec.encode_validity_bitmap(validity_flags_bool(values))?
-      var parts: List[Bytes] = []
-      for v in values {
-        parts += [xcodec.pack_bool(if v == null { false } else { v ?? false })?]
+      let parts: List[Bytes] = collect {
+        for v in values {
+          yield xcodec.pack_bool(if v == null { false } else { v })?
+        }
       }
 
-      Ok(ColumnBuffers(validity: validity, values: [bytes.concat(parts)], null_count: count_nulls_bool(values)))
+      Ok(ColumnBuffers(validity, [bytes.concat(parts)], count_nulls_bool(values)))
     }
     types.Utf8Col(values) => {
       let validity = xcodec.encode_validity_bitmap(validity_flags_str(values))?
-      var offsets: List[Int] = []
+      var offsets = []
       var total = 0
-      var data_parts: List[Bytes] = []
+      var data_parts = []
       for v in values {
         offsets += [total]
         if v != null {
-          let raw = bytes.from_text(v ?? "")?
+          let raw = bytes.from_text(v)?
           data_parts += [raw]
           total = total + raw.len()
         }
       }
 
       offsets += [total]
-      var offset_parts: List[Bytes] = []
-      for off in offsets {
-        offset_parts += [xcodec.pack_int32_le(off)?]
-      }
-
+      var offset_parts = [xcodec.pack_int32_le(off)? for off in offsets]
       Ok(
         ColumnBuffers(
-          validity: validity,
-          values: [bytes.concat(offset_parts), bytes.concat(data_parts)],
-          null_count: count_nulls_str(values),
+          validity,
+          [bytes.concat(offset_parts), bytes.concat(data_parts)],
+          count_nulls_str(values),
         ),
       )
     }
@@ -356,12 +341,12 @@ export pure split_column(col: types.Column) -> Result[ColumnBuffers, Error] {
 
 ## Assemble the record-batch body: buffers in order, each padded to an 8-byte boundary.
 export pure build_body(batch: types.RecordBatch) -> Result[BodyAssembly, Error] {
-  var chunks: List[Bytes] = []
+  var chunks = []
   var metas: List[BufferMeta] = []
   var cursor = 0
   for col in batch.columns {
     let split = split_column(col)?
-    let all: List[Bytes] = [split.validity] + split.values
+    let all = [split.validity, @split.values]
     for buf in all {
       metas += [BufferMeta(offset: cursor, length: buf.len())]
       chunks += [buf]
@@ -374,7 +359,7 @@ export pure build_body(batch: types.RecordBatch) -> Result[BodyAssembly, Error] 
     }
   }
 
-  Ok(BodyAssembly(body: bytes.concat(chunks), metas: metas))
+  Ok(BodyAssembly(bytes.concat(chunks), metas))
 }
 
 ## Build a RecordBatch FlatBuffer (parent-first assembly) for the given body metadata.
@@ -422,11 +407,10 @@ export pure build_record_batch_flatbuffer(
   let rb_vt = fbmod.fb_write_vtable(b, 28, [4, 12, 16])
   b = fbmod.fb_set_soff(rb_vt.builder, rb_pos, rb_vt.pos)
   b = fbmod.fb_patch(b, union_value_slot, rb_pos)
-  var nodes: List[FieldNodeMeta] = []
-  for col in batch.columns {
-    nodes += [FieldNodeMeta(length: types.column_length(col), null_count: types.column_null_count(col))]
-  }
-
+  var nodes: List[FieldNodeMeta] = [
+    FieldNodeMeta(length: types.column_length(col), null_count: types.column_null_count(col))
+    for col in batch.columns
+  ]
   let nodes_vec_pos = b.buf.len()
   b = fbmod.fb_u32(b, nodes.len())
   var i = 0
@@ -453,7 +437,7 @@ export pure build_record_batch_flatbuffer(
 
 ## Write one record batch as an IPC message.
 export pure write_record_batch_message(batch: types.RecordBatch) -> Result[Bytes, Error] {
-  types.validate_batch(batch)?
+  types.validate_batch(batch)
   let assembled = build_body(batch)?
   let metadata = build_record_batch_flatbuffer(batch, assembled.body.len(), assembled.metas)?
   write_ipc_message(metadata, assembled.body)
@@ -461,10 +445,11 @@ export pure write_record_batch_message(batch: types.RecordBatch) -> Result[Bytes
 
 ## Write a full IPC stream: schema message followed by one message per batch.
 export pure write_stream(fields: List[types.Field], batches: List[types.RecordBatch]) -> Result[Bytes, Error] {
-  var parts: List[Bytes] = []
-  parts += [write_schema_message(fields)?]
-  for batch in batches {
-    parts += [write_record_batch_message(batch)?]
+  let parts: List[Bytes] = collect {
+    yield write_schema_message(fields)?
+    for batch in batches {
+      yield write_record_batch_message(batch)?
+    }
   }
 
   Ok(bytes.concat(parts))
@@ -474,62 +459,53 @@ export pure write_stream(fields: List[types.Field], batches: List[types.RecordBa
 export pure decode_schema_flatbuffer(data: Bytes) -> Result[List[types.Field], Error] {
   let root = fbmod.fb_root(data)?
   let version = fbmod.fb_i16_field(data, root, 0)?
-  if version != 4 {
-    return Err(error.failure("unsupported metadata version"))
-  }
+  return Err(error.failure("unsupported metadata version")) when version != 4
 
   let header_id = fbmod.fb_i16_field(data, root, 1)?
-  if header_id != 1 {
-    return Err(error.failure("expected a Schema message"))
-  }
+  return Err(error.failure("expected a Schema message")) when header_id != 1
 
   let header = fbmod.fb_uoffset_field(data, root, 2)?
-  if header == null {
-    return Err(error.failure("schema header is missing"))
-  }
+  return Err(error.failure("schema header is missing")) when header == null
 
-  let schema = fbmod.fb_uoffset_field(data, header ?? 0, 1)?
-  if schema == null {
-    return Err(error.failure("schema table is missing"))
-  }
+  let schema = fbmod.fb_uoffset_field(data, header, 1)?
+  return Err(error.failure("schema table is missing")) when schema == null
 
-  let vector = fbmod.fb_uoffset_field(data, schema ?? 0, 0)?
-  if vector == null {
-    return Err(error.failure("schema fields vector is missing"))
-  }
+  let vector = fbmod.fb_uoffset_field(data, schema, 0)?
+  return Err(error.failure("schema fields vector is missing")) when vector == null
 
-  let count = fbmod.fb_vector_len(data, vector ?? 0)?
-  var fields: List[types.Field] = []
+  let count = fbmod.fb_vector_len(data, vector)?
   var i = 0
-  while i < count {
-    let slot = fbmod.fb_vector_elem(vector ?? 0, i, 4)
-    let field_pos = fbmod.fb_resolve(data, slot)?
-    let name = fbmod.fb_string_field(data, field_pos, 0)?
-    let nullable = fbmod.fb_bool_field(data, field_pos, 1)?
-    let type_id = fbmod.fb_i16_field(data, field_pos, 2)?
-    let type_pos = fbmod.fb_uoffset_field(data, field_pos, 3)?
-    var kind: types.TypeId = types.Int32
-    if type_id == 2 {
-      let width = fbmod.fb_i32_field(data, type_pos ?? 0, 0)?
-      if width == 32 {
-        kind = types.Int32
-      } else if width == 64 {
-        kind = types.Int64
+  let fields: List[types.Field] = collect {
+    while i < count {
+      let slot = fbmod.fb_vector_elem(vector, i, 4)
+      let field_pos = fbmod.fb_resolve(data, slot)?
+      let name = fbmod.fb_string_field(data, field_pos, 0)?
+      let nullable = fbmod.fb_bool_field(data, field_pos, 1)?
+      let type_id = fbmod.fb_i16_field(data, field_pos, 2)?
+      let type_pos = fbmod.fb_uoffset_field(data, field_pos, 3)?
+      var kind: types.TypeId = types.Int32
+      if type_id == 2 {
+        let width = fbmod.fb_i32_field(data, type_pos ?? 0, 0)?
+        if width == 32 {
+          kind = types.Int32
+        } else if width == 64 {
+          kind = types.Int64
+        } else {
+          return Err(error.failure("unsupported integer bit width"))
+        }
+      } else if type_id == 3 {
+        kind = types.Float64
+      } else if type_id == 5 {
+        kind = types.Utf8
+      } else if type_id == 6 {
+        kind = types.BoolT
       } else {
-        return Err(error.failure("unsupported integer bit width"))
+        return Err(error.failure("unsupported type id in schema"))
       }
-    } else if type_id == 3 {
-      kind = types.Float64
-    } else if type_id == 5 {
-      kind = types.Utf8
-    } else if type_id == 6 {
-      kind = types.BoolT
-    } else {
-      return Err(error.failure("unsupported type id in schema"))
-    }
 
-    fields += [types.Field(name: name ?? "", kind: kind, nullable: nullable)]
-    i = i + 1
+      yield types.Field(name: name ?? "", kind:, nullable:)
+      i = i + 1
+    }
   }
 
   Ok(fields)
@@ -542,51 +518,43 @@ export type DecodedHeader = {length: Int, nodes: List[FieldNodeMeta], metas: Lis
 export pure decode_record_batch_header(data: Bytes) -> Result[DecodedHeader, Error] {
   let root = fbmod.fb_root(data)?
   let header_id = fbmod.fb_i16_field(data, root, 1)?
-  if header_id != 3 {
-    return Err(error.failure("expected a RecordBatch message"))
-  }
+  return Err(error.failure("expected a RecordBatch message")) when header_id != 3
 
   let body_length = fbmod.fb_i64_field(data, root, 3)?
   let header = fbmod.fb_uoffset_field(data, root, 2)?
-  if header == null {
-    return Err(error.failure("record batch header is missing"))
-  }
+  return Err(error.failure("record batch header is missing")) when header == null
 
-  let rb = fbmod.fb_uoffset_field(data, header ?? 0, 1)?
-  if rb == null {
-    return Err(error.failure("record batch table is missing"))
-  }
+  let rb = fbmod.fb_uoffset_field(data, header, 1)?
+  return Err(error.failure("record batch table is missing")) when rb == null
 
-  let length = fbmod.fb_i64_field(data, rb ?? 0, 0)?
-  let nodes_vec = fbmod.fb_uoffset_field(data, rb ?? 0, 1)?
-  if nodes_vec == null {
-    return Err(error.failure("record batch nodes are missing"))
-  }
+  let length = fbmod.fb_i64_field(data, rb, 0)?
+  let nodes_vec = fbmod.fb_uoffset_field(data, rb, 1)?
+  return Err(error.failure("record batch nodes are missing")) when nodes_vec == null
 
-  let node_count = fbmod.fb_vector_len(data, nodes_vec ?? 0)?
-  var nodes: List[FieldNodeMeta] = []
+  let node_count = fbmod.fb_vector_len(data, nodes_vec)?
   var i = 0
-  while i < node_count {
-    let base = fbmod.fb_vector_elem(nodes_vec ?? 0, i, 16)
-    nodes += [FieldNodeMeta(length: fbmod.fb_read_i64(data, base)?, null_count: fbmod.fb_read_i64(data, base + 8)?)]
-    i = i + 1
+  let nodes: List[FieldNodeMeta] = collect {
+    while i < node_count {
+      let base = fbmod.fb_vector_elem(nodes_vec, i, 16)
+      yield FieldNodeMeta(length: fbmod.fb_read_i64(data, base)?, null_count: fbmod.fb_read_i64(data, base + 8)?)
+      i = i + 1
+    }
   }
 
-  let buffers_vec = fbmod.fb_uoffset_field(data, rb ?? 0, 2)?
-  if buffers_vec == null {
-    return Err(error.failure("record batch buffers are missing"))
-  }
+  let buffers_vec = fbmod.fb_uoffset_field(data, rb, 2)?
+  return Err(error.failure("record batch buffers are missing")) when buffers_vec == null
 
-  let buffer_count = fbmod.fb_vector_len(data, buffers_vec ?? 0)?
-  var metas: List[BufferMeta] = []
+  let buffer_count = fbmod.fb_vector_len(data, buffers_vec)?
   var j = 0
-  while j < buffer_count {
-    let base = fbmod.fb_vector_elem(buffers_vec ?? 0, j, 16)
-    metas += [BufferMeta(offset: fbmod.fb_read_i64(data, base)?, length: fbmod.fb_read_i64(data, base + 8)?)]
-    j = j + 1
+  let metas: List[BufferMeta] = collect {
+    while j < buffer_count {
+      let base = fbmod.fb_vector_elem(buffers_vec, j, 16)
+      yield BufferMeta(offset: fbmod.fb_read_i64(data, base)?, length: fbmod.fb_read_i64(data, base + 8)?)
+      j = j + 1
+    }
   }
 
-  Ok(DecodedHeader(length: length, nodes: nodes, metas: metas, body_length: body_length))
+  Ok(DecodedHeader(length:, nodes:, metas:, body_length:))
 }
 
 ## A framed IPC message.
@@ -599,9 +567,7 @@ export pure read_framed_message(data: Bytes, offset: Int) -> Result[FramedMessag
   }
 
   let cont = xcodec.unpack_u32_le(data, offset)?
-  if cont != 4294967295 {
-    return Err(error.failure("invalid IPC continuation marker"))
-  }
+  return Err(error.failure("invalid IPC continuation marker")) when cont != 4294967295
 
   let meta_len = xcodec.unpack_u32_le(data, offset + 4)?
   let meta_start = offset + 8
@@ -643,16 +609,17 @@ export pure decode_int_column(validity: Bytes, values: Bytes, length: Int) -> Re
     return Err(error.failure("int32 values buffer too short"))
   }
 
-  var out: List[Int?] = []
   var i = 0
-  while i < length {
-    if flags[i] {
-      out += [xcodec.unpack_int32_le(values, i * 4)?]
-    } else {
-      out += [null]
-    }
+  let out: List[Int?] = collect {
+    while i < length {
+      if flags[i] {
+        yield xcodec.unpack_int32_le(values, i * 4)?
+      } else {
+        yield null
+      }
 
-    i = i + 1
+      i = i + 1
+    }
   }
 
   Ok(out)
@@ -665,16 +632,17 @@ export pure decode_int64_column(validity: Bytes, values: Bytes, length: Int) -> 
     return Err(error.failure("int64 values buffer too short"))
   }
 
-  var out: List[Int?] = []
   var i = 0
-  while i < length {
-    if flags[i] {
-      out += [xcodec.unpack_int64_le(values, i * 8)?]
-    } else {
-      out += [null]
-    }
+  let out: List[Int?] = collect {
+    while i < length {
+      if flags[i] {
+        yield xcodec.unpack_int64_le(values, i * 8)?
+      } else {
+        yield null
+      }
 
-    i = i + 1
+      i = i + 1
+    }
   }
 
   Ok(out)
@@ -687,16 +655,17 @@ export pure decode_float_column(validity: Bytes, values: Bytes, length: Int) -> 
     return Err(error.failure("float64 values buffer too short"))
   }
 
-  var out: List[Float?] = []
   var i = 0
-  while i < length {
-    if flags[i] {
-      out += [xcodec.unpack_float64_le(values, i * 8)?]
-    } else {
-      out += [null]
-    }
+  let out: List[Float?] = collect {
+    while i < length {
+      if flags[i] {
+        yield xcodec.unpack_float64_le(values, i * 8)?
+      } else {
+        yield null
+      }
 
-    i = i + 1
+      i = i + 1
+    }
   }
 
   Ok(out)
@@ -705,21 +674,20 @@ export pure decode_float_column(validity: Bytes, values: Bytes, length: Int) -> 
 ## Decode a bool column from validity and value buffers.
 export pure decode_bool_column(validity: Bytes, values: Bytes, length: Int) -> Result[List[Bool?], Error] {
   let flags = xcodec.decode_validity_bitmap(validity, length)?
-  if values.len() < length {
-    return Err(error.failure("bool values buffer too short"))
-  }
+  return Err(error.failure("bool values buffer too short")) when values.len() < length
 
-  var out: List[Bool?] = []
   var i = 0
-  while i < length {
-    if flags[i] {
-      let byte = xcodec.byte_at(values, i)?
-      out += [byte != 0]
-    } else {
-      out += [null]
-    }
+  let out: List[Bool?] = collect {
+    while i < length {
+      if flags[i] {
+        let byte = xcodec.byte_at(values, i)?
+        yield byte != 0
+      } else {
+        yield null
+      }
 
-    i = i + 1
+      i = i + 1
+    }
   }
 
   Ok(out)
@@ -742,7 +710,7 @@ export pure decode_utf8_column(validity: Bytes, offsets: Bytes, data: Bytes, len
         return Err(error.failure("utf8 offsets out of range"))
       }
 
-      out += [data[start..end].utf8()?]
+      out += [data[start..end] as Str]
     } else {
       out += [null]
     }
@@ -759,7 +727,7 @@ export pure decode_record_batch_message(
   body: Bytes,
   fields: List[types.Field],
 ) -> Result[types.RecordBatch, Error] {
-  if header.nodes.len() != fields.len() {
+  guard header.nodes.len() == fields.len() else {
     return Err(error.failure("record batch node count does not match schema"))
   }
 
@@ -767,61 +735,62 @@ export pure decode_record_batch_message(
     return Err(error.failure("record batch has too few buffers"))
   }
 
-  var columns: List[types.Column] = []
   var cursor = 0
   var i = 0
-  while i < fields.len() {
-    let field = fields[i]
-    let node = header.nodes[i]
-    if node.length != header.length {
-      return Err(error.failure("record batch node length does not match batch length"))
-    }
+  let columns: List[types.Column] = collect {
+    while i < fields.len() {
+      let field = fields[i]
+      let node = header.nodes[i]
+      if node.length != header.length {
+        return Err(error.failure("record batch node length does not match batch length"))
+      }
 
-    if node.null_count < 0 or node.null_count > node.length {
-      return Err(error.failure("record batch null count out of range"))
-    }
+      if node.null_count < 0 or node.null_count > node.length {
+        return Err(error.failure("record batch null count out of range"))
+      }
 
-    let validity = extract_buffer(body, header.metas[cursor])?
-    cursor = cursor + 1
-    match field.kind {
-      types.Int32 => {
-        let values = extract_buffer(body, header.metas[cursor])?
-        cursor = cursor + 1
-        columns += [types.I32Col(decode_int_column(validity, values, node.length)?)]
+      let validity = extract_buffer(body, header.metas[cursor])?
+      cursor = cursor + 1
+      match field.kind {
+        types.Int32 => {
+          let values = extract_buffer(body, header.metas[cursor])?
+          cursor = cursor + 1
+          yield .I32Col(decode_int_column(validity, values, node.length)?)
+        }
+        types.Int64 => {
+          let values = extract_buffer(body, header.metas[cursor])?
+          cursor = cursor + 1
+          yield .I64Col(decode_int64_column(validity, values, node.length)?)
+        }
+        types.Float64 => {
+          let values = extract_buffer(body, header.metas[cursor])?
+          cursor = cursor + 1
+          yield .F64Col(decode_float_column(validity, values, node.length)?)
+        }
+        types.BoolT => {
+          let values = extract_buffer(body, header.metas[cursor])?
+          cursor = cursor + 1
+          yield .BoolCol(decode_bool_column(validity, values, node.length)?)
+        }
+        types.Utf8 => {
+          let offsets = extract_buffer(body, header.metas[cursor])?
+          cursor = cursor + 1
+          let data = extract_buffer(body, header.metas[cursor])?
+          cursor = cursor + 1
+          yield .Utf8Col(decode_utf8_column(validity, offsets, data, node.length)?)
+        }
       }
-      types.Int64 => {
-        let values = extract_buffer(body, header.metas[cursor])?
-        cursor = cursor + 1
-        columns += [types.I64Col(decode_int64_column(validity, values, node.length)?)]
-      }
-      types.Float64 => {
-        let values = extract_buffer(body, header.metas[cursor])?
-        cursor = cursor + 1
-        columns += [types.F64Col(decode_float_column(validity, values, node.length)?)]
-      }
-      types.BoolT => {
-        let values = extract_buffer(body, header.metas[cursor])?
-        cursor = cursor + 1
-        columns += [types.BoolCol(decode_bool_column(validity, values, node.length)?)]
-      }
-      types.Utf8 => {
-        let offsets = extract_buffer(body, header.metas[cursor])?
-        cursor = cursor + 1
-        let data = extract_buffer(body, header.metas[cursor])?
-        cursor = cursor + 1
-        columns += [types.Utf8Col(decode_utf8_column(validity, offsets, data, node.length)?)]
-      }
-    }
 
-    i = i + 1
+      i = i + 1
+    }
   }
 
   if cursor != header.metas.len() {
     return Err(error.failure("record batch buffer count does not match schema"))
   }
 
-  let batch = types.RecordBatch(fields: fields, columns: columns, length: header.length)
-  types.validate_batch(batch)?
+  let batch = types.RecordBatch(fields:, columns:, length: header.length)
+  types.validate_batch(batch)
   Ok(batch)
 }
 
@@ -830,25 +799,26 @@ export type DecodedStream = {fields: List[types.Field], batches: List[types.Reco
 
 ## Read an IPC stream: returns the schema fields and all record batches.
 export pure read_stream(data: Bytes) -> Result[DecodedStream, Error] {
-  if data.len() < 8 {
+  guard data.len() >= 8 else {
     return Err(error.failure("IPC stream is empty"))
   }
 
   let first = read_framed_message(data, 0)?
   let fields = decode_schema_flatbuffer(first.metadata)?
-  var batches: List[types.RecordBatch] = []
   var offset = first.next
-  while offset < data.len() {
-    let framed = read_framed_message(data, offset)?
-    let header_id = fbmod.fb_i16_field(framed.metadata, fbmod.fb_root(framed.metadata)?, 1)?
-    if header_id != 3 {
-      return Err(error.failure("expected a RecordBatch message in stream"))
-    }
+  let batches: List[types.RecordBatch] = collect {
+    while offset < data.len() {
+      let framed = read_framed_message(data, offset)?
+      let header_id = fbmod.fb_i16_field(framed.metadata, fbmod.fb_root(framed.metadata)?, 1)?
+      if header_id != 3 {
+        return Err(error.failure("expected a RecordBatch message in stream"))
+      }
 
-    let header = decode_record_batch_header(framed.metadata)?
-    batches += [decode_record_batch_message(header, framed.body, fields)?]
-    offset = framed.next
+      let header = decode_record_batch_header(framed.metadata)?
+      yield decode_record_batch_message(header, framed.body, fields)?
+      offset = framed.next
+    }
   }
 
-  Ok(DecodedStream(fields: fields, batches: batches))
+  Ok(DecodedStream(fields:, batches:))
 }

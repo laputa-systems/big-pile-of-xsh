@@ -38,7 +38,7 @@ export pure byte_at(data: Bytes, index: Int) -> Result[Int, Error] {
   if value == null {
     Err(error.failure("byte offset out of range"))
   } else {
-    Ok(value ?? 0)
+    Ok(value)
   }
 }
 
@@ -49,12 +49,13 @@ export pure pack_int32_le(value: Int) -> Result[Bytes, Error] {
   }
 
   var v = value
-  var out: List[Int] = []
   var i = 0
-  while i < 4 {
-    out += [mod_floor(v, 256)]
-    v = floor_div(v, 256)
-    i = i + 1
+  let out: List[Int] = collect {
+    while i < 4 {
+      yield mod_floor(v, 256)
+      v = floor_div(v, 256)
+      i = i + 1
+    }
   }
 
   bytes.from_ints(out)
@@ -63,12 +64,13 @@ export pure pack_int32_le(value: Int) -> Result[Bytes, Error] {
 ## Pack a signed 64-bit integer little-endian.
 export pure pack_int64_le(value: Int) -> Result[Bytes, Error] {
   var v = value
-  var out: List[Int] = []
   var i = 0
-  while i < 8 {
-    out += [mod_floor(v, 256)]
-    v = floor_div(v, 256)
-    i = i + 1
+  let out: List[Int] = collect {
+    while i < 8 {
+      yield mod_floor(v, 256)
+      v = floor_div(v, 256)
+      i = i + 1
+    }
   }
 
   bytes.from_ints(out)
@@ -81,12 +83,13 @@ export pure pack_u32_le(value: Int) -> Result[Bytes, Error] {
   }
 
   var v = value
-  var out: List[Int] = []
   var i = 0
-  while i < 4 {
-    out += [mod_floor(v, 256)]
-    v = floor_div(v, 256)
-    i = i + 1
+  let out: List[Int] = collect {
+    while i < 4 {
+      yield mod_floor(v, 256)
+      v = floor_div(v, 256)
+      i = i + 1
+    }
   }
 
   bytes.from_ints(out)
@@ -94,11 +97,9 @@ export pure pack_u32_le(value: Int) -> Result[Bytes, Error] {
 
 ## Pack an unsigned 16-bit integer little-endian.
 export pure pack_u16_le(value: Int) -> Result[Bytes, Error] {
-  if value < 0 or value > 65535 {
-    return Err(error.failure("uint16 value out of range"))
-  }
+  return Err(error.failure("uint16 value out of range")) when value < 0 or value > 65535
 
-  var out: List[Int] = []
+  var out = []
   out += [mod_floor(value, 256)]
   out += [floor_div(value, 256)]
   bytes.from_ints(out)
@@ -110,7 +111,7 @@ export pure pack_i16_le(value: Int) -> Result[Bytes, Error] {
     return Err(error.failure("int16 value out of range"))
   }
 
-  var out: List[Int] = []
+  var out = []
   out += [mod_floor(value, 256)]
   out += [mod_floor(floor_div(value, 256), 256)]
   bytes.from_ints(out)
@@ -202,17 +203,13 @@ export pure unpack_i16_le(data: Bytes, offset: Int) -> Result[Int, Error] {
 
 ## Convert a Float to its IEEE-754 binary64 bit pattern as a signed Int.
 export pure float_to_bits_i64(value: Float) -> Result[Int, Error] {
-  if value != value {
+  guard value == value else {
     return Ok(9221120237041090560)
   }
 
-  if value > 1.7976931348623157e308 {
-    return Ok(9218868437227405312)
-  }
+  return Ok(9218868437227405312) when value > 1.7976931348623157e308
 
-  if value < -1.7976931348623157e308 {
-    return Ok(-4503599627370496)
-  }
+  return Ok(-4503599627370496) when value < -1.7976931348623157e308
 
   var sign = 0
   if value == 0.0 {
@@ -220,9 +217,7 @@ export pure float_to_bits_i64(value: Float) -> Result[Int, Error] {
       sign = 1
     }
 
-    if sign == 1 {
-      return Ok(-9223372036854775807 - 1)
-    }
+    return Ok(-9223372036854775807 - 1) when sign == 1
 
     return Ok(0)
   }
@@ -273,16 +268,14 @@ export pure float_to_bits_i64(value: Float) -> Result[Int, Error] {
 ## Convert an IEEE-754 binary64 bit pattern (signed Int) back to a Float.
 export pure bits_to_float_i64(bits: Int) -> Result[Float, Error] {
   let sign = if bits < 0 { 1 } else { 0 }
-  let exp_field = mod_floor(floor_div(bits, 4503599627370496), 2048)
+  let exp_field = floor_div(bits, 4503599627370496) |> mod_floor(_, 2048)
   let frac = mod_floor(bits, 4503599627370496)
   if exp_field == 2047 {
-    if frac != 0 {
+    guard frac == 0 else {
       return Ok(0.0 / 0.0)
     }
 
-    if sign == 1 {
-      return Ok(-1.0 / 0.0)
-    }
+    return Ok(-1.0 / 0.0) when sign == 1
 
     return Ok(1.0 / 0.0)
   }
@@ -334,22 +327,23 @@ export pure unpack_float64_le(data: Bytes, offset: Int) -> Result[Float, Error] 
 ## Encode a validity bitmap: bit i is 1 when valid[i] is true.
 export pure encode_validity_bitmap(valid: List[Bool]) -> Result[Bytes, Error] {
   let byte_count = (valid.len() + 7) / 8
-  var out: List[Int] = []
   var j = 0
-  while j < byte_count {
-    var byte = 0
-    var bit = 0
-    while bit < 8 {
-      let index = j * 8 + bit
-      if index < valid.len() and valid[index] {
-        byte = byte + pow2(bit)
+  let out: List[Int] = collect {
+    while j < byte_count {
+      var byte = 0
+      var bit = 0
+      while bit < 8 {
+        let index = j * 8 + bit
+        if index < valid.len() and valid[index] {
+          byte = byte + pow2(bit)
+        }
+
+        bit = bit + 1
       }
 
-      bit = bit + 1
+      yield byte
+      j = j + 1
     }
-
-    out += [byte]
-    j = j + 1
   }
 
   bytes.from_ints(out)
@@ -357,23 +351,22 @@ export pure encode_validity_bitmap(valid: List[Bool]) -> Result[Bytes, Error] {
 
 ## Decode a validity bitmap for length elements.
 export pure decode_validity_bitmap(data: Bytes, length: Int) -> Result[List[Bool], Error] {
-  if length < 0 {
+  guard length >= 0 else {
     return Err(error.failure("validity length is negative"))
   }
 
   let byte_count = (length + 7) / 8
-  if data.len() < byte_count {
-    return Err(error.failure("validity bitmap is truncated"))
-  }
+  return Err(error.failure("validity bitmap is truncated")) when data.len() < byte_count
 
-  var out: List[Bool] = []
   var i = 0
-  while i < length {
-    let byte = byte_at(data, i / 8)?
-    let bit = i % 8
-    let mask = pow2(bit)
-    out += [mod_floor(byte, mask * 2) >= mask]
-    i = i + 1
+  let out: List[Bool] = collect {
+    while i < length {
+      let byte = byte_at(data, i / 8)?
+      let bit = i % 8
+      let mask = pow2(bit)
+      yield mod_floor(byte, mask * 2) >= mask
+      i = i + 1
+    }
   }
 
   Ok(out)

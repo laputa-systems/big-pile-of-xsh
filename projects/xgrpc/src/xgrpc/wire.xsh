@@ -40,9 +40,9 @@ export pure decode_varint(data: Bytes) -> Result[VarintResult, WireError] {
   var place_lo = 1
   var index = 0
   while index < data.len() {
-    return Err(.TooLong()) when index == 10
+    fail .TooLong() when index == 10
     let byte = data.byte_at(index) ?? 0
-    return Err(.TooLong()) when index == 9 and byte > 1
+    fail .TooLong() when index == 9 and byte > 1
     let term_hi = place_hi * (byte % 128) + place_lo * (byte % 128) / 4294967296
     let term_lo = place_lo * (byte % 128) % 4294967296
     let total_lo = value_lo + term_lo
@@ -50,7 +50,7 @@ export pure decode_varint(data: Bytes) -> Result[VarintResult, WireError] {
     value_hi = value_hi + term_hi + carry
     value_lo = total_lo % 4294967296
     index += 1
-    if byte < 128 { return Ok(VarintResult(hi: value_hi, lo: value_lo, size: index)) }
+    return Ok(VarintResult(hi: value_hi, lo: value_lo, size: index)) when byte < 128
     let scaled = place_lo * 128
     place_hi = place_hi * 128 + scaled / 4294967296
     place_lo = scaled % 4294967296
@@ -60,29 +60,31 @@ export pure decode_varint(data: Bytes) -> Result[VarintResult, WireError] {
 }
 
 pure byte_or_fail(result: Result[Bytes, Error]) -> Result[Bytes, WireError] {
-  match result {
-    Ok(v) => Ok(v)
-    else => Err(.Undecodable())
+  if let Ok(v) = result {
+    Ok(v)
+  } else {
+    Err(.Undecodable())
   }
 }
 
 ## pure (see module docs).
 ## Encode an unsigned 64-bit bit pattern as a minimal varint.
 export pure encode_varint(hi: Int, lo: Int) -> Result[Bytes, WireError] {
-  return Err(.Overflow()) when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
+  fail .Overflow() when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
   var h = hi
   var l = lo
-  var out: List[Bytes] = []
-  loop {
-    let digit = l % 128
-    let next_hi = h / 128
-    let next_lo = h % 128 * 33554432 + l / 128
-    let byte_result = bytes.from_ints([if next_hi == 0 and next_lo == 0 { digit } else { digit + 128 }])
-    let digit_byte = byte_or_fail(byte_result)?
-    out += [digit_byte]
-    h = next_hi
-    l = next_lo
-    break when h == 0 and l == 0
+  let out: List[Bytes] = collect {
+    loop {
+      let digit = l % 128
+      let next_hi = h / 128
+      let next_lo = h % 128 * 33554432 + l / 128
+      let byte_result = bytes.from_ints([if next_hi == 0 and next_lo == 0 { digit } else { digit + 128 }])
+      let digit_byte = byte_or_fail(byte_result)?
+      yield digit_byte
+      h = next_hi
+      l = next_lo
+      break when h == 0 and l == 0
+    }
   }
 
   Ok(bytes.concat(out))
@@ -90,8 +92,8 @@ export pure encode_varint(hi: Int, lo: Int) -> Result[Bytes, WireError] {
 
 ## Encode a field tag for `number` and `wire` (0, 1, 2, or 5).
 export pure encode_tag(number: Int, wire: Int) -> Result[Bytes, WireError] {
-  return Err(.BadFieldNumber(number:)) when number < 1 or number > 536870911
-  return Err(.BadWireType(wire:)) when wire != 0 and wire != 1 and wire != 2 and wire != 5
+  fail .BadFieldNumber(number:) when number < 1 or number > 536870911
+  fail .BadWireType(wire:) when wire != 0 and wire != 1 and wire != 2 and wire != 5
   encode_varint(0, number * 8 + wire)
 }
 
@@ -112,8 +114,8 @@ export pure decode_field(data: Bytes) -> Result[DecodedField, WireError] {
   let tag = decode_varint(data)?
   let number = tag_value_div8(tag)
   let wire = tag_value_mod8(tag)
-  return Err(.BadFieldNumber(number:)) when number < 1 or number > 536870911
-  return Err(.BadWireType(wire:)) when wire != 0 and wire != 1 and wire != 2 and wire != 5
+  fail .BadFieldNumber(number:) when number < 1 or number > 536870911
+  fail .BadWireType(wire:) when wire != 0 and wire != 1 and wire != 2 and wire != 5
   let head = tag.size
   var size = head
   var value: WireValue = Fixed32(0)
@@ -122,19 +124,19 @@ export pure decode_field(data: Bytes) -> Result[DecodedField, WireError] {
     value = Varint(v.hi, v.lo)
     size = head + v.size
   } else if wire == 1 {
-    return Err(.Truncated()) when data.len() - head < 8
+    fail .Truncated() when data.len() - head < 8
     let raw = data.slice(head, 8)
     value = Fixed64(fixed64_hi(raw), fixed64_lo(raw))
     size = head + 8
   } else if wire == 5 {
-    return Err(.Truncated()) when data.len() - head < 4
+    fail .Truncated() when data.len() - head < 4
     let raw = data.slice(head, 4)
     value = Fixed32(fixed32_bits(raw))
     size = head + 4
   } else {
     let length = decode_varint(data.slice(head, data.len() - head))?
-    return Err(.NegativeLength(length: length.lo)) when length.hi != 0
-    return Err(.Truncated()) when length.lo > data.len() - head - length.size
+    fail .NegativeLength(length: length.lo) when length.hi != 0
+    fail .Truncated() when length.lo > data.len() - head - length.size
     value = Payload(data.slice(head + length.size, length.lo))
     size = head + length.size + length.lo
   }
@@ -144,12 +146,13 @@ export pure decode_field(data: Bytes) -> Result[DecodedField, WireError] {
 
 ## pure (see module docs).
 export pure decode_all(data: Bytes) -> Result[List[Field], WireError] {
-  var fields: List[Field] = []
   var offset = 0
-  while offset < data.len() {
-    let next = decode_field(data.slice(offset, data.len() - offset))?
-    fields += [next.field]
-    offset += next.size
+  let fields: List[Field] = collect {
+    while offset < data.len() {
+      let next = decode_field(data.slice(offset, data.len() - offset))?
+      yield next.field
+      offset += next.size
+    }
   }
 
   Ok(fields)
@@ -191,14 +194,15 @@ pure fixed32_bits(data: Bytes) -> Int {
 ## pure (see module docs).
 export pure encode_fixed32_bytes(bits: Int) -> Result[Bytes, WireError] {
   var remaining = bits
-  var out: List[Bytes] = []
   var i = 0
-  while i < 4 {
-    let b_result = bytes.from_ints([remaining % 256])
-    let b = byte_or_fail(b_result)?
-    out += [b]
-    remaining = remaining / 256
-    i += 1
+  let out: List[Bytes] = collect {
+    while i < 4 {
+      let b_result = bytes.from_ints([remaining % 256])
+      let b = byte_or_fail(b_result)?
+      yield b
+      remaining = remaining / 256
+      i += 1
+    }
   }
 
   Ok(bytes.concat(out))
@@ -207,7 +211,7 @@ export pure encode_fixed32_bytes(bits: Int) -> Result[Bytes, WireError] {
 ## pure (see module docs).
 export pure encode_fixed64_bytes(hi: Int, lo: Int) -> Result[Bytes, WireError] {
   var remaining = lo
-  var out: List[Bytes] = []
+  var out = []
   var i = 0
   while i < 4 {
     let b_result = bytes.from_ints([remaining % 256])
@@ -232,31 +236,33 @@ export pure encode_fixed64_bytes(hi: Int, lo: Int) -> Result[Bytes, WireError] {
 
 ## pure (see module docs).
 export pure encode_fixed64(number: Int, hi: Int, lo: Int) -> Result[Bytes, WireError] {
-  return Err(.Overflow()) when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
+  fail .Overflow() when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
   Ok(bytes.concat([encode_tag(number, 1)?, encode_fixed64_bytes(hi, lo)?]))
 }
 
 ## pure (see module docs).
 export pure encode_fixed32(number: Int, bits: Int) -> Result[Bytes, WireError] {
-  return Err(.Overflow()) when bits < 0 or bits > 4294967295
+  fail .Overflow() when bits < 0 or bits > 4294967295
   Ok(bytes.concat([encode_tag(number, 5)?, encode_fixed32_bytes(bits)?]))
 }
 
 ## pure (see module docs).
 export pure fixed32_to_float(bits: Int) -> Result[Float, WireError] {
   let raw = encode_fixed32_bytes(bits)?
-  match bytes.unpack_float(raw, 0, "binary32", "little") {
-    Ok(v) => Ok(v)
-    else => Err(.Undecodable())
+  if let Ok(v) = bytes.unpack_float(raw, 0, "binary32", "little") {
+    Ok(v)
+  } else {
+    Err(.Undecodable())
   }
 }
 
 ## pure (see module docs).
 export pure fixed64_to_float(hi: Int, lo: Int) -> Result[Float, WireError] {
   let raw = encode_fixed64_bytes(hi, lo)?
-  match bytes.unpack_float(raw, 0, "binary64", "little") {
-    Ok(v) => Ok(v)
-    else => Err(.Undecodable())
+  if let Ok(v) = bytes.unpack_float(raw, 0, "binary64", "little") {
+    Ok(v)
+  } else {
+    Err(.Undecodable())
   }
 }
 
@@ -270,7 +276,7 @@ pure tag_value_mod8(tag: VarintResult) -> Int {
 
 ## pure (see module docs).
 export pure zigzag32(hi: Int, lo: Int) -> Result[Int, WireError] {
-  return Err(.Overflow()) when hi != 0 or lo > 4294967295
+  fail .Overflow() when hi != 0 or lo > 4294967295
   if lo % 2 == 0 { Ok(lo / 2) } else { Ok(-(lo / 2) - 1) }
 }
 
@@ -279,21 +285,19 @@ export type ZigzagPair = {hi: Int, lo: Int}
 
 ## Zigzag-encode a signed 32-bit integer as a varint pair.
 export pure zigzag32_encode(value: Int) -> Result[ZigzagPair, WireError] {
-  return Err(.Overflow()) when value < -2147483648 or value > 2147483647
+  fail .Overflow() when value < -2147483648 or value > 2147483647
   if value >= 0 { Ok({hi: 0, lo: value * 2}) } else { Ok({hi: 0, lo: -value * 2 - 1}) }
 }
 
 ## pure (see module docs).
 ## Zigzag-decode a varint pair as a signed 64-bit integer.
 export pure zigzag64(hi: Int, lo: Int) -> Result[Int, WireError] {
-  return Err(.Overflow()) when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
+  fail .Overflow() when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
   let half_hi = hi / 2
   let half_lo = hi % 2 * 2147483648 + lo / 2
-  if lo % 2 == 0 {
-    return Ok(half_hi * 4294967296 + half_lo)
-  }
+  return Ok(half_hi * 4294967296 + half_lo) when lo % 2 == 0
 
-  return Ok(-(half_hi * 4294967296 + half_lo) - 1)
+  -(half_hi * 4294967296 + half_lo) - 1
 }
 
 ## Zigzag-encode a signed 64-bit integer as a varint pair.
@@ -318,14 +322,14 @@ export pure zigzag64_encode(value: Int) -> Result[ZigzagPair, WireError] {
 
 ## Interpret a varint pair as a signed 32-bit integer (two's complement).
 export pure varint_to_int32(hi: Int, lo: Int) -> Result[Int, WireError] {
-  return Err(.Overflow()) when lo > 4294967295 or (hi != 0 and hi != 4294967295)
+  fail .Overflow() when lo > 4294967295 or (hi != 0 and hi != 4294967295)
   if lo >= 2147483648 { Ok(lo - 4294967296) } else { Ok(lo) }
 }
 
 ## pure (see module docs).
 ## Interpret a varint pair as a signed 64-bit integer (two's complement).
 export pure varint_to_int64(hi: Int, lo: Int) -> Result[Int, WireError] {
-  return Err(.Overflow()) when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
+  fail .Overflow() when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
   if hi >= 2147483648 {
     let k = 4294967296 - hi
     if k == 2147483648 { Ok(-9223372036854775807 - 1 + lo) } else { Ok(lo - k * 4294967296) }
@@ -336,7 +340,7 @@ export pure varint_to_int64(hi: Int, lo: Int) -> Result[Int, WireError] {
 
 ## Encode a signed 32-bit integer as a varint field (sign-extended).
 export pure encode_int32_field(number: Int, value: Int) -> Result[Bytes, WireError] {
-  return Err(.Overflow()) when value < -2147483648 or value > 2147483647
+  fail .Overflow() when value < -2147483648 or value > 2147483647
   if value < 0 {
     encode_varint_field(number, 4294967295, value + 4294967296)
   } else {
@@ -359,7 +363,7 @@ export pure encode_int64_field(number: Int, value: Int) -> Result[Bytes, WireErr
 
 ## pure (see module docs).
 export pure encode_uint32_field(number: Int, value: Int) -> Result[Bytes, WireError] {
-  return Err(.Overflow()) when value < 0 or value > 4294967295
+  fail .Overflow() when value < 0 or value > 4294967295
   encode_varint_field(number, 0, value)
 }
 
@@ -379,20 +383,21 @@ export pure encode_bool_field(number: Int, value: Bool) -> Result[Bytes, WireErr
 }
 
 pure unwrap_int(result: Result[Int, Error]) -> Result[Int, WireError] {
-  match result {
-    Ok(v) => Ok(v)
-    else => Err(.Undecodable())
+  if let Ok(v) = result {
+    Ok(v)
+  } else {
+    Err(.Undecodable())
   }
 }
 
 ## Pack a binary64 float into its (hi, lo) bit pattern. Finite values
 ## round-trip through fixed64_to_float; NaN and infinities are rejected.
 export pure float_to_fixed64(value: Float) -> Result[ZigzagPair, WireError] {
-  if value != value { return Ok(ZigzagPair(hi: 2146959360, lo: 0)) }
-  if value > 1.0e308 { return Ok(ZigzagPair(hi: 2146435072, lo: 0)) }
-  if value < -1.0e308 { return Ok(ZigzagPair(hi: 4293918720, lo: 0)) }
+  guard value == value else { return Ok(ZigzagPair(hi: 2146959360, lo: 0)) }
+  return Ok(ZigzagPair(hi: 2146435072, lo: 0)) when value > 1.0e308
+  return Ok(ZigzagPair(hi: 4293918720, lo: 0)) when value < -1.0e308
   if value == 0.0 {
-    if 1.0 / value < -1.0e308 {
+    guard ! (1.0 / value < -1.0e308) else {
       return Ok(ZigzagPair(hi: 2147483648, lo: 0))
     }
 
@@ -401,16 +406,14 @@ export pure float_to_fixed64(value: Float) -> Result[ZigzagPair, WireError] {
 
   let sign = if value < 0.0 { 1 } else { 0 }
   let magnitude = if value < 0.0 { -value } else { value }
-  if magnitude < 2.2250738585072014e-308 {
-    return pack64_subnormal(magnitude, sign)
-  }
+  return pack64_subnormal(magnitude, sign) when magnitude < 2.2250738585072014e-308
 
   let exponent_result = magnitude.log(2.0).floor()
-  if exponent_result is Err(_) { return Err(.Undecodable()) }
+  fail .Undecodable() when exponent_result is Err(_)
   let exponent = unwrap_int(exponent_result)?
   let scaled = magnitude / 2.0.pow(exponent.float())
   let fraction_result = ((scaled - 1.0) * 4503599627370496.0).round()
-  if fraction_result is Err(_) { return Err(.Undecodable()) }
+  fail .Undecodable() when fraction_result is Err(_)
   let fraction = unwrap_int(fraction_result)?
   let biased = exponent + 1023
   let hi = sign * 2147483648 + biased * 1048576 + fraction / 4294967296
@@ -420,26 +423,24 @@ export pure float_to_fixed64(value: Float) -> Result[ZigzagPair, WireError] {
 ## Pack a binary32 float into its bit pattern. Finite values round-trip
 ## through fixed32_to_float; NaN and infinities are rejected.
 export pure float_to_fixed32(value: Float) -> Result[Int, WireError] {
-  if value != value { return Ok(2143289344) }
-  if value > 3.4028235e38 { return Ok(2139095040) }
-  if value < -3.4028235e38 { return Ok(4278190080) }
+  guard value == value else { return Ok(2143289344) }
+  return Ok(2139095040) when value > 3.4028235e38
+  return Ok(4278190080) when value < -3.4028235e38
   if value == 0.0 {
-    if 1.0 / value < -1.0e308 { return Ok(2147483648) }
+    guard ! (1.0 / value < -1.0e308) else { return Ok(2147483648) }
     return Ok(0)
   }
 
   let sign = if value < 0.0 { 1 } else { 0 }
   let magnitude = if value < 0.0 { -value } else { value }
-  if magnitude < 1.17549435e-38 {
-    return pack32_subnormal(magnitude, sign)
-  }
+  return pack32_subnormal(magnitude, sign) when magnitude < 1.17549435e-38
 
   let exponent_result = magnitude.log(2.0).floor()
-  if exponent_result is Err(_) { return Err(.Undecodable()) }
+  fail .Undecodable() when exponent_result is Err(_)
   let exponent = unwrap_int(exponent_result)?
   let scaled = magnitude / 2.0.pow(exponent.float())
   let fraction_result = ((scaled - 1.0) * 8388608.0).round()
-  if fraction_result is Err(_) { return Err(.Undecodable()) }
+  fail .Undecodable() when fraction_result is Err(_)
   let fraction = unwrap_int(fraction_result)?
   Ok(sign * 2147483648 + (exponent + 127) * 8388608 + fraction)
 }
@@ -447,7 +448,7 @@ export pure float_to_fixed32(value: Float) -> Result[Int, WireError] {
 pure pack64_subnormal(magnitude: Float, sign: Int) -> Result[ZigzagPair, WireError] {
   let scaled = magnitude / 2.0.pow(-1074.0)
   let fraction_result = scaled.round()
-  if fraction_result is Err(_) { return Err(.Undecodable()) }
+  fail .Undecodable() when fraction_result is Err(_)
   let fraction = unwrap_int(fraction_result)?
   Ok(ZigzagPair(hi: sign * 2147483648 + fraction / 4294967296, lo: fraction % 4294967296))
 }
@@ -455,7 +456,7 @@ pure pack64_subnormal(magnitude: Float, sign: Int) -> Result[ZigzagPair, WireErr
 pure pack32_subnormal(magnitude: Float, sign: Int) -> Result[Int, WireError] {
   let scaled = magnitude / 2.0.pow(-149.0)
   let fraction_result = scaled.round()
-  if fraction_result is Err(_) { return Err(.Undecodable()) }
+  fail .Undecodable() when fraction_result is Err(_)
   let fraction = unwrap_int(fraction_result)?
   Ok(sign * 2147483648 + fraction)
 }
@@ -472,32 +473,36 @@ export pure wire_type_of(value: WireValue) -> Int {
 
 ## The (hi, lo) pair of a varint value, or null for other kinds.
 export pure varint_pair_of(value: WireValue) -> ZigzagPair? {
-  match value {
-    Varint(hi, lo) => ZigzagPair(hi:, lo:)
-    else => null
+  if let Varint(hi, lo) = value {
+    ZigzagPair(hi:, lo:)
+  } else {
+    null
   }
 }
 
 ## The bit pattern of a fixed32 value, or null for other kinds.
 export pure fixed32_bits_of(value: WireValue) -> Int? {
-  match value {
-    Fixed32(bits) => bits
-    else => null
+  if let Fixed32(bits) = value {
+    bits
+  } else {
+    null
   }
 }
 
 ## The (hi, lo) pair of a fixed64 value, or null for other kinds.
 export pure fixed64_pair_of(value: WireValue) -> ZigzagPair? {
-  match value {
-    Fixed64(hi, lo) => ZigzagPair(hi:, lo:)
-    else => null
+  if let Fixed64(hi, lo) = value {
+    ZigzagPair(hi:, lo:)
+  } else {
+    null
   }
 }
 
 ## The payload of a length-delimited value, or null for other kinds.
 export pure payload_of(value: WireValue) -> Bytes? {
-  match value {
-    Payload(data) => data
-    else => null
+  if let Payload(data) = value {
+    data
+  } else {
+    null
   }
 }

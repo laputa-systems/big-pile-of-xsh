@@ -5,12 +5,6 @@ export type FbPatch = {pos: Int, target: Int}
 ## The builder state: byte list plus pending offset patches.
 export type FbBuilder = {buf: List[Int], patches: List[FbPatch], root_pos: Int}
 
-## A finished FlatBuffer.
-export type Fb = {data: Bytes}
-
-## A builder plus the position of the object just built.
-export type Built = {builder: FbBuilder, pos: Int}
-
 ## A placeholder slot plus its builder.
 export type Slot = {builder: FbBuilder, pos: Int}
 
@@ -82,7 +76,7 @@ export pure fb_placeholder(builder: FbBuilder) -> Slot {
 ## Record a patch fixing a placeholder slot to point at target.
 export pure fb_patch(builder: FbBuilder, slot: Int, target: Int) -> FbBuilder {
   var b = builder
-  b.patches += [FbPatch(pos: slot, target: target)]
+  b.patches += [FbPatch(pos: slot, target:)]
   b
 }
 
@@ -117,7 +111,7 @@ export pure fb_write_vtable(builder: FbBuilder, object_size: Int, offsets: List[
     i = i + 1
   }
 
-  Slot(builder: next, pos: pos)
+  Slot(next, pos)
 }
 
 ## Append an inline i16 (for union type discriminators).
@@ -132,7 +126,7 @@ export pure fb_read_u16(data: Bytes, offset: Int) -> Result[Int, Error] {
   if b0 == null or b1 == null {
     Err(error.failure("flatbuffer u16 out of range"))
   } else {
-    Ok((b0 ?? 0) + (b1 ?? 0) * 256)
+    Ok(b0 + b1 * 256)
   }
 }
 
@@ -145,7 +139,7 @@ export pure fb_read_u32(data: Bytes, offset: Int) -> Result[Int, Error] {
   if b0 == null or b1 == null or b2 == null or b3 == null {
     Err(error.failure("flatbuffer u32 out of range"))
   } else {
-    Ok((b0 ?? 0) + (b1 ?? 0) * 256 + (b2 ?? 0) * 65536 + (b3 ?? 0) * 16777216)
+    Ok(b0 + b1 * 256 + b2 * 65536 + b3 * 16777216)
   }
 }
 
@@ -166,11 +160,9 @@ export pure fb_read_i64(data: Bytes, offset: Int) -> Result[Int, Error] {
   var i = 0
   while i < 7 {
     let b = data.byte_at(offset + i)
-    if b == null {
-      return Err(error.failure("flatbuffer i64 out of range"))
-    }
+    return Err(error.failure("flatbuffer i64 out of range")) when b == null
 
-    low = low + (b ?? 0) * place
+    low = low + b * place
     place = place * 256
     i = i + 1
   }
@@ -178,10 +170,10 @@ export pure fb_read_i64(data: Bytes, offset: Int) -> Result[Int, Error] {
   let top = data.byte_at(offset + 7)
   if top == null {
     Err(error.failure("flatbuffer i64 out of range"))
-  } else if (top ?? 0) >= 128 {
-    Ok(low + ((top ?? 0) - 256) * 72057594037927936)
+  } else if top >= 128 {
+    Ok(low + (top - 256) * 72057594037927936)
   } else {
-    Ok(low + (top ?? 0) * 72057594037927936)
+    Ok(low + top * 72057594037927936)
   }
 }
 
@@ -200,10 +192,10 @@ export pure fb_read_i8(data: Bytes, offset: Int) -> Result[Int, Error] {
   let b = data.byte_at(offset)
   if b == null {
     Err(error.failure("flatbuffer byte out of range"))
-  } else if (b ?? 0) >= 128 {
-    Ok((b ?? 0) - 256)
+  } else if b >= 128 {
+    Ok(b - 256)
   } else {
-    Ok(b ?? 0)
+    Ok(b)
   }
 }
 
@@ -228,14 +220,10 @@ export pure fb_root(data: Bytes) -> Result[Int, Error] {
 export pure fb_table_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Int?, Error] {
   let vtable_pos = fb_resolve_soff(data, table_pos)?
   let vtable_size = fb_read_u16(data, vtable_pos)?
-  if vtable_size < 4 + field_id * 2 + 2 {
-    return Ok(null)
-  }
+  return Ok(null) when vtable_size < 4 + field_id * 2 + 2
 
   let offset = fb_read_u16(data, vtable_pos + 4 + field_id * 2)?
-  if offset == 0 {
-    return Ok(null)
-  }
+  return Ok(null) when offset == 0
 
   Ok(table_pos + offset)
 }
@@ -246,7 +234,7 @@ export pure fb_uoffset_field(data: Bytes, table_pos: Int, field_id: Int) -> Resu
   if slot == null {
     Ok(null)
   } else {
-    let pos = slot ?? 0
+    let pos = slot
     fb_resolve(data, pos)
   }
 }
@@ -257,16 +245,14 @@ export pure fb_string_field(data: Bytes, table_pos: Int, field_id: Int) -> Resul
   if target == null {
     Ok(null)
   } else {
-    let pos = target ?? 0
+    let pos = target
     let length = fb_read_u32(data, pos)?
     let start = pos + 4
     let end = start + length
-    if end > data.len() {
-      return Err(error.failure("flatbuffer string overruns buffer"))
-    }
+    return Err(error.failure("flatbuffer string overruns buffer")) when end > data.len()
 
     let raw = data[start..end]
-    Ok(raw.utf8()?)
+    Ok(raw as Str)
   }
 }
 
@@ -276,8 +262,8 @@ export pure fb_bool_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[
   if slot == null {
     Ok(false)
   } else {
-    let b = data.byte_at(slot ?? 0)
-    Ok(b != null and (b ?? 0) != 0)
+    let b = data.byte_at(slot)
+    Ok(b != null and b != 0)
   }
 }
 
@@ -287,7 +273,7 @@ export pure fb_i32_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[I
   if slot == null {
     Ok(0)
   } else {
-    fb_read_i32(data, slot ?? 0)
+    fb_read_i32(data, slot)
   }
 }
 
@@ -297,7 +283,7 @@ export pure fb_i64_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[I
   if slot == null {
     Ok(0)
   } else {
-    fb_read_i64(data, slot ?? 0)
+    fb_read_i64(data, slot)
   }
 }
 
@@ -307,7 +293,7 @@ export pure fb_i16_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[I
   if slot == null {
     Ok(0)
   } else {
-    fb_read_i16(data, slot ?? 0)
+    fb_read_i16(data, slot)
   }
 }
 

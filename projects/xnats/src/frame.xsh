@@ -25,32 +25,26 @@ export type Frame = {kind: Str, tokens: List[Str], payload: Bytes, consumed: Int
 ## Returns the bytes up to the first CRLF, or null when incomplete.
 export pure split_line(buf: Bytes) -> Frame? {
   let idx = buf.find(b"\r\n")
-  if idx == null { return null }
-  let at = idx ?? 0
+  guard let at = idx else {
+    return null
+  }
   {kind: "", tokens: [], payload: b"", consumed: at}
 }
 
 ## Parses one header line (without CRLF) into tokens.
 export pure parse_header(line: Bytes) -> Result[Frame, FrameError] {
-  if line.len() > MAX_HEADER { return Err(.TooLong()) }
-  if line.is_empty() { return Err(.BadToken(message: "empty header line")) }
-  let text = match line.utf8() {
-    Ok(t) => t,
-    else => "",
-  }
-  if text.is_empty() {
-    return Err(.BadToken(message: "header is not valid UTF-8"))
-  }
+  fail .TooLong() when line.len() > MAX_HEADER
+  fail .BadToken("empty header line") when line.is_empty()
+  let text = if let Ok(t) = line.utf8() { t } else { "" }
+  fail .BadToken("header is not valid UTF-8") when text.is_empty()
 
   let tokens = text.split(" ")
-  if tokens.len() == 0 or tokens.len() > MAX_TOKENS {
-    return Err(.BadToken(message: "header token count out of range"))
+  if tokens.is_empty() or tokens.len() > MAX_TOKENS {
+    fail .BadToken("header token count out of range")
   }
 
   for token in tokens {
-    if token.is_empty() {
-      return Err(.BadToken(message: "empty token in header line"))
-    }
+    fail .BadToken("empty token in header line") when token.is_empty()
   }
 
   Ok({kind: tokens[0], tokens: tokens, payload: b"", consumed: line.len() + 2})
@@ -60,29 +54,29 @@ export pure parse_header(line: Bytes) -> Result[Frame, FrameError] {
 ## Err on malformed input, Ok(Frame) with `consumed` bytes used.
 export pure parse_frame(buf: Bytes) -> Result[Frame?, FrameError] {
   let idx = buf.find(b"\r\n")
-  if idx == null { return Ok(null) }
-  let at = idx ?? 0
+  guard let at = idx else {
+    return Ok(null)
+  }
   let header = parse_header(buf.slice(0, at))?
   let rest = buf[at + 2..]
   match header.kind {
     "PUB" | "MSG" | "HPUB" | "HMSG" => {
-      if header.tokens.len() < 3 {
-        return Err(.BadToken(message: "PUB/MSG header needs subject and size"))
+      guard header.tokens.len() >= 3 else {
+        fail .BadToken("PUB/MSG header needs subject and size")
       }
 
-      let size = match header.tokens[header.tokens.len() - 1].parse_int_decimal() {
-        Ok(n) => n,
-        else => -1,
+      let size = if let Ok(n) = header.tokens[-1].parse_int_decimal() {
+        n
+      } else {
+        -1
       }
-      if size < 0 { return Err(.BadSize(message: "non-decimal payload size")) }
-      if size > MAX_PAYLOAD {
-        return Err(.BadSize(message: "payload size out of bounds"))
-      }
+      fail .BadSize("non-decimal payload size") when size < 0
+      fail .BadSize("payload size out of bounds") when size > MAX_PAYLOAD
 
-      if rest.len() < size + 2 { return Ok(null) }
+      return Ok(null) when rest.len() < size + 2
       let tail = rest[size..]
       if tail.len() < 2 or tail.byte_at(0) != 13 or tail.byte_at(1) != 10 {
-        return Err(.BadSize(message: "payload not followed by CRLF"))
+        fail .BadSize("payload not followed by CRLF")
       }
 
       Ok({kind: header.kind, tokens: header.tokens, payload: rest.slice(0, size), consumed: header.consumed + size + 2})
@@ -107,7 +101,7 @@ export pure encode_pub(subject: Str, reply_to: Str?, payload: Bytes) -> Bytes {
   let tokens: List[Str] = if reply_to == null {
     ["PUB", subject, f"{payload.len()}"]
   } else {
-    ["PUB", subject, reply_to ?? "", f"{payload.len()}"]
+    ["PUB", subject, reply_to, f"{payload.len()}"]
   }
   bytes.concat([encode_line(tokens), payload, b"\r\n"])
 }
@@ -117,7 +111,7 @@ export pure encode_msg(subject: Str, sid: Int, reply_to: Str?, payload: Bytes) -
   let tokens: List[Str] = if reply_to == null {
     ["MSG", subject, f"{sid}", f"{payload.len()}"]
   } else {
-    ["MSG", subject, f"{sid}", reply_to ?? "", f"{payload.len()}"]
+    ["MSG", subject, f"{sid}", reply_to, f"{payload.len()}"]
   }
   bytes.concat([encode_line(tokens), payload, b"\r\n"])
 }

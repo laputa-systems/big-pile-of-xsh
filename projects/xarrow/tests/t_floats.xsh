@@ -33,7 +33,7 @@ test float64_negative_values {
 }
 
 test float64_roundtrip_various {
-  let vals: List[Float] = [0.0, 1.0, -1.0, 2.5, -2.5, 100.0, -100.0, 0.5, -0.5, 3.141592653589793, 1e10, -1e10]
+  let vals = [0.0, 1.0, -1.0, 2.5, -2.5, 100.0, -100.0, 0.5, -0.5, 3.141592653589793, 1e10, -1e10]
   for val in vals {
     let b = xcodec.pack_float64_le(val)?
     let back = xcodec.unpack_float64_le(b, 0)?

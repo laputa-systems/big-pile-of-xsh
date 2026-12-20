@@ -4,11 +4,11 @@
 ## (https://docs.nats.io/reference/reference-protocols/nats-protocol):
 ## PUB/MSG carry a declared byte count; a frame is only complete when the
 ## header CRLF, payload bytes, and trailing CRLF are all present.
-use frame as frame
+use frame
 
 test parse_pub_frame {
   let parsed = frame.parse_frame(b"PUB foo 5\r\nhello\r\n")?
-  if parsed == null { test.fail("expected complete frame")? }
+  if parsed == null { test.fail("expected complete frame") }
   let fr = parsed ?? {kind: "", tokens: [], payload: b"", consumed: 0}
   assert fr.kind == "PUB"
   assert fr.tokens[1] == "foo"
@@ -19,7 +19,7 @@ test parse_pub_frame {
 
 test parse_pub_with_reply_to {
   let parsed = frame.parse_frame(b"PUB help _INBOX.abc 5\r\nhello\r\n")?
-  if parsed == null { test.fail("expected complete frame")? }
+  if parsed == null { test.fail("expected complete frame") }
   let fr = parsed ?? {kind: "", tokens: [], payload: b"", consumed: 0}
   assert fr.kind == "PUB"
   assert fr.tokens.len() == 4
@@ -30,7 +30,7 @@ test parse_pub_with_reply_to {
 
 test parse_msg_frame {
   let parsed = frame.parse_frame(b"MSG foo 7 _INBOX.1 2\r\nhi\r\n")?
-  if parsed == null { test.fail("expected complete frame")? }
+  if parsed == null { test.fail("expected complete frame") }
   let fr = parsed ?? {kind: "", tokens: [], payload: b"", consumed: 0}
   assert fr.kind == "MSG"
   assert fr.tokens[2] == "7"
@@ -51,7 +51,7 @@ test incomplete_header_is_null {
 test bad_size_is_error {
   let parsed = frame.parse_frame(b"PUB foo xx\r\nhello\r\n")
   match parsed {
-    Ok(_) => test.fail("expected BadSize error")?
+    Ok(_) => test.fail("expected BadSize error")
     Err(_) => {}
   }
 }
@@ -59,7 +59,7 @@ test bad_size_is_error {
 test oversized_payload_is_error {
   let parsed = frame.parse_frame(b"PUB foo 99999999\r\nhello\r\n")
   match parsed {
-    Ok(_) => test.fail("expected BadSize error for oversized payload")?
+    Ok(_) => test.fail("expected BadSize error for oversized payload")
     Err(_) => {}
   }
 }
@@ -67,14 +67,14 @@ test oversized_payload_is_error {
 test payload_without_crlf_is_error {
   let parsed = frame.parse_frame(b"PUB foo 5\r\nhelloXX")
   match parsed {
-    Ok(_) => test.fail("expected BadSize error for missing CRLF")?
+    Ok(_) => test.fail("expected BadSize error for missing CRLF")
     Err(_) => {}
   }
 }
 
 test ping_frame {
   let parsed = frame.parse_frame(b"PING\r\n")?
-  if parsed == null { test.fail("expected PING frame")? }
+  if parsed == null { test.fail("expected PING frame") }
   let fr = parsed ?? {kind: "", tokens: [], payload: b"", consumed: 0}
   assert fr.kind == "PING"
   assert fr.consumed == 6
@@ -98,7 +98,7 @@ test binary_payload_preserved {
   let payload = b"\0\xff\0\xfe"
   let enc = frame.encode_pub("bin", null, payload)
   let parsed = frame.parse_frame(enc)?
-  if parsed == null { test.fail("expected frame")? }
+  if parsed == null { test.fail("expected frame") }
   let fr = parsed ?? {kind: "", tokens: [], payload: b"", consumed: 0}
   assert fr.payload == payload
 }
@@ -106,12 +106,22 @@ test binary_payload_preserved {
 test two_frames_in_one_buffer {
   let buf = bytes.concat([b"PING\r\n", b"PUB foo 5\r\nhello\r\n"])
   let first = frame.parse_frame(buf)?
-  if first == null { test.fail("expected first frame")? }
+  if first == null { test.fail("expected first frame") }
   let f1 = first ?? {kind: "", tokens: [], payload: b"", consumed: 0}
   assert f1.kind == "PING"
   let second = frame.parse_frame(buf[f1.consumed..])?
-  if second == null { test.fail("expected second frame")? }
+  if second == null { test.fail("expected second frame") }
   let f2 = second ?? {kind: "", tokens: [], payload: b"", consumed: 0}
   assert f2.kind == "PUB"
   assert f2.payload == b"hello"
+}
+
+test split_needs_complete_crlf {
+  assert frame.split_line(b"PING\r") == null
+  let line = frame.split_line(b"PING\r\nPONG\r\n")
+  if let header = line {
+    assert header.consumed == 4
+  } else {
+    test.fail("missing CRLF")
+  }
 }

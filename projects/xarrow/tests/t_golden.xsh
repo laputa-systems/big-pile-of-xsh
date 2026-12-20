@@ -1,27 +1,27 @@
 use src.ipc
 use src.types
 
-test golden_stream_matches_fixture {
+test golden_stream_matches_fixture { |ctx|
   let fields = [
-    types.Field(name: "id", kind: types.Int32, nullable: true),
-    types.Field(name: "score", kind: types.Float64, nullable: true),
-    types.Field(name: "name", kind: types.Utf8, nullable: true),
-    types.Field(name: "active", kind: types.BoolT, nullable: true),
-    types.Field(name: "big", kind: types.Int64, nullable: true),
+    types.Field("id", types.Int32, true),
+    types.Field("score", types.Float64, true),
+    types.Field("name", types.Utf8, true),
+    types.Field("active", types.BoolT, true),
+    types.Field("big", types.Int64, true),
   ]
   let batch = types.RecordBatch(
-    fields: fields,
+    fields:,
     columns: [
-      types.I32Col([1, null, 3]),
-      types.F64Col([1.5, 2.5, null]),
-      types.Utf8Col(["ab", null, "cde"]),
-      types.BoolCol([true, false, true]),
-      types.I64Col([-9223372036854775807 - 1, 0, 9223372036854775807]),
+      .I32Col([1, null, 3]),
+      .F64Col([1.5, 2.5, null]),
+      .Utf8Col(["ab", null, "cde"]),
+      .BoolCol([true, false, true]),
+      .I64Col([-9223372036854775807 - 1, 0, 9223372036854775807]),
     ],
     length: 3,
   )
   let stream_value = ipc.write_stream(fields, [batch])?
-  let fixture = p"fixtures/expected_stream.hex".read_text()?
+  let fixture = (ctx.core_dir / p"fixtures/expected_stream.hex").read_text()?
   let expected_hex = fixture.trim()
   assert stream_value.hex() == expected_hex
 }

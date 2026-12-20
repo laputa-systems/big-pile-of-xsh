@@ -1,4 +1,6 @@
 use src.codec as xcodec
+use src.fb
+use src.types
 
 test int32_roundtrip {
   let b = xcodec.pack_int32_le(-123456)?
@@ -15,11 +17,7 @@ test int32_negative_one {
 
 test int32_out_of_range {
   let r = xcodec.pack_int32_le(2147483648)
-  let is_err = match r {
-    Ok(v) => false,
-    Err(e) => true,
-  }
-  assert is_err
+  assert r is Err(_)
 }
 
 test int64_min {
@@ -98,19 +96,15 @@ test validity_roundtrip {
 
 test validity_empty {
   let bm = xcodec.encode_validity_bitmap([])?
-  assert bm.len() == 0
+  assert bm.is_empty()
   let decoded = xcodec.decode_validity_bitmap(bm, 0)?
-  assert decoded.len() == 0
+  assert decoded.is_empty()
 }
 
 test validity_truncated {
   let bm = bytes.from_ints([0])?
   let r = xcodec.decode_validity_bitmap(bm, 16)
-  let is_err = match r {
-    Ok(v) => false,
-    Err(e) => true,
-  }
-  assert is_err
+  assert r is Err(_)
 }
 
 test floor_div_mod {
@@ -136,17 +130,9 @@ test pack_u16_i16 {
 test unpack_offset_out_of_range_errors {
   let b = bytes.pack_le(16909060, 4)?
   let r = bytes.unpack_le(b, 4, offset: 1)
-  let is_err = match r {
-    Ok(v) => false,
-    Err(e) => true,
-  }
-  assert is_err
+  assert r is Err(_)
   let r2 = bytes.unpack_le(b, 8)
-  let is_err2 = match r2 {
-    Ok(v) => false,
-    Err(e) => true,
-  }
-  assert is_err2
+  assert r2 is Err(_)
 }
 
 test int32_boundary_bytes {
@@ -172,4 +158,18 @@ test float64_extreme_magnitudes {
   let nb = xcodec.pack_float64_le(-1e308)?
   assert nb.hex() == "a0c8eb85f3cce1ff"
   assert xcodec.unpack_float64_le(nb, 0)? == -1e308
+}
+
+test buffer_widths_and_signed_metadata {
+  assert xcodec.validity_byte_count(9) == 2
+  assert xcodec.utf8_byte_count("é")? == 2
+  assert xcodec.utf8_bytes("é")?.hex() == "c3a9"
+  assert fb.fb_read_i8(bytes.from_ints([128])?, 0)? == -128
+  assert fb.fb_read_i8(b"", 0) is Err(_)
+}
+
+test nullable_int32_sum {
+  let schema = types.make_schema([types.make_field("v", .Int32, true)])
+  assert schema.fields[0].nullable
+  assert types.sum_int32([2147483647, null, 1])? == 2147483648
 }

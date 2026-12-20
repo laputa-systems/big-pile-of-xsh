@@ -258,8 +258,8 @@ pure byte_at(data: Bytes, pos: Int) -> Result[Int, DecodeError] {
 pure read_u(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
   match leb.decode_u(data, pos) {
     Ok(r) => Ok({value: r.value, next: r.next})
-    Err(leb.Truncated) => Err(Truncated(pos))
-    Err(leb.Overflow(s)) => Err(Overflow(s))
+    Err(.Truncated) => Err(Truncated(pos))
+    Err(.Overflow(s)) => Err(Overflow(s))
     else => Err(Truncated(pos))
   }
 }
@@ -267,19 +267,17 @@ pure read_u(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
 pure read_s(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
   match leb.decode_s(data, pos) {
     Ok(r) => Ok({value: r.value, next: r.next})
-    Err(leb.Truncated) => Err(Truncated(pos))
-    Err(leb.Overflow(s)) => Err(Overflow(s))
+    Err(.Truncated) => Err(Truncated(pos))
+    Err(.Overflow(s)) => Err(Overflow(s))
     else => Err(Truncated(pos))
   }
 }
 
 pure read_name(data: Bytes, pos: Int) -> Result[NameRead, DecodeError] {
   let len = read_u(data, pos)?
-  if len.value < 0 or len.value > data.len() - len.next {
-    return Err(Truncated(len.next))
-  }
+  return Err(Truncated(len.next)) when len.value < 0 or len.value > data.len() - len.next
 
-  let slice: Bytes = data.slice(len.next, len.value)
+  let slice = data.slice(len.next, len.value)
   Ok({name: slice.decode_lossy(), next: len.next + len.value})
 }
 
@@ -325,11 +323,9 @@ pure decode_types(data: Bytes, start: Int, end: Int) -> Result[List[FuncType], D
   var i: Int = count.next
   var k: Int = 0
   while k < count.value {
-    if i >= end { return Err(Truncated(i)) }
+    return Err(Truncated(i)) when i >= end
     let form = byte_at(data, i)?
-    if form != 96 {
-      return Err(BadTypeForm(form))
-    }
+    return Err(BadTypeForm(form)) when form != 96
 
     let params = decode_type_vec(data, i + 1)?
     let results = decode_type_vec(data, params.next)?
@@ -338,31 +334,30 @@ pure decode_types(data: Bytes, start: Int, end: Int) -> Result[List[FuncType], D
     k = k + 1
   }
 
-  if i != end { return Err(SectionMismatch) }
+  return Err(SectionMismatch) when i != end
   Ok(types)
 }
 
 pure decode_func_types(data: Bytes, start: Int, end: Int) -> Result[List[Int], DecodeError] {
   let count = read_u(data, start)?
-  var idxs: List[Int] = []
   var i: Int = count.next
   var k: Int = 0
-  while k < count.value {
-    let v = read_u(data, i)?
-    idxs = idxs + [v.value]
-    i = v.next
-    k = k + 1
+  let idxs = collect {
+    while k < count.value {
+      let v = read_u(data, i)?
+      yield v.value
+      i = v.next
+      k = k + 1
+    }
   }
 
-  if i != end { return Err(SectionMismatch) }
+  return Err(SectionMismatch) when i != end
   Ok(idxs)
 }
 
 pure decode_limits(data: Bytes, pos: Int) -> Result[LimitRead, DecodeError] {
   let flags = read_u(data, pos)?
-  if flags.value != 0 and flags.value != 1 {
-    return Err(BadLimits(flags.value))
-  }
+  return Err(BadLimits(flags.value)) when flags.value != 0 and flags.value != 1
 
   let min = read_u(data, flags.next)?
   if flags.value == 1 {
@@ -385,7 +380,7 @@ pure decode_memories(data: Bytes, start: Int, end: Int) -> Result[List[Memory], 
     k = k + 1
   }
 
-  if i != end { return Err(SectionMismatch) }
+  return Err(SectionMismatch) when i != end
   Ok(mems)
 }
 
@@ -414,7 +409,7 @@ pure decode_exports(data: Bytes, start: Int, end: Int) -> Result[List[Export], D
     k = k + 1
   }
 
-  if i != end { return Err(SectionMismatch) }
+  return Err(SectionMismatch) when i != end
   Ok(exports)
 }
 
@@ -437,20 +432,22 @@ pure block_type(data: Bytes, pos: Int) -> Result[BlockTypeRead, DecodeError] {
 }
 
 pure read_f32(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
-  if pos + 4 > data.len() { return Err(Truncated(pos)) }
-  let slice: Bytes = data.slice(pos, 4)
-  match bytes.unpack_le(slice, 4) {
-    Ok(v) => Ok({value: v, next: pos + 4})
-    else => Err(Truncated(pos))
+  return Err(Truncated(pos)) when pos + 4 > data.len()
+  let slice = data.slice(pos, 4)
+  if let Ok(v) = bytes.unpack_le(slice, 4) {
+    Ok({value: v, next: pos + 4})
+  } else {
+    Err(Truncated(pos))
   }
 }
 
 pure read_f64(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
-  if pos + 8 > data.len() { return Err(Truncated(pos)) }
-  let slice: Bytes = data.slice(pos, 8)
-  match bytes.unpack_le(slice, 8) {
-    Ok(v) => Ok({value: v, next: pos + 8})
-    else => Err(Truncated(pos))
+  return Err(Truncated(pos)) when pos + 8 > data.len()
+  let slice = data.slice(pos, 8)
+  if let Ok(v) = bytes.unpack_le(slice, 8) {
+    Ok({value: v, next: pos + 8})
+  } else {
+    Err(Truncated(pos))
   }
 }
 
@@ -794,11 +791,9 @@ pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
 
 pure decode_body(data: Bytes, start: Int, section_end: Int) -> Result[BodyRead, DecodeError] {
   let size = read_u(data, start)?
-  if size.value < 0 or size.next + size.value > section_end {
-    return Err(Truncated(start))
-  }
+  return Err(Truncated(start)) when size.value < 0 or size.next + size.value > section_end
 
-  let body_end: Int = size.next + size.value
+  let body_end = size.next + size.value
   let groups = read_u(data, size.next)?
   var locals: List[ValType] = []
   var i: Int = groups.next
@@ -819,7 +814,7 @@ pure decode_body(data: Bytes, start: Int, section_end: Int) -> Result[BodyRead, 
   var instrs: List[Instr] = []
   while i < body_end {
     let d = decode_instr(data, i)?
-    if d.next > body_end { return Err(Truncated(i)) }
+    return Err(Truncated(i)) when d.next > body_end
     instrs = instrs + [d.instr]
     i = d.next
   }
@@ -829,7 +824,7 @@ pure decode_body(data: Bytes, start: Int, section_end: Int) -> Result[BodyRead, 
 
 ## Decodes a complete module from `data`.
 export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
-  if data.len() < 8 { return Err(Truncated(0)) }
+  guard data.len() >= 8 else { return Err(Truncated(0)) }
   if byte_at(data, 0)? != 0 or byte_at(data, 1)? != 97 or byte_at(data, 2)? != 115 or byte_at(data, 3)? != 109 {
     return Err(BadMagic)
   }
@@ -838,12 +833,10 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
   let v1 = byte_at(data, 5)?
   let v2 = byte_at(data, 6)?
   let v3 = byte_at(data, 7)?
-  if v0 != 1 or v1 != 0 or v2 != 0 or v3 != 0 {
-    return Err(BadVersion(v0, v1, v2, v3))
-  }
+  return Err(BadVersion(v0, v1, v2, v3)) when v0 != 1 or v1 != 0 or v2 != 0 or v3 != 0
 
   var types: List[FuncType] = []
-  var func_types: List[Int] = []
+  var func_types = []
   var memories: List[Memory] = []
   var exports: List[Export] = []
   var bodies: List[FuncBody] = []
@@ -858,46 +851,42 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
     let sid = byte_at(data, pos)?
     pos = pos + 1
     let sz = read_u(data, pos)?
-    if sz.value < 0 or sz.next + sz.value > data.len() {
-      return Err(Truncated(sz.next))
-    }
+    return Err(Truncated(sz.next)) when sz.value < 0 or sz.next + sz.value > data.len()
 
-    let start: Int = sz.next
-    let end: Int = start + sz.value
+    let start = sz.next
+    let end = start + sz.value
     if sid != 1 and sid != 3 and sid != 5 and sid != 7 and sid != 10 {
       return Err(UnknownSection(sid))
     }
 
-    if sid < last_id {
-      return Err(OutOfOrder(sid))
-    }
+    return Err(OutOfOrder(sid)) when sid < last_id
 
     if sid == 1 {
-      if seen_type { return Err(DuplicateSection(1)) }
+      return Err(DuplicateSection(1)) when seen_type
       seen_type = true
       types = decode_types(data, start, end)?
     }
 
     if sid == 3 {
-      if seen_func { return Err(DuplicateSection(3)) }
+      return Err(DuplicateSection(3)) when seen_func
       seen_func = true
       func_types = decode_func_types(data, start, end)?
     }
 
     if sid == 5 {
-      if seen_mem { return Err(DuplicateSection(5)) }
+      return Err(DuplicateSection(5)) when seen_mem
       seen_mem = true
       memories = decode_memories(data, start, end)?
     }
 
     if sid == 7 {
-      if seen_export { return Err(DuplicateSection(7)) }
+      return Err(DuplicateSection(7)) when seen_export
       seen_export = true
       exports = decode_exports(data, start, end)?
     }
 
     if sid == 10 {
-      if seen_code { return Err(DuplicateSection(10)) }
+      return Err(DuplicateSection(10)) when seen_code
       seen_code = true
       let count = read_u(data, start)?
       var i: Int = count.next
@@ -910,7 +899,7 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
         k = k + 1
       }
 
-      if i != end { return Err(SectionMismatch) }
+      return Err(SectionMismatch) when i != end
       bodies = new_bodies
     }
 

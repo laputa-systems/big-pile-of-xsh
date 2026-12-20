@@ -12,7 +12,7 @@
 
 use src.pg
 
-error HarnessError = Boom(message: Str)
+error HarnessError = Boom
 
 type TestCtx = {core_dir: Path, file: Path, name: Str, temp_root: Path, xsh_bin: Path}
 
@@ -22,55 +22,49 @@ proc start_server(ctx: TestCtx) -> Result[ServerInfo, HarnessError] {
   let port_file = ctx.temp_root / p"port.txt"
   let mock = ctx.core_dir / p"src" / p"mock_server.xsh"
   let spawn_result = spawn run ${ctx.xsh_bin} ${mock} ${port_file}
-  let child = match spawn_result {
-    Ok(v) => v,
-    Err(e) => {
-      return Err(HarnessError.Boom(message: f"failed spawning mock server: {e.message}"))
-    },
+  let child = spawn_result ?? {
+    return Err(HarnessError.Boom(f"failed spawning mock server: {.message}"))
   }
-  var port: Int? = null
+  var port = null
   var waited_ms = 0
   while port == null and waited_ms < 5000 {
     let ready = process.wait_timeout([child], 50ms)
-    match ready {
-      Ok(v) => {
-        match v {
-          null => {}
-          got => return Err(HarnessError.Boom(message: "mock server exited before writing its port file"))
-        }
+    if let Ok(v) = ready {
+      match v {
+        null => {}
+        else => fail .Boom("mock server exited before writing its port file")
       }
-      Err(_) => return Err(HarnessError.Boom(message: "failed waiting for mock server"))
+    } else {
+      fail .Boom("failed waiting for mock server")
     }
 
     if port_file.exists() {
       let text_result = port_file.read_text()
-      let text = match text_result {
-        Ok(v) => v,
-        Err(_) => {
-          return Err(HarnessError.Boom(message: "failed reading mock port file"))
-        },
+      let text = if let Ok(v) = text_result {
+        v
+      } else {
+        fail .Boom("failed reading mock port file")
       }
       let parsed = text.parse_int()
-      match parsed {
-        Ok(v) => port = v
-        Err(_) => {}
+      if let Ok(v) = parsed {
+        port = v
       }
     }
 
     let sleep_result = time.sleep(10ms)
     match sleep_result {
       Ok(_) => {}
-      Err(_) => return Err(HarnessError.Boom(message: "sleep failed while waiting for mock server"))
+      Err(_) => fail .Boom("sleep failed while waiting for mock server")
     }
 
     waited_ms += 10
   }
 
   match port {
-    null => return Err(HarnessError.Boom(message: "mock server did not write its port file"))
+    null => Err(.Boom("mock server did not write its port file"))
     value => {
       let port_value = value ?? 0
-      return Ok({pid: child.pid, port: port_value, child: child, port_file: port_file})
+      Ok({pid: child.pid, port: port_value, child: child, port_file: port_file})
     }
   }
 }
@@ -78,15 +72,16 @@ proc start_server(ctx: TestCtx) -> Result[ServerInfo, HarnessError] {
 proc stop_server(child: ProcessHandle) -> Result[Unit, HarnessError] {
   let _ = process.kill(child.pid, signal: "TERM")
   let wait_result = wait child
-  match wait_result {
-    Ok(v) => return Ok(())
-    Err(_) => return Ok(())
+  if let Ok(_) = wait_result {
+    return Ok(())
+  } else {
+    return Ok(())
   }
 }
 
 test startup_handshake_and_select_1 { |ctx|
   let server = start_server(ctx)?
-  let conn = pg.connect("127.0.0.1", server.port, "xpg", "postgres")?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
   assert conn.backend_pid == 424242, "backend pid"
   assert conn.backend_key == 987654321, "backend key"
   assert conn.transaction_status == "I", "idle after startup"
@@ -98,12 +93,12 @@ test startup_handshake_and_select_1 { |ctx|
   assert first == "1", "SELECT 1 returns text 1"
   assert outcome.conn.transaction_status == "I", "idle after query"
   let _closed = pg.close(outcome.conn)?
-  stop_server(server.child)?
+  stop_server(server.child)
 }
 
 test typed_text_results { |ctx|
   let server = start_server(ctx)?
-  let conn = pg.connect("127.0.0.1", server.port, "xpg", "postgres")?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
   let outcome = pg.query(conn, "SELECT 1, 2, 'three'")?
   assert outcome.result.rows.len() == 1, "one row"
   let row = outcome.result.rows[0]
@@ -113,12 +108,12 @@ test typed_text_results { |ctx|
   assert outcome.result.columns[0].type_oid == 23, "int4 oid"
   assert outcome.result.columns[2].type_oid == 25, "text oid"
   let _closed = pg.close(outcome.conn)?
-  stop_server(server.child)?
+  stop_server(server.child)
 }
 
 test typed_float_bool_results { |ctx|
   let server = start_server(ctx)?
-  let conn = pg.connect("127.0.0.1", server.port, "xpg", "postgres")?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
   let outcome = pg.query(conn, "SELECT 1.5, true, 'hello'")?
   assert outcome.result.rows.len() == 1, "one row"
   let row = outcome.result.rows[0]
@@ -129,22 +124,22 @@ test typed_float_bool_results { |ctx|
   assert outcome.result.columns[0].type_oid == 701, "float8 oid"
   assert outcome.result.columns[1].type_oid == 16, "bool oid"
   let _closed = pg.close(outcome.conn)?
-  stop_server(server.child)?
+  stop_server(server.child)
 }
 
 test null_row { |ctx|
   let server = start_server(ctx)?
-  let conn = pg.connect("127.0.0.1", server.port, "xpg", "postgres")?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
   let outcome = pg.query(conn, "SELECT NULL")?
   assert outcome.result.rows.len() == 1, "one row"
   assert outcome.result.rows[0][0] == null, "NULL cell"
   let _closed = pg.close(outcome.conn)?
-  stop_server(server.child)?
+  stop_server(server.child)
 }
 
 test multi_row_result { |ctx|
   let server = start_server(ctx)?
-  let conn = pg.connect("127.0.0.1", server.port, "xpg", "postgres")?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
   let outcome = pg.query(conn, "SELECT * FROM items")?
   assert outcome.result.command_tag == "SELECT 2", "command tag"
   assert outcome.result.rows.len() == 2, "two rows"
@@ -153,32 +148,31 @@ test multi_row_result { |ctx|
   assert outcome.result.rows[1][0] == "2", "second id"
   assert outcome.result.rows[1][1] == "beta", "second name"
   let _closed = pg.close(outcome.conn)?
-  stop_server(server.child)?
+  stop_server(server.child)
 }
 
 test error_response_propagates { |ctx|
   let server = start_server(ctx)?
-  let conn = pg.connect("127.0.0.1", server.port, "xpg", "postgres")?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
   let result = pg.query(conn, "SELECT bad syntax")
   match result {
     Ok(_) => test.fail("expected ErrorResponse for bad syntax")
     Err(e) => {
-      match e {
-        pg.PgError.Server {severity, code, message} => {
-          assert code == "42601", "syntax error code"
-          assert severity == "ERROR", "severity"
-        }
-        else => test.fail("expected PgError.Server")
+      if let pg.PgError.Server {severity, code, ..} = e {
+        assert code == "42601", "syntax error code"
+        assert severity == "ERROR", "severity"
+      } else {
+        test.fail("expected PgError.Server")
       }
     }
   }
 
-  stop_server(server.child)?
+  stop_server(server.child)
 }
 
 test error_then_recover { |ctx|
   let server = start_server(ctx)?
-  let conn = pg.connect("127.0.0.1", server.port, "xpg", "postgres")?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
   let bad = pg.query(conn, "BAD statement")
   match bad {
     Ok(_) => test.fail("expected ErrorResponse for BAD")
@@ -188,34 +182,32 @@ test error_then_recover { |ctx|
   let outcome = pg.query(conn, "SELECT 1")?
   assert outcome.result.rows[0][0] == "1", "connection usable after error"
   let _closed = pg.close(outcome.conn)?
-  stop_server(server.child)?
+  stop_server(server.child)
 }
 
 test auth_md5_rejected { |ctx|
   let server = start_server(ctx)?
-  let conn = pg.connect("127.0.0.1", server.port, "xpg", "postgres")?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
   let result = pg.query(conn, "SELECT auth_md5")
   match result {
     Ok(_) => test.fail("expected Auth error for MD5 request")
     Err(e) => {
-      match e {
-        pg.PgError.Auth {message} => {}
-        else => test.fail("expected PgError.Auth")
+      if let pg.PgError.Auth {..} = e {} else {
+        test.fail("expected PgError.Auth")
       }
     }
   }
 
-  stop_server(server.child)?
+  stop_server(server.child)
 }
 
-test connect_to_closed_port_fails { |ctx|
-  let result = pg.connect("127.0.0.1", 1, "xpg", "postgres")
+test connect_to_closed_port_fails {
+  let result = pg.connect(pg.LOOPBACK_HOST, 1, "xpg", "postgres")
   match result {
     Ok(_) => test.fail("expected Io error for closed port")
     Err(e) => {
-      match e {
-        pg.PgError.Io {message} => {}
-        else => test.fail("expected PgError.Io")
+      if let pg.PgError.Io {..} = e {} else {
+        test.fail("expected PgError.Io")
       }
     }
   }
@@ -223,19 +215,29 @@ test connect_to_closed_port_fails { |ctx|
 
 test double_close_fails { |ctx|
   let server = start_server(ctx)?
-  let conn = pg.connect("127.0.0.1", server.port, "xpg", "postgres")?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
   let outcome = pg.query(conn, "SELECT 1")?
   let _closed = pg.close(outcome.conn)?
   let again = pg.close(_closed)
   match again {
     Ok(_) => test.fail("expected Closed error on second close")
     Err(e) => {
-      match e {
-        pg.PgError.Closed {message} => {}
-        else => test.fail("expected PgError.Closed")
+      if let pg.PgError.Closed {..} = e {} else {
+        test.fail("expected PgError.Closed")
       }
     }
   }
 
-  stop_server(server.child)?
+  stop_server(server.child)
+}
+
+test protocol_constants_and_wire_bounds {
+  assert pg.PROTOCOL_MAJOR * 65536 + pg.PROTOCOL_MINOR == 196608
+  assert pg.DEFAULT_PORT == 5432
+  assert [pg.OID_BOOL, pg.OID_INT8, pg.OID_INT4, pg.OID_TEXT] == [16, 20, 23, 25]
+  assert [pg.OID_FLOAT4, pg.OID_FLOAT8] == [700, 701]
+  assert pg.i16_bytes(258)?.hex() == "0102"
+  assert pg.i16_bytes(65536) is Err(_)
+  assert pg.text_to_int("-42")? == -42
+  assert pg.text_to_int("42x") is Err(_)
 }

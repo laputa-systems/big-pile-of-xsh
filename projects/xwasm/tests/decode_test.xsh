@@ -193,112 +193,106 @@ pure mem_bytes() -> Bytes {
   )?
 }
 
-test decode_add_header { |ctx|
-  match decode.decode(add_bytes()) {
-    Ok(m) => {
-      assert m.types.len() == 1
-      assert m.func_types.len() == 1
-      assert m.exports.len() == 1
-      assert m.bodies.len() == 1
-    }
-    else => assert false
+test decode_add_header {
+  if let Ok(m) = decode.decode(add_bytes()) {
+    assert m.types.len() == 1
+    assert m.func_types.len() == 1
+    assert m.exports.len() == 1
+    assert m.bodies.len() == 1
+  } else {
+    assert false
   }
 }
 
-test decode_add_type { |ctx|
-  match decode.decode(add_bytes()) {
-    Ok(m) => {
-      assert m.types[0].params.len() == 2
-      assert m.types[0].results.len() == 1
-    }
-    else => assert false
+test decode_add_type {
+  if let Ok(m) = decode.decode(add_bytes()) {
+    assert m.types[0].params.len() == 2
+    assert m.types[0].results.len() == 1
+  } else {
+    assert false
   }
 }
 
-test decode_add_export { |ctx|
-  match decode.decode(add_bytes()) {
-    Ok(m) => {
-      assert m.exports[0].name == "add"
-      assert m.exports[0].index == 0
-    }
-    else => assert false
+test decode_add_export {
+  if let Ok(m) = decode.decode(add_bytes()) {
+    assert m.exports[0].name == "add"
+    assert m.exports[0].index == 0
+  } else {
+    assert false
   }
 }
 
-test decode_add_body { |ctx|
-  match decode.decode(add_bytes()) {
-    Ok(m) => {
-      assert m.bodies[0].instrs.len() == 4
-      assert m.bodies[0].locals.len() == 0
-    }
-    else => assert false
+test decode_add_body {
+  if let Ok(m) = decode.decode(add_bytes()) {
+    assert m.bodies[0].instrs.len() == 4
+    assert m.bodies[0].locals.is_empty()
+  } else {
+    assert false
   }
 }
 
-test decode_sum_body { |ctx|
-  match decode.decode(sum_bytes()) {
-    Ok(m) => {
-      assert m.bodies[0].locals.len() == 2
-      assert m.bodies[0].instrs.len() > 10
-    }
-    else => assert false
+test decode_sum_body {
+  if let Ok(m) = decode.decode(sum_bytes()) {
+    assert m.bodies[0].locals.len() == 2
+    assert m.bodies[0].instrs.len() > 10
+  } else {
+    assert false
   }
 }
 
-test decode_mem_section { |ctx|
-  match decode.decode(mem_bytes()) {
-    Ok(m) => {
-      assert m.memories.len() == 1
-      assert m.memories[0].min == 1
-      assert m.memories[0].flags == 0
-    }
-    else => assert false
+test decode_mem_section {
+  if let Ok(m) = decode.decode(mem_bytes()) {
+    assert m.memories.len() == 1
+    assert m.memories[0].min == 1
+    assert m.memories[0].flags == 0
+  } else {
+    assert false
   }
 }
 
-test decode_bad_magic { |ctx|
+test decode_bad_magic {
   match decode.decode(bytes.from_text("not a wasm module at all")) {
     Ok(_) => assert false
     else => assert true
   }
 }
 
-test decode_empty { |ctx|
+test decode_empty {
   match decode.decode(bytes.from_ints([])?) {
     Ok(_) => assert false
     else => assert true
   }
 }
 
-test decode_truncated { |ctx|
+test decode_truncated {
   match decode.decode(bytes.from_ints([0, 97, 115, 109, 1, 0, 0, 0, 1, 7, 1])?) {
     Ok(_) => assert false
     else => assert true
   }
 }
 
-test decode_bad_version { |ctx|
+test decode_bad_version {
   match decode.decode(bytes.from_ints([0, 97, 115, 109, 2, 0, 0, 0])?) {
     Ok(_) => assert false
     else => assert true
   }
 }
 
-test decode_unknown_section { |ctx|
+test decode_unknown_section {
   match decode.decode(bytes.from_ints([0, 97, 115, 109, 1, 0, 0, 0, 99, 1, 0])?) {
     Ok(_) => assert false
     else => assert true
   }
 }
 
-test decode_out_of_order { |ctx|
+test decode_out_of_order {
   match decode.decode(bytes.from_ints([0, 97, 115, 109, 1, 0, 0, 0, 3, 1, 0, 1, 1, 0])?) {
     Ok(_) => assert false
     else => assert true
   }
 }
 
-test decode_duplicate_section { |ctx|
+test decode_duplicate_section {
   match decode.decode(bytes.from_ints([0, 97, 115, 109, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0])?) {
     Ok(_) => assert false
     else => assert true

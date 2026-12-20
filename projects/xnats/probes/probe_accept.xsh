@@ -5,11 +5,11 @@
 ## single-threaded, poll-based event loop with no threads or channels.
 cli main probe() [net, error] -> Result[Int, Error] {
   let listener = net.listen("127.0.0.1", 0)?
-  match listener.accept(timeout: time.millis(0)) {
+  match listener.accept(timeout: 0 * 1ms) {
     Ok(_) => print "accept0 ok"
     Err(e) => print "accept0 err ${e.message}"
   }
 
-  listener.close()?
+  listener.close()
   Ok(0)
 }

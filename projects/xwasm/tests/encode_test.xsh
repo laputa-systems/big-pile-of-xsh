@@ -288,33 +288,32 @@ pure spin_bytes() -> Bytes {
 }
 
 pure roundtrip(data: Bytes) -> Bool {
-  match decode.decode(data) {
-    Ok(m) => {
-      match encode.encode(m) {
-        Ok(out) => out == data
-        else => false
-      }
+  if let Ok(m) = decode.decode(data) {
+    if let Ok(out) = encode.encode(m) {
+      out == data
+    } else {
+      false
     }
-    else => false
+  } else {
+    false
   }
 }
 
-test roundtrip_add { |ctx| assert roundtrip(add_bytes()) }
+test roundtrip_add { assert roundtrip(add_bytes()) }
 
-test roundtrip_sum { |ctx| assert roundtrip(sum_bytes()) }
+test roundtrip_sum { assert roundtrip(sum_bytes()) }
 
-test roundtrip_mem { |ctx| assert roundtrip(mem_bytes()) }
+test roundtrip_mem { assert roundtrip(mem_bytes()) }
 
-test roundtrip_div { |ctx| assert roundtrip(div_bytes()) }
+test roundtrip_div { assert roundtrip(div_bytes()) }
 
-test roundtrip_spin { |ctx| assert roundtrip(spin_bytes()) }
+test roundtrip_spin { assert roundtrip(spin_bytes()) }
 
-test encode_empty_module_rejects { |ctx|
-  match decode.decode(bytes.from_ints([0, 97, 115, 109, 1, 0, 0, 0])?) {
-    Ok(m) => {
-      assert m.types.len() == 0
-      assert m.bodies.len() == 0
-    }
-    else => assert false
+test encode_empty_module_rejects {
+  if let Ok(m) = decode.decode(bytes.from_ints([0, 97, 115, 109, 1, 0, 0, 0])?) {
+    assert m.types.is_empty()
+    assert m.bodies.is_empty()
+  } else {
+    assert false
   }
 }

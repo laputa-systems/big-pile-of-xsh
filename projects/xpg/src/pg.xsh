@@ -105,133 +105,134 @@ export const OID_FLOAT4 = 700
 
 ## one_byte (public).
 export pure one_byte(value: Int) -> Result[Bytes, PgError] {
-  match bytes.from_ints([value]) {
-    Ok(v) => return Ok(v)
-    Err(_) => return Err(PgError.Protocol(message: f"byte value out of range: {value}"))
+  if let Ok(v) = bytes.from_ints([value]) {
+    return Ok(v)
+  } else {
+    fail .Protocol(f"byte value out of range: {value}")
   }
 }
 
 ## zero_byte (public).
 export pure zero_byte() -> Result[Bytes, PgError] {
-  return one_byte(0)
+  one_byte(0)
 }
 
 ## utf8_of (public).
 export pure utf8_of(data: Bytes) -> Result[Str, PgError] {
-  match data.utf8() {
-    Ok(text) => return Ok(text)
-    Err(_) => return Err(PgError.Protocol(message: "bytes are not valid UTF-8"))
+  if let Ok(text) = data.utf8() {
+    return Ok(text)
+  } else {
+    fail .Protocol("bytes are not valid UTF-8")
   }
 }
 
 ## text_bytes (public).
 export pure text_bytes(text: Str) -> Result[Bytes, PgError] {
-  return Ok(bytes.from_text(text))
+  bytes.from_text(text)
 }
 
 ## status_char (public).
 export pure status_char(body: Bytes) -> Result[Str, PgError] {
-  if body.len() < 1 {
-    return Err(PgError.Protocol(message: "ReadyForQuery body is empty"))
+  guard body.len() >= 1 else {
+    fail .Protocol("ReadyForQuery body is empty")
   }
 
   let byte_value = body.byte_at(0) ?? -1
-  if byte_value < 0 {
-    return Err(PgError.Protocol(message: "ReadyForQuery status byte is missing"))
-  }
+  fail .Protocol("ReadyForQuery status byte is missing") when byte_value < 0
 
-  return utf8_of(one_byte(byte_value)?)
+  utf8_of(one_byte(byte_value)?)
 }
 
 ## i32_bytes (public).
 export pure i32_bytes(value: Int) -> Result[Bytes, PgError] {
   if value < 0 or value > 4294967295 {
-    return Err(PgError.Protocol(message: f"i32 value out of range: {value}"))
+    fail .Protocol(f"i32 value out of range: {value}")
   }
 
-  match bytes.pack_be(value, 4) {
-    Ok(v) => return Ok(v)
-    Err(_) => return Err(PgError.Protocol(message: f"could not pack i32 {value}"))
+  if let Ok(v) = bytes.pack_be(value, 4) {
+    return Ok(v)
+  } else {
+    fail .Protocol(f"could not pack i32 {value}")
   }
 }
 
 ## i16_bytes (public).
 export pure i16_bytes(value: Int) -> Result[Bytes, PgError] {
   if value < 0 or value > 65535 {
-    return Err(PgError.Protocol(message: f"i16 value out of range: {value}"))
+    fail .Protocol(f"i16 value out of range: {value}")
   }
 
-  match bytes.pack_be(value, 2) {
-    Ok(v) => return Ok(v)
-    Err(_) => return Err(PgError.Protocol(message: f"could not pack i16 {value}"))
+  if let Ok(v) = bytes.pack_be(value, 2) {
+    return Ok(v)
+  } else {
+    fail .Protocol(f"could not pack i16 {value}")
   }
 }
 
 ## be32_at (public).
 export pure be32_at(data: Bytes, offset: Int) -> Result[Int, PgError] {
   if offset < 0 or offset + 4 > data.len() {
-    return Err(PgError.Protocol(message: f"i32 read past end of {data.len()} bytes at offset {offset}"))
+    fail .Protocol(f"i32 read past end of {data.len()} bytes at offset {offset}")
   }
 
-  match bytes.unpack_be(data, 4, offset: offset) {
-    Ok(v) => return Ok(v)
-    Err(_) => return Err(PgError.Protocol(message: f"could not unpack i32 at offset {offset}"))
+  if let Ok(v) = bytes.unpack_be(data, 4, offset:) {
+    return Ok(v)
+  } else {
+    fail .Protocol(f"could not unpack i32 at offset {offset}")
   }
 }
 
 ## be16_at (public).
 export pure be16_at(data: Bytes, offset: Int) -> Result[Int, PgError] {
   if offset < 0 or offset + 2 > data.len() {
-    return Err(PgError.Protocol(message: f"i16 read past end of {data.len()} bytes at offset {offset}"))
+    fail .Protocol(f"i16 read past end of {data.len()} bytes at offset {offset}")
   }
 
-  match bytes.unpack_be(data, 2, offset: offset) {
-    Ok(v) => return Ok(v)
-    Err(_) => return Err(PgError.Protocol(message: f"could not unpack i16 at offset {offset}"))
+  if let Ok(v) = bytes.unpack_be(data, 2, offset:) {
+    return Ok(v)
+  } else {
+    fail .Protocol(f"could not unpack i16 at offset {offset}")
   }
 }
 
 ## be32_signed_at (public).
 export pure be32_signed_at(data: Bytes, offset: Int) -> Result[Int, PgError] {
   let v = be32_at(data, offset)?
-  if v >= 2147483648 {
-    return Ok(v - 4294967296)
-  }
+  return Ok(v - 4294967296) when v >= 2147483648
 
-  return Ok(v)
+  v
 }
 
 ## be16_signed_at (public).
 export pure be16_signed_at(data: Bytes, offset: Int) -> Result[Int, PgError] {
   let v = be16_at(data, offset)?
-  if v >= 32768 {
-    return Ok(v - 65536)
-  }
+  return Ok(v - 65536) when v >= 32768
 
-  return Ok(v)
+  v
 }
 
 ## cstr_at (public).
 export pure cstr_at(data: Bytes, offset: Int) -> Result[CstrResult, PgError] {
   if offset < 0 or offset > data.len() {
-    return Err(PgError.Protocol(message: f"cstr offset {offset} out of range for {data.len()} bytes"))
+    fail .Protocol(f"cstr offset {offset} out of range for {data.len()} bytes")
   }
 
   var i = offset
   while i < data.len() {
     match data.byte_at(i) {
-      null => return Err(PgError.Protocol(message: "cstr scan past end"))
+      null => fail .Protocol("cstr scan past end")
       0 => {
-        match data.slice(offset, i - offset).utf8() {
-          Ok(text) => return Ok({value: text, next: i + 1})
-          Err(_) => return Err(PgError.Protocol(message: "cstr is not valid UTF-8"))
+        if let Ok(text) = data.slice(offset, i - offset).utf8() {
+          return Ok({value: text, next: i + 1})
+        } else {
+          fail .Protocol("cstr is not valid UTF-8")
         }
       }
-      other => i += 1
+      else => i += 1
     }
   }
 
-  return Err(PgError.Protocol(message: "unterminated cstr"))
+  Err(.Protocol("unterminated cstr"))
 }
 
 ## framed_message (public).
@@ -239,40 +240,38 @@ export pure framed_message(kind: Str, payload: Bytes) -> Result[Bytes, PgError] 
   let len = payload.len() + 4
   let len_bytes = i32_bytes(len)?
   let first = kind.byte_at(0) ?? -1
-  if first < 0 {
-    return Err(PgError.Protocol(message: "message kind is empty"))
-  }
+  fail .Protocol("message kind is empty") when first < 0
 
-  return Ok(bytes.concat([one_byte(first)?, len_bytes, payload]))
+  bytes.concat([one_byte(first)?, len_bytes, payload])
 }
 
 ## startup_message (public).
 export pure startup_message(user: Str, database: Str) -> Result[Bytes, PgError] {
-  var parts: List[Bytes] = []
+  var parts = []
   parts += [i32_bytes(196608)?]
   parts += [text_bytes("user")?, text_bytes(user)?, zero_byte()?]
   parts += [text_bytes("database")?, text_bytes(database)?, zero_byte()?]
   parts += [zero_byte()?]
   let payload = bytes.concat(parts)
   let length = i32_bytes(payload.len() + 4)?
-  return Ok(bytes.concat([length, payload]))
+  bytes.concat([length, payload])
 }
 
 ## query_message (public).
 export pure query_message(sql: Str) -> Result[Bytes, PgError] {
-  return framed_message("Q", bytes.concat([text_bytes(sql)?, zero_byte()?]))
+  framed_message("Q", bytes.concat([text_bytes(sql)?, zero_byte()?]))
 }
 
 ## terminate_message (public).
 export pure terminate_message() -> Result[Bytes, PgError] {
-  return framed_message("X", b"")
+  framed_message("X", b"")
 }
 
 ## parse_backend_key_data (public).
 export pure parse_backend_key_data(body: Bytes) -> Result[KeyData, PgError] {
   let pid = be32_signed_at(body, 0)?
   let key = be32_signed_at(body, 4)?
-  return Ok({pid: pid, key: key})
+  Ok({pid: pid, key: key})
 }
 
 ## parse_error_response (public).
@@ -283,9 +282,7 @@ export pure parse_error_response(body: Bytes) -> Result[PgError, PgError] {
   var offset = 0
   while offset < body.len() {
     let field = body.byte_at(offset) ?? -1
-    if field == 0 {
-      break
-    }
+    break when field == 0
 
     let parsed = cstr_at(body, offset + 1)?
     match field {
@@ -302,29 +299,26 @@ export pure parse_error_response(body: Bytes) -> Result[PgError, PgError] {
     message = "(no message)"
   }
 
-  return Ok(PgError.Server(severity: severity, code: code, message: message))
+  Ok(.Server(severity:, code:, message:))
 }
 
 ## parse_row_description (public).
 export pure parse_row_description(body: Bytes) -> Result[List[Column], PgError] {
   let count = be16_signed_at(body, 0)?
-  if count < 0 {
-    return Err(PgError.Protocol(message: f"negative field count {count}"))
-  }
+  fail .Protocol(f"negative field count {count}") when count < 0
 
   var offset = 2
-  var columns: List[Column] = []
   var i = 0
-  while i < count {
-    let name_parsed = cstr_at(body, offset)?
-    let table_oid = be32_at(body, name_parsed.next)?
-    let attr_num = be16_signed_at(body, name_parsed.next + 4)?
-    let type_oid = be32_at(body, name_parsed.next + 6)?
-    let type_size = be16_signed_at(body, name_parsed.next + 10)?
-    let type_modifier = be32_signed_at(body, name_parsed.next + 12)?
-    let format_code = be16_signed_at(body, name_parsed.next + 16)?
-    columns += [
-      {
+  let columns: List[Column] = collect {
+    while i < count {
+      let name_parsed = cstr_at(body, offset)?
+      let table_oid = be32_at(body, name_parsed.next)?
+      let attr_num = be16_signed_at(body, name_parsed.next + 4)?
+      let type_oid = be32_at(body, name_parsed.next + 6)?
+      let type_size = be16_signed_at(body, name_parsed.next + 10)?
+      let type_modifier = be32_signed_at(body, name_parsed.next + 12)?
+      let format_code = be16_signed_at(body, name_parsed.next + 16)?
+      yield {
         name: name_parsed.value,
         table_oid: table_oid,
         attr_num: attr_num,
@@ -332,86 +326,84 @@ export pure parse_row_description(body: Bytes) -> Result[List[Column], PgError] 
         type_size: type_size,
         type_modifier: type_modifier,
         format_code: format_code,
-      },
-    ]
-    offset = name_parsed.next + 18
-    i += 1
+      }
+      offset = name_parsed.next + 18
+      i += 1
+    }
   }
 
-  return Ok(columns)
+  columns
 }
 
 ## parse_data_row (public).
 export pure parse_data_row(body: Bytes, column_count: Int) -> Result[Row, PgError] {
   let count = be16_signed_at(body, 0)?
   if count != column_count {
-    return Err(
-      PgError.Protocol(message: f"DataRow field count {count} does not match RowDescription count {column_count}"),
-    )
+    fail .Protocol(f"DataRow field count {count} does not match RowDescription count {column_count}")
   }
 
   var offset = 2
-  var row: Row = []
   var i = 0
-  while i < count {
-    let length = be32_signed_at(body, offset)?
-    offset += 4
-    if length < 0 {
-      row += [null]
-    } else {
-      if offset + length > body.len() {
-        return Err(PgError.Protocol(message: "DataRow field overruns message body"))
+  let row: Row = collect {
+    while i < count {
+      let length = be32_signed_at(body, offset)?
+      offset += 4
+      if length < 0 {
+        yield null
+      } else {
+        if offset + length > body.len() {
+          fail .Protocol("DataRow field overruns message body")
+        }
+
+        if let Ok(text) = body.slice(offset, length).utf8() {
+          yield text
+        } else {
+          fail .Protocol("DataRow field is not valid UTF-8")
+        }
+
+        offset += length
       }
 
-      match body.slice(offset, length).utf8() {
-        Ok(text) => row += [text]
-        Err(_) => return Err(PgError.Protocol(message: "DataRow field is not valid UTF-8"))
-      }
-
-      offset += length
+      i += 1
     }
-
-    i += 1
   }
 
-  return Ok(row)
+  Ok(row)
 }
 
 ## parse_parameter_status (public).
 export pure parse_parameter_status(body: Bytes) -> Result[ParamStatus, PgError] {
   let name_parsed = cstr_at(body, 0)?
   let value_parsed = cstr_at(body, name_parsed.next)?
-  return Ok({name: name_parsed.value, value: value_parsed.value})
+  Ok({name: name_parsed.value, value: value_parsed.value})
 }
 
 ## parse_authentication (public).
 export pure parse_authentication(body: Bytes) -> Result[Str, PgError] {
   let code = be32_signed_at(body, 0)?
-  if code == 0 {
-    return Ok("ok")
-  }
+  return Ok("ok") when code == 0
 
   if code == 3 {
-    return Err(PgError.Auth(message: "server requested cleartext password; L1 supports no-password connections only"))
+    fail .Auth("server requested cleartext password; L1 supports no-password connections only")
   }
 
   if code == 5 {
-    return Err(PgError.Auth(message: "server requested MD5 password; L1 supports no-password connections only"))
+    fail .Auth("server requested MD5 password; L1 supports no-password connections only")
   }
 
   if code == 10 {
-    return Err(PgError.Auth(message: "server requested SASL/SCRAM; L1 does not implement SCRAM"))
+    fail .Auth("server requested SASL/SCRAM; L1 does not implement SCRAM")
   }
 
   if code == 11 {
-    return Err(PgError.Auth(message: "server requested SASL continue; L1 does not implement SCRAM"))
+    fail .Auth("server requested SASL continue; L1 does not implement SCRAM")
   }
 
   if code == 12 {
-    return Err(PgError.Auth(message: "server requested SASL final; L1 does not implement SCRAM"))
+    fail .Auth("server requested SASL final; L1 does not implement SCRAM")
   }
 
-  return Err(PgError.Auth(message: f"unsupported authentication request code {code}"))
+  Err(.Auth(f"unsupported authentication request code {code}"))
 }
 
 ## text_to_bool (public).
@@ -424,22 +416,24 @@ export pure text_to_bool(text: Str) -> Result[Bool, PgError] {
     return Ok(false)
   }
 
-  return Err(PgError.Protocol(message: f"not a bool text: {text}"))
+  Err(.Protocol(f"not a bool text: {text}"))
 }
 
 ## text_to_int (public).
 export pure text_to_int(text: Str) -> Result[Int, PgError] {
-  match text.parse_int() {
-    Ok(v) => return Ok(v)
-    Err(_) => return Err(PgError.Protocol(message: f"not an int text: {text}"))
+  if let Ok(v) = text.parse_int() {
+    return Ok(v)
+  } else {
+    fail .Protocol(f"not an int text: {text}")
   }
 }
 
 ## text_to_float (public).
 export pure text_to_float(text: Str) -> Result[Float, PgError] {
-  match text.parse_float() {
-    Ok(v) => return Ok(v)
-    Err(_) => return Err(PgError.Protocol(message: f"not a float text: {text}"))
+  if let Ok(v) = text.parse_float() {
+    return Ok(v)
+  } else {
+    fail .Protocol(f"not a float text: {text}")
   }
 }
 
@@ -447,7 +441,7 @@ export pure text_to_float(text: Str) -> Result[Float, PgError] {
 export proc send_all(conn: PgConn, data: Bytes) -> Result[Unit, PgError] {
   match conn.sock.send(data) {
     Ok(_) => return Ok(())
-    Err(e) => return Err(PgError.Io(message: f"send failed: {e.message}"))
+    Err(e) => fail .Io(f"send failed: {e.message}")
   }
 }
 
@@ -458,60 +452,53 @@ export proc recv_exact(conn: PgConn, want: Int) -> Result[Bytes, PgError] {
     match conn.sock.recv(want - buffer.len()) {
       Ok(chunk) => {
         if chunk.is_empty() {
-          return Err(PgError.Io(message: f"connection closed while reading {want} bytes (got {buffer.len()})"))
+          fail .Io(f"connection closed while reading {want} bytes (got {buffer.len()})")
         }
 
         buffer = bytes.concat([buffer, chunk])
       }
-      Err(e) => return Err(PgError.Io(message: f"recv failed: {e.message}"))
+      Err(e) => fail .Io(f"recv failed: {e.message}")
     }
   }
 
-  return Ok(buffer)
+  buffer
 }
 
 ## read_message (public).
 export proc read_message(conn: PgConn) -> Result[WireMessage, PgError] {
   let head = recv_exact(conn, 5)?
   let kind_byte = head.byte_at(0) ?? -1
-  if kind_byte < 0 {
-    return Err(PgError.Protocol(message: "message header is empty"))
-  }
+  fail .Protocol("message header is empty") when kind_byte < 0
 
   let length = be32_signed_at(head, 1)?
-  if length < 4 {
-    return Err(PgError.Protocol(message: f"message length {length} is below minimum 4"))
-  }
+  fail .Protocol(f"message length {length} is below minimum 4") when length < 4
 
   if length - 4 > 16777216 {
-    return Err(PgError.Protocol(message: f"message length {length} exceeds 16 MiB guard"))
+    fail .Protocol(f"message length {length} exceeds 16 MiB guard")
   }
 
   let body = recv_exact(conn, length - 4)?
-  return Ok({kind: utf8_of(one_byte(kind_byte)?)?, body: body})
+  Ok({kind: utf8_of(one_byte(kind_byte)?)?, body: body})
 }
 
 ## connect (public).
 export proc connect(host: Str, port: Int, user: Str, database: Str) -> Result[PgConn, PgError] {
   let connect_result = net.connect(host, port)
-  let sock = match connect_result {
-    Ok(v) => v,
-    Err(e) => {
-      return Err(PgError.Io(message: f"connect to {host}:{port} failed: {e.message}"))
-    },
+  let sock = connect_result ?? {
+    return Err(PgError.Io(f"connect to {host}:{port} failed: {.message}"))
   }
-  var conn: PgConn = {
-    sock: sock,
-    host: host,
-    port: port,
-    user: user,
-    database: database,
+  var conn: PgConn = PgConn(
+    sock:,
+    host:,
+    port:,
+    user:,
+    database:,
     transaction_status: "I",
     backend_pid: 0,
     backend_key: 0,
     closed: false,
-  }
-  send_all(conn, startup_message(user, database)?)?
+  )
+  send_all(conn, startup_message(user, database)?)
   loop {
     let msg = read_message(conn)?
     match msg.kind {
@@ -540,19 +527,17 @@ export proc connect(host: Str, port: Int, user: Str, database: Str) -> Result[Pg
         return Err(server_error)
       }
       "N" => {}
-      else => return Err(PgError.Protocol(message: f"unexpected message {msg.kind} during startup"))
+      else => fail .Protocol(f"unexpected message {msg.kind} during startup")
     }
   }
 }
 
 ## query (public).
 export proc query(conn: PgConn, sql: Str) -> Result[QueryOutcome, PgError] {
-  if conn.closed {
-    return Err(PgError.Closed(message: "connection is closed"))
-  }
+  fail .Closed("connection is closed") when conn.closed
 
   var working = conn
-  send_all(working, query_message(sql)?)?
+  send_all(working, query_message(sql)?)
   var columns: List[Column] = []
   var rows: List[Row] = []
   var command_tag = ""
@@ -579,42 +564,33 @@ export proc query(conn: PgConn, sql: Str) -> Result[QueryOutcome, PgError] {
 
         return Err(pending_error)
       }
-      "R" => {
-        match parse_authentication(msg.body) {
-          Ok(_) => {}
-          Err(e) => return Err(e)
-        }
-      }
+      "R" => let _ = parse_authentication(msg.body)?
       "I" => {}
       "Z" => {
         working.transaction_status = status_char(msg.body)?
         return Ok({conn: working, result: {command_tag: command_tag, columns: columns, rows: rows}})
       }
-      "N" => {}
-      "S" => {}
-      "G" => return Err(PgError.Protocol(message: "unexpected CopyIn response to simple Query"))
-      "H" => return Err(PgError.Protocol(message: "unexpected CopyOut response to simple Query"))
-      else => return Err(PgError.Protocol(message: f"unexpected message {msg.kind} during query"))
+      "N" | "S" => {}
+      "G" => fail .Protocol("unexpected CopyIn response to simple Query")
+      "H" => fail .Protocol("unexpected CopyOut response to simple Query")
+      else => fail .Protocol(f"unexpected message {msg.kind} during query")
     }
   }
 }
 
 ## close (public).
 export proc close(conn: PgConn) -> Result[PgConn, PgError] {
-  if conn.closed {
-    return Err(PgError.Closed(message: "connection already closed"))
-  }
+  fail .Closed("connection already closed") when conn.closed
 
   var working = conn
   working.closed = true
   let termination = terminate_message()?
   match working.sock.send(termination) {
-    Ok(_) => {}
-    Err(_) => {}
+    Ok(_) | Err(_) => {}
   }
 
   match working.sock.close() {
-    Ok(_) => return Ok(working)
-    Err(e) => return Err(PgError.Io(message: f"close failed: {e.message}"))
+    Ok(_) => Ok(working)
+    Err(e) => Err(.Io(f"close failed: {e.message}"))
   }
 }

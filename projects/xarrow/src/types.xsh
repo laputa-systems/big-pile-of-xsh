@@ -28,12 +28,12 @@ export type RecordBatch = {fields: List[Field], columns: List[Column], length: I
 
 ## Build a schema from fields.
 export pure make_schema(fields: List[Field]) -> Schema {
-  Schema(fields: fields)
+  Schema(fields)
 }
 
 ## Build a field.
 export pure make_field(name: Str, kind: TypeId, nullable: Bool) -> Field {
-  Field(name: name, kind: kind, nullable: nullable)
+  Field(name, kind, nullable)
 }
 
 ## The length of a column, or null when the column is empty in a typed sense.
@@ -104,11 +104,11 @@ export pure column_matches_field(col: Column, kind: TypeId) -> Bool {
 
 ## Check a batch against its own declared length and field kinds.
 export pure validate_batch(batch: RecordBatch) -> Result[Unit, Error] {
-  if batch.columns.len() != batch.fields.len() {
+  guard batch.columns.len() == batch.fields.len() else {
     return Err(error.failure("column count does not match field count"))
   }
 
-  if batch.columns.len() == 0 and batch.length != 0 {
+  if batch.columns.is_empty() and batch.length != 0 {
     return Err(error.failure("empty batch must have length 0"))
   }
 
@@ -157,7 +157,7 @@ export pure slice_batch(batch: RecordBatch, offset: Int, count: Int) -> Result[R
     columns += [sliced]
   }
 
-  Ok(RecordBatch(fields: batch.fields, columns: columns, length: count))
+  Ok(RecordBatch(fields: batch.fields, columns:, length: count))
 }
 
 ## Sum the non-null values of an integer column, failing on signed overflow.
@@ -165,7 +165,7 @@ export pure sum_int64(values: List[Int?]) -> Result[Int, Error] {
   var total = 0
   for v in values {
     if v != null {
-      let value = v ?? 0
+      let value = v
       if (total > 0 and value > 9223372036854775807 - total) or (total < 0 and value < -9223372036854775807 - 1 - total) {
         return Err(error.failure("integer sum overflow"))
       }
