@@ -273,3 +273,117 @@ test separate_simple_query_results { |ctx|
   let _ = pg.close(next.conn)?
   stop_server(server.child)
 }
+
+test extended_bound_quotes { |ctx|
+  let server = start_server(ctx)?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
+  let value = "O'Brien \"double\" café; DROP TABLE items --"
+  let outcome = pg.query_params(conn, "SELECT $1::text AS value", [value], 16)?
+  assert outcome.suspended == false, "complete result"
+  assert outcome.result.command_tag == "SELECT 1", "command tag"
+  assert outcome.result.columns.len() == 1, "one column"
+  assert outcome.result.columns[0].name == "value", "column name"
+  assert outcome.result.columns[0].type_oid == 25, "text oid"
+  assert outcome.result.rows.len() == 1, "one row"
+  assert outcome.result.rows[0][0] == value, "bound quote value is literal"
+  let _closed = pg.close(outcome.conn)?
+  stop_server(server.child)
+}
+
+test extended_null_and_empty_parameters { |ctx|
+  let server = start_server(ctx)?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
+  let null_outcome = pg.query_params(conn, "SELECT $1::text AS value", [null], 16)?
+  assert null_outcome.result.rows.len() == 1, "one null row"
+  assert null_outcome.result.rows[0][0] == null, "NULL cell"
+  assert null_outcome.result.columns[0].type_oid == 25, "text oid"
+  let pair = pg.query_params(null_outcome.conn, "SELECT $1::text AS first, $2::text AS second", ["it's", null], 16)?
+  assert pair.result.columns.len() == 2, "two columns"
+  assert pair.result.rows[0][0] == "it's", "first bound value"
+  assert pair.result.rows[0][1] == null, "second NULL value"
+  let empty = pg.query_params(pair.conn, "SELECT $1::text AS value", [""], 16)?
+  assert empty.result.rows[0][0] == "", "empty string is not NULL"
+  let _ = pg.close(empty.conn)?
+  stop_server(server.child)
+}
+
+test extended_typed_error_then_reuse { |ctx|
+  let server = start_server(ctx)?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
+  let bad = pg.query_params(conn, "SELECT $1::int AS value", ["not-an-int"], 16)
+  match bad {
+    Ok(_) => test.fail("expected typed server error")
+    Err(e) => {
+      if let pg.PgError.Server {severity, code, ..} = e {
+        assert severity == "ERROR", "severity"
+        assert code == "22P02", "invalid text representation"
+      } else {
+        test.fail("expected PgError.Server")
+      }
+    }
+  }
+
+  let good = pg.query_params(conn, "SELECT $1::int AS value", ["42"], 16)?
+  assert good.result.columns[0].type_oid == 23, "int4 oid"
+  assert good.result.rows[0][0] == "42", "typed value"
+  assert good.suspended == false, "complete typed result"
+  let quoted = pg.query_params(good.conn, "SELECT $1::text AS value", ["after-error"], 16)?
+  assert quoted.result.rows[0][0] == "after-error", "extended reuse"
+  let simple = pg.query(quoted.conn, "SELECT 1")?
+  assert simple.result.rows[0][0] == "1", "simple query after extended error"
+  let _ = pg.close(simple.conn)?
+  stop_server(server.child)
+}
+
+test extended_parse_error_then_reuse { |ctx|
+  let server = start_server(ctx)?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
+  let bad = pg.query_params(conn, "BAD extended", [], 16)
+  match bad {
+    Ok(_) => test.fail("expected parse error")
+    Err(e) => {
+      if let pg.PgError.Server {code, ..} = e {
+        assert code == "42601", "syntax error code"
+      } else {
+        test.fail("expected PgError.Server")
+      }
+    }
+  }
+
+  let next = pg.query_params(conn, "SELECT $1::text AS value", ["recovered"], 16)?
+  assert next.result.rows[0][0] == "recovered", "extended reuse after parse error"
+  let _ = pg.close(next.conn)?
+  stop_server(server.child)
+}
+
+test extended_bounded_execute_suspends_and_recovers { |ctx|
+  let server = start_server(ctx)?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
+  let sql = "SELECT n FROM generate_series(1, 5) AS n"
+  let partial = pg.query_params(conn, sql, [], 2)?
+  assert partial.suspended == true, "bounded execute suspends"
+  assert partial.result.rows.len() == 2, "only max_rows rows"
+  assert partial.result.rows[0][0] == "1", "first row"
+  assert partial.result.rows[1][0] == "2", "second row"
+  assert partial.result.command_tag == "", "no command tag when suspended"
+  assert partial.result.columns[0].name == "n", "column name"
+  assert partial.result.columns[0].type_oid == 23, "int4 oid"
+  let full = pg.query_params(partial.conn, sql, [], 5)?
+  assert full.suspended == false, "full result completes"
+  assert full.result.rows.len() == 5, "five rows"
+  assert full.result.rows[4][0] == "5", "last row"
+  assert full.result.command_tag == "SELECT 5", "command tag"
+  let simple = pg.query(full.conn, "SELECT 1")?
+  assert simple.result.rows[0][0] == "1", "simple query after sync recovery"
+  let _ = pg.close(simple.conn)?
+  stop_server(server.child)
+}
+
+test extended_max_rows_guard { |ctx|
+  let server = start_server(ctx)?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
+  assert pg.query_params(conn, "SELECT $1::text AS value", ["x"], 0) is Err(pg.PgError.Protocol {..})
+  assert pg.query_params(conn, "SELECT $1::text AS value", ["x"], pg.MAX_EXTENDED_ROWS + 1) is Err(pg.PgError.Protocol {..})
+  let _ = pg.close(conn)?
+  stop_server(server.child)
+}

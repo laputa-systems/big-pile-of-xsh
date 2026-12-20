@@ -9,14 +9,18 @@ that speaks the wire protocol on loopback.
 **Interoperability status:** simple query, NULL and error recovery
 passed against disposable PostgreSQL 16.16 and pinned 20devel servers.
 The 20devel run also matched pinned pgx on multiple command results,
-UTF-8, empty text, NULL, transaction rollback and recovery. See `PARITY.md`.
+UTF-8, empty text, NULL, transaction rollback and recovery. A bounded
+unnamed extended-query slice with nullable text parameter binding is
+implemented and covered by the mock suite; `tests/postgres_check.xsh`
+and the pgx oracle also cover bound quotes, NULL, typed parameter
+errors and connection reuse. See `PARITY.md`.
 
 ## Layout
 
 | Path | Purpose |
 | --- | --- |
-| `src/pg.xsh` | Client library: wire codec, `connect`, `query`, `query_all`, `close`, typed text converters. |
-| `src/mock_server.xsh` | Dev-only mock backend: canned synthetic replies, `AuthenticationOk` only, `SELECT auth_md5` sentinel that requests MD5. |
+| `src/pg.xsh` | Client library: wire codec, `connect`, `query`, `query_all`, `query_params`, `close`, typed text converters. |
+| `src/mock_server.xsh` | Dev-only mock backend: canned synthetic replies, `AuthenticationOk` only, simple and bounded extended query, `SELECT auth_md5` sentinel that requests MD5. |
 | `tests/integration.xsh` | Native protocol and mock-backed tests. |
 | `tests/postgres_check.xsh` | Scoped real-server check against a disposable trust-authenticated server. |
 | `xsht-config.ini` | `module_path = .` so `use src.pg` resolves from the lane root. |
@@ -55,7 +59,25 @@ transaction status, so roll back a failed transaction before continuing.
 `query` returns a protocol error for multiple results after execution.
 This check cannot prevent statements from running.
 
-## What works (L1)
+## Bounded extended query
+
+`query_params(conn, sql, params, max_rows)` sends one unnamed
+Parse/Bind/Describe-portal/Execute/Sync round trip with nullable UTF-8
+text parameters. `max_rows` must be `1..MAX_EXTENDED_ROWS`; reaching the
+bound returns `ExtendedOutcome.suspended == true` with the rows received
+so far, no command tag, and the connection ready after Sync. NULL binds
+as a wire NULL and empty text binds as a zero-length value. All
+parameters and result columns use text format; the unnamed statement and
+portal are not reused or resumed. Server errors drain through
+ReadyForQuery before `PgError.Server` is returned, so the connection is
+usable for a following query or transaction rollback.
+```xsh
+let bound = pg.query_params(conn, "SELECT $1::text AS value", ["O'Brien"], 16)?
+print $bound.result.rows[0][0] ?? "null"
+let closed = pg.close(bound.conn)?
+```
+
+## What works (L1 plus bounded extended slice)
 
 - Startup handshake with `user`/`database`, protocol 3.0.
 - `AuthenticationOk` only. Cleartext / MD5 / SASL (SCRAM) /
@@ -69,11 +91,15 @@ This check cannot prevent statements from running.
   `ReadyForQuery` so the connection stays usable after an error.
 - Clean `Terminate` via `close`; a second close on the returned
   connection reports `PgError.Closed`.
+- Bounded unnamed extended query with nullable text parameters
+  (`query_params`): Parse, Bind, Describe portal, Execute with a row
+  bound, Sync, PortalSuspended reporting, and ReadyForQuery recovery
+  after errors.
 
-## Deliberately not in L1
+## Deliberately not implemented
 
-Extended query protocol (Parse/Bind/Execute/Sync), prepared
-statements, binary formats, COPY, transactions beyond observing
+Named or prepared statements, portal close, resuming a suspended portal,
+binary parameter or result formats, COPY, transactions beyond observing
 `ReadyForQuery` status, TLS, SCRAM/cleartext/MD5 authentication,
 connection pooling, cancellation. See `PARITY.md` for the frozen
 denominator and `FEEDBACK.md` for XSH deficiencies found while

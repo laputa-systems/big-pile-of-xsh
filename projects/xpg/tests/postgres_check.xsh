@@ -48,6 +48,49 @@ proc main(...argv: List[Str]) {
   assert rows.result.command_tag == "SELECT 3"
   assert rows.result.rows.len() == 3
   assert rows.result.rows[2][0] == "3"
-  let _ = pg.close(rows.conn)?
-  print "PostgreSQL batch, typed columns, UTF-8, NULL, rollback and recovery passed"
+
+  let quote_value = "O'Brien \"double\" café; DROP TABLE items --"
+  let quoted = pg.query_params(rows.conn, "SELECT $1::text AS value", [quote_value], 16)?
+  assert quoted.suspended == false
+  assert quoted.result.command_tag == "SELECT 1"
+  assert quoted.result.columns[0].name == "value"
+  assert quoted.result.columns[0].type_oid == 25
+  assert quoted.result.rows.len() == 1
+  assert quoted.result.rows[0][0] == quote_value
+
+  let bound_nulls = pg.query_params(quoted.conn, "SELECT $1::text AS value, $2::text AS second", [null, ""], 16)?
+  assert bound_nulls.result.columns.len() == 2
+  assert bound_nulls.result.rows.len() == 1
+  assert bound_nulls.result.rows[0][0] == null
+  assert bound_nulls.result.rows[0][1] == ""
+
+  let typed_bad = pg.query_params(bound_nulls.conn, "SELECT $1::int AS value", ["not-an-int"], 16)
+  if let Err(pg.PgError.Server {code, ..}) = typed_bad {
+    assert code == "22P02"
+  } else {
+    fail "expected typed parameter error"
+  }
+
+  let typed_ok = pg.query_params(bound_nulls.conn, "SELECT $1::int AS value", ["42"], 16)?
+  assert typed_ok.result.columns[0].type_oid == 23
+  assert typed_ok.result.rows.len() == 1
+  assert typed_ok.result.rows[0][0] == "42"
+  let typed_null = pg.query_params(typed_ok.conn, "SELECT $1::int AS value", [null], 16)?
+  assert typed_null.result.columns[0].type_oid == 23
+  assert typed_null.result.rows[0][0] == null
+
+  let bounded = pg.query_params(typed_null.conn, "SELECT i FROM generate_series(1, 5) AS i", [], 2)?
+  assert bounded.suspended == true
+  assert bounded.result.rows.len() == 2
+  assert bounded.result.rows[0][0] == "1"
+  assert bounded.result.columns[0].name == "i"
+  let complete = pg.query_params(bounded.conn, "SELECT i FROM generate_series(1, 5) AS i", [], 5)?
+  assert complete.suspended == false
+  assert complete.result.rows.len() == 5
+  assert complete.result.rows[4][0] == "5"
+  assert complete.result.command_tag == "SELECT 5"
+  let reused = pg.query(complete.conn, "SELECT 3")?
+  assert reused.result.rows[0][0] == "3"
+  let _ = pg.close(reused.conn)?
+  print "PostgreSQL batch, typed columns, UTF-8, NULL, bound parameters, bounded extended query, rollback and recovery passed"
 }
