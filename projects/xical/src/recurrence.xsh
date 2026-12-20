@@ -255,8 +255,17 @@ export pure expand(
 ) -> Result[List[Occurrence], RecurrenceError] {
   let checked_rule = validate_rule(rule)?
   let checked_zone = require_zone(zone)?
-  match checked_rule.frequency {
-    Daily => expand_daily(checked_rule, start, checked_zone)
-    Weekly => expand_weekly(checked_rule, start, checked_zone)
+  let occurrences = if checked_rule.frequency == .Daily {
+    expand_daily(checked_rule, start, checked_zone)?
+  } else {
+    expand_weekly(checked_rule, start, checked_zone)?
   }
+
+  var i = 1
+  while i < occurrences.len() {
+    return Err(UnsupportedRule) when occurrences[i].utc <= occurrences[i - 1].utc
+    i += 1
+  }
+
+  Ok(occurrences)
 }

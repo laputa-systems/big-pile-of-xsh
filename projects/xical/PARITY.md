@@ -48,3 +48,8 @@ printed `libical matched 9 synthetic recurrence cases and 33 occurrences`.
 Native tests assert the same UTC epoch instants and intended local wall times,
 including a 2100 nonleap and 2000 leap boundary and rejected malformed rules,
 timezones and bounds.
+
+The reference omits DTEND for instantaneous events. The daily interval
+case uses the synthetic zone on both sides. Expansion rejects a rule
+when consecutive generated UTC instants would repeat or run backwards,
+including a full-day forward transition.

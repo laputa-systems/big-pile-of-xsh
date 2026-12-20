@@ -209,8 +209,8 @@ test expand_daily_interval_and_leap_days {
 }
 
 test expand_interval_steps_and_weekly_leap_day {
-  let stepped = recurrence.expand(daily(3, 3, []), dt(2024, 1, 1, 0, 0, 0), fixed_zone(0))
-  assert utc_list(stepped) == [1704067200, 1704326400, 1704585600]
+  let stepped = recurrence.expand(daily(3, 3, []), dt(2024, 1, 1, 0, 0, 0), synthetic_zone())
+  assert utc_list(stepped) == [1704085200, 1704344400, 1704603600]
   assert local_list(stepped) == [20240101000000, 20240104000000, 20240107000000]
   let weekly_plain = recurrence.expand(weekly(2, 3, []), dt(2024, 3, 4, 2, 30, 0), synthetic_zone())
   assert utc_list(weekly_plain) == [1709537400, 1710743400, 1711953000]
@@ -271,4 +271,12 @@ test reject_unsynchronized_and_invalid_expansions {
   assert duplicate_day is Err(.InvalidRule)
   let negative_day = recurrence.expand(daily(1, 2, [-1]), dt(2024, 3, 4, 9, 0, 0), zone)
   assert negative_day is Err(.InvalidRule)
+}
+
+test reject_repeated_utc_instant_across_skipped_day {
+  let jump = timezone.Transition(at: 1325239200, from_offset: -36000, to_offset: 50400)
+  let zone = timezone.Timezone(-36000, [jump])
+  let start = dt(2011, 12, 29, 12, 0, 0)
+  assert recurrence.expand(daily(1, 3, []), start, zone) is Err(.UnsupportedRule)
+  assert recurrence.expand(weekly(1, 3, [3, 4, 5]), start, zone) is Err(.UnsupportedRule)
 }

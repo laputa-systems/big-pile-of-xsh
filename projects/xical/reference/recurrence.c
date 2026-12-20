@@ -70,7 +70,6 @@ static const char *calendar_prefix =
     "UID:xical-%s\r\n"
     "DTSTAMP:20240101T000000Z\r\n"
     "DTSTART;TZID=XICAL/Synthetic:%s\r\n"
-    "DTEND;TZID=XICAL/Synthetic:%s\r\n"
     "RRULE:%s\r\n"
     "END:VEVENT\r\n"
     "END:VCALENDAR\r\n";
@@ -81,7 +80,7 @@ int main(void) {
         const struct recurrence_case *item = &cases[i];
         char calendar[2048];
         int length = snprintf(calendar, sizeof(calendar), calendar_prefix, item->name,
-                              item->dtstart, item->dtstart, item->rrule);
+                              item->dtstart, item->rrule);
         if (length <= 0 || (size_t)length >= sizeof(calendar)) return 1;
         icalcomponent *root = icalparser_parse_string(calendar);
         if (!root) return 1;
