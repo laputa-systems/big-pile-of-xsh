@@ -223,6 +223,16 @@ test unsub_limit_removes_queue_member_and_prunes_cursor {
   assert kept_b
 }
 
+test duplicate_sid_keeps_original_limit_and_subject {
+  var state = add_sub(broker.broker_init(), 1, "jobs", null, 7)
+  state = broker.unsub(state, 1, 7, 2)
+  state = trace_conns(state, "jobs", 1).state
+  state = add_sub(state, 1, "other", null, 7)
+  state = add_sub(state, 2, "other", null, 7)
+  assert trace_conns(state, "other", 1).routes == [[2]]
+  assert trace_conns(state, "jobs", 2).routes == [[1], []]
+}
+
 test unsub_unknown_or_after_limit_is_noop {
   var state = broker.broker_init()
   state = add_sub(state, 1, "jobs", null, 1)

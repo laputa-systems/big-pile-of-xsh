@@ -110,6 +110,10 @@ export type SubResult = {state: BrokerState, sid: Int}
 
 ## Adds a subscription; returns the new state and the assigned sid.
 export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?, sid: Int) -> SubResult {
+  for sub in state.subs {
+    return {state: state, sid: sid} when sub.conn_id == conn_id and sub.sid == sid
+  }
+
   let new_sub: Sub = Sub(conn_id:, sid:, subject:, queue:, delivered: 0, max_msgs: 0)
   {
     state: {
