@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+mkdir -p .work/tmp
+scratch=$(mktemp -d "$PWD/.work/tmp/acquire.XXXXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+trap 'exit 1' INT TERM
+for tool in dirname uname awk mkdir rm; do
+  executable=$(command -v "$tool")
+  ln -s "$executable" "$scratch/$tool"
+done
+printf '%s\n' '#!/bin/sh' 'exit 22' > "$scratch/curl"
+chmod +x "$scratch/curl"
+status=0
+PATH="$scratch" dev/acquire "$scratch/tools" > "$scratch/out" || status=$?
+test "$status" = 22
+test ! -s "$scratch/out"

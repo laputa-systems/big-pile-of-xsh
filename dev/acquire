@@ -63,7 +63,12 @@ pins=$(awk -F'"' -v target="$target" '
     partial="$directory/.$name.$$"
     trap 'rm -f "$partial"' EXIT
     trap 'exit 1' INT TERM
-    timeout 660 curl --fail --silent --show-error --location --retry 3 --max-time 600 --output "$partial" "$url"
+    set -- curl --fail --silent --show-error --location --retry 3 --max-time 600 --output "$partial" "$url"
+    if command -v timeout >/dev/null; then
+      timeout 660 "$@"
+    else
+      "$@" --retry-max-time 60
+    fi
     received=$(digest "$partial")
     if [ "$received" != "$sha256" ]; then
       echo "acquire: $url does not match its pinned SHA-256" >&2
