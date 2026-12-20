@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "lane": "xnats",
+  "pinned_at": "2026-12-20",
+  "xsh": {
+    "release": "release-8a71ca7db861e02176a6e5151621bd10395ed588",
+    "source_commit": "8a71ca7db861e02176a6e5151621bd10395ed588",
+    "tools": [".tools/xsh", ".tools/xsht"],
+    "note": "Root sources.lock.json pins the six platform assets; this lane uses only the local aarch64-apple-darwin pair."
+  },
+  "references": [
+    {
+      "name": "nats-server",
+      "role": "golden server (dev-only oracle)",
+      "repo": "https://github.com/nats-io/nats-server",
+      "commit": "99d56b4888e14d33fa42bae3cf9cc3e81607291f",
+      "license": "Apache-2.0",
+      "build": "go install github.com/nats-io/nats-server/v2@99d56b4888e14d33fa42bae3cf9cc3e81607291f (go1.27.5 darwin/arm64)",
+      "observed_version": "nats-server: v2.16.0-dev",
+      "observed_binary_sha256": "f3ebaefcdc774d7ecbb6cfd830fd3c7ba8d2bc04ce6bafd211dbf6a527462922",
+      "observed_binary_path": "~/go/bin/nats-server (dev-only; not on production import path)"
+    },
+    {
+      "name": "nats.go",
+      "role": "golden client (reference only; not built in this slice)",
+      "repo": "https://github.com/nats-io/nats.go",
+      "commit": "c1987b6bbd3945da51644f0e176c154b605d4bad",
+      "license": "Apache-2.0",
+      "note": "Interop at L1 uses raw-socket Python clients (protocol vectors) and the XSH client; a nats.go client run is deferred to L2."
+    }
+  ],
+  "spec": {
+    "name": "NATS protocol reference",
+    "url": "https://docs.nats.io/reference/reference-protocols/nats-protocol",
+    "note": "Normative wire format for INFO/CONNECT/PUB/SUB/MSG/PING/PONG/UNSUB/QUIT/ERR. Vectors in tests are hand-built from this document."
+  }
+}

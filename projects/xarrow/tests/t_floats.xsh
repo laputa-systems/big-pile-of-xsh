@@ -1,0 +1,43 @@
+use src.codec as xcodec
+test float64_subnormal_min {
+  let b = xcodec.pack_float64_le(5e-324)?
+  assert b.hex() == "0100000000000000"
+  let v = xcodec.unpack_float64_le(b, 0)?
+  let ratio = v / 5e-324
+  assert ratio == 1.0
+}
+test float64_smallest_normal {
+  let b = xcodec.pack_float64_le(2.2250738585072014e-308)?
+  assert b.hex() == "0000000000001000"
+  let v = xcodec.unpack_float64_le(b, 0)?
+  assert v == 2.2250738585072014e-308
+}
+test float64_decimal {
+  let b = xcodec.pack_float64_le(0.1)?
+  assert b.hex() == "9a9999999999b93f"
+  let v = xcodec.unpack_float64_le(b, 0)?
+  assert v == 0.1
+}
+test float64_negative_values {
+  let b = xcodec.pack_float64_le(-2.5)?
+  assert b.hex() == "00000000000004c0"
+  let v = xcodec.unpack_float64_le(b, 0)?
+  assert v == -2.5
+  let c = xcodec.pack_float64_le(-123.456)?
+  let w = xcodec.unpack_float64_le(c, 0)?
+  assert w == -123.456
+}
+test float64_roundtrip_various {
+  let vals: List[Float] = [0.0, 1.0, -1.0, 2.5, -2.5, 100.0, -100.0, 0.5, -0.5, 3.141592653589793, 1e10, -1e10]
+  for val in vals {
+    let b = xcodec.pack_float64_le(val)?
+    let back = xcodec.unpack_float64_le(b, 0)?
+    assert back == val
+  }
+}
+test float64_large_roundtrip {
+  let b = xcodec.pack_float64_le(123456.789)?
+  assert b.hex() == "c976be9f0c24fe40"
+  let v = xcodec.unpack_float64_le(b, 0)?
+  assert v == 123456.789
+}

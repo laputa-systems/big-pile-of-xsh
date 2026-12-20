@@ -1,0 +1,70 @@
+[project]
+tools = []
+jobs = 2
+
+[project.env]
+XSH_MODULE_PATH = ""
+XSH_PREPARED_CACHE = "off"
+
+[profiles.dev]
+checks = ["runtime", "fmt", "check", "lint", "test"]
+
+[checks.runtime]
+command = ["xsh", "dev/check-runtime.xsh"]
+level = "configuration"
+timeout = 30
+hint = "Run dev/acquire and put the directory it prints on PATH."
+
+[checks.fmt]
+needs = ["runtime"]
+command = ["xsht", "fmt", "--check", "."]
+level = "local"
+timeout = 30
+
+[checks.check]
+needs = ["runtime"]
+command = ["xsht", "check", "."]
+level = "local"
+timeout = 60
+
+[checks.lint]
+needs = ["check"]
+command = ["xsht", "lint", "."]
+level = "local"
+timeout = 60
+
+[checks.test]
+needs = ["check"]
+command = ["xsht", "test"]
+level = "local"
+timeout = 300
+
+# Per-lane gates (fast, PR-level): each lane is checked and tested on its own
+# test root, so a lane change never waits on a sibling lane's completion.
+# Run from the repo root with the pinned pair on PATH.
+# Per-lane checks run from the lane root so its xsht-config.ini (module_path,
+# test_roots) applies. A lane change never waits on a sibling lane.
+[checks.lane-xnats]
+command = ["sh", "-c", "cd projects/xnats && xsht test"]
+level = "local"
+timeout = 120
+
+[checks.lane-xarrow]
+command = ["sh", "-c", "cd projects/xarrow && xsht test"]
+level = "local"
+timeout = 120
+
+[checks.lane-xgrpc]
+command = ["sh", "-c", "cd projects/xgrpc && xsht test"]
+level = "local"
+timeout = 120
+
+[checks.lane-xpg]
+command = ["sh", "-c", "cd projects/xpg && xsht test"]
+level = "local"
+timeout = 120
+
+[checks.lane-xwasm]
+command = ["sh", "-c", "cd projects/xwasm && xsht test"]
+level = "local"
+timeout = 120

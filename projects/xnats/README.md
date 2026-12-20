@@ -1,0 +1,73 @@
+# xnats — NATS Core broker and client in XSH
+
+Native XSH implementation of the NATS Core protocol on loopback: INFO/CONNECT
+handshake, PING/PONG, PUB/SUB, MSG delivery, request/reply via `_INBOX`,
+UNSUB, wildcards, queue groups, and binary payloads. Single-threaded poll
+loop over owned `TcpConnection`s; no threads, channels, or shared mutable
+state. See `docs/roadmap.md` (Initial lane 1 — xnats).
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `src/frame.xsh` | Pure incremental frame parser + encoders (bounded, split-safe) |
+| `src/broker.xsh` | Broker state: wildcard matching, sub registry, connection list |
+| `src/server.xsh` | Broker entry point (`cli main serve`) — poll loop, INFO, routing |
+| `src/client.xsh` | XSH client: connect, ping, subscribe, publish, request |
+| `src/client_demo.xsh` | Client demo entry point (`cli main demo`) |
+| `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main) |
+| `tests/frame_test.xsh` | 13 pure parser/encoder tests (spec-derived vectors) |
+| `tests/integration_test.xsh` | 6 end-to-end tests: broker subprocess + XSH client on loopback |
+| `bench/` | Throughput smoke notes (see below) |
+
+## Run
+
+```sh
+.tools/xsh projects/xnats/src/server.xsh serve 127.0.0.1 0   # prints READY <port>
+.tools/xsh projects/xnats/src/client_demo.xsh demo 127.0.0.1 <port>
+```
+
+Tests (from `projects/xnats`):
+
+```sh
+../../.tools/xsht check src/ tests/ probes/
+../../.tools/xsht test          # 19 tests
+```
+
+## L0 findings (see `FEEDBACK.md`)
+
+- No task/channel primitive exists at this pin. `par-map` is the only parallel
+  primitive, and captured `var` writes inside callbacks are compile errors.
+  The broker therefore uses a single-threaded `accept(timeout: 0)` /
+  `recv(timeout: 0)` poll loop — a zero timeout is a non-blocking probe.
+- `recv` distinguishes no-data (`Err` Timeout) from EOF (`Ok` empty), which
+  makes the poll loop sound.
+- A plain top-level script that propagates `?` from a fallible proc re-runs its
+  top level; `cli main` entries run exactly once. All entry points use `cli main`.
+- `process.spawn_duplex` + `read_stdout_line` is a working way to start a
+  broker subprocess and learn its bound port; tests use it.
+
+## Parity (L1)
+
+See `PARITY.md`. Required at L1: handshake, PING/PONG, PUB/SUB, MSG,
+request/reply, UNSUB, wildcards, binary payloads, malformed-input rejection.
+Excluded at L1: JetStream, clustering, MQTT, auth/TLS, headers (HPUB/HMSG),
+slow-consumer limits, reconnect.
+
+## Interop evidence (2026-12-20)
+
+- XSH client (`client_demo`) against official `nats-server`
+  `99d56b4888e14d33fa42bae3cf9cc3e81607291f` (v2.16.0-dev): `PING ok`,
+  `MSG received`, exit 0 — twice.
+- Raw-socket Python client against XSH broker: INFO, PONG, MSG delivery,
+  wildcard, binary, UNSUB, malformed rejection — all observed.
+- Native suite: 19 passed, 0 failed.
+
+## Benchmark (smoke only)
+
+Single connection, Python publisher/subscriber, 2000 small messages on one
+subject through the XSH broker: 2000/2000 deliveries in 0.192 s
+(~10.4k msg/s end-to-end, poll-loop bound). This is a correctness smoke, not
+a benchmark claim; L3 targets (100k msg/s) are not met by this design and are
+recorded as such in `PARITY.md`. Reproduce with `bench/bench.py` (copy the
+script from the lane evidence) against a running broker.
