@@ -703,13 +703,13 @@ export pure decode_utf8_column(validity: Bytes, offsets: Bytes, data: Bytes, len
   var out: List[Str?] = []
   var i = 0
   while i < length {
-    if flags[i] {
-      let start = xcodec.unpack_int32_le(offsets, i * 4)?
-      let end = xcodec.unpack_int32_le(offsets, (i + 1) * 4)?
-      if start < 0 or end < start or end > data.len() {
-        return Err(error.failure("utf8 offsets out of range"))
-      }
+    let start = xcodec.unpack_int32_le(offsets, i * 4)?
+    let end = xcodec.unpack_int32_le(offsets, (i + 1) * 4)?
+    if start < 0 or end < start or end > data.len() {
+      return Err(error.failure("utf8 offsets out of range"))
+    }
 
+    if flags[i] {
       out += [data[start..end] as Str]
     } else {
       out += [null]

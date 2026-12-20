@@ -33,6 +33,7 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 - `.tools/xsht test`: **49 passed, 0 failed, 0 skipped** (t_codec 18, t_floats 6, t_ipc 13, t_types 11, t_golden 1).
 - Independent oracle: `fixtures/verify.py` (Python stdlib only, written from the pinned `.fbs`/spec text, not from XSH code) decodes `fixtures/expected_stream.hex` and asserts schema fields, node/buffer metadata, and every body buffer byte (validity bits, int/float encodings, Utf8 offsets/data, bool/int64 extremes). `tests/t_golden.xsh` regenerates the stream with the XSH writer and compares its hex to the checked-in fixture byte-for-byte.
 - No foreign oracle binary was run. This is the honest L1 qualification boundary: layout is spec-verified, not foreign-implementation-verified. Do not claim PyArrow/arrow-rs interop until an admitted oracle is built and run.
+- `tests/t_ipc.xsh::decode_utf8_rejects_invalid_offsets_for_null_values` checks that null rows cannot hide offsets beyond the data buffer. PyArrow is unavailable in the current Python environment; bidirectional independent IPC qualification remains open.
 
 ## Deficiencies found
 

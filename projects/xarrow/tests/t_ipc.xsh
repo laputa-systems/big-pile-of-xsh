@@ -149,3 +149,10 @@ test write_rejects_invalid_batch {
   let result = ipc.write_record_batch_message(batch)
   assert ! (result is Ok(_))
 }
+
+test decode_utf8_rejects_invalid_offsets_for_null_values {
+  let validity = bytes.from_ints([0])?
+  let offsets = bytes.from_ints([0, 0, 0, 0, 2, 0, 0, 0])?
+  let data = bytes.from_ints([65])?
+  assert ! (ipc.decode_utf8_column(validity, offsets, data, 1) is Ok(_))
+}
