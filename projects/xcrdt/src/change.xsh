@@ -31,19 +31,31 @@ const COL_PRED_COUNTER = 115
 const COL_EXPAND = 148
 const COL_MARK_NAME = 165
 
+## String writes to a single root map key.
+export type ScalarEdits = {key: Str, writes: List[document.Write]}
+
+## Creation of a root list with its Automerge object ID.
+export type ListCreation = {key: Str, object: document.Id}
+
+## Ordered insertions targeting a previously created list.
+export type ListEdits = {object: document.Id, inserts: List[document.ListInsert]}
+
+## The changes supported in a single imported chunk.
+export enum Operation {
+    SetValues(ScalarEdits),
+    MakeList(ListCreation),
+    InsertValues(ListEdits),
+}
+
 ## A decoded change projected to the root map property it writes or the root
 ## list it creates, or to scalar string insertions into one existing list.
 ## `hash` and `dependencies` are full 32-byte SHA-256 digests in hex.
 export type Decoded = {
-  key: Str,
+  operation: Operation,
   hash: Str,
   actor: Int,
   seq: Int,
   dependencies: List[Str],
-  writes: List[document.Write],
-  creates_list: Bool,
-  list_object: document.Id?,
-  inserts: List[document.ListInsert],
 }
 
 ## Verified metadata retained for one imported change.
@@ -51,7 +63,7 @@ export type ChangeRecord = {key: Str, actor: Int, seq: Int, dependencies: List[S
 
 ## Import state: independent scalar registers per map key, independent list
 ## sequences per list key, imported change records by full hash, actor sequence
-## to change hash mapping, latest sequence per actor and list object to key.
+## to change hash mapping, latest sequence per actor and originating changes for list objects and insertions.
 export type State = {
   registers: Map[document.Document],
   changes: Map[ChangeRecord],
@@ -837,15 +849,11 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     let list_object = document.Id(actor: author, counter: start_op.value)
     return Ok(
       Decoded(
-        key: chosen_key,
+        operation: MakeList(ListCreation(key: chosen_key, object: list_object)),
         hash: digest,
         actor: author,
         seq: sequence.value,
         dependencies: dependency_hashes,
-        writes: [],
-        creates_list: true,
-        list_object:,
-        inserts: [],
       ),
     )
   } else if has_seq_key {
@@ -863,15 +871,11 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     }
     return Ok(
       Decoded(
-        key: "",
+        operation: InsertValues(ListEdits(object: target, inserts: list_inserts)),
         hash: digest,
         actor: author,
         seq: sequence.value,
         dependencies: dependency_hashes,
-        writes: [],
-        creates_list: false,
-        list_object: target,
-        inserts: list_inserts,
       ),
     )
   }
@@ -887,15 +891,11 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
 
   Ok(
     Decoded(
-      key: chosen_key,
+      operation: SetValues(ScalarEdits(key: chosen_key, writes:)),
       hash: digest,
       actor: author,
       seq: sequence.value,
       dependencies: dependency_hashes,
-      writes:,
-      creates_list: false,
-      list_object: null,
-      inserts: [],
     ),
   )
 }
@@ -975,55 +975,53 @@ export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
     return Err(error.failure("broken actor sequence")) unless depends_on(previous, decoded.dependencies, state.changes)
   }
 
-  var resolved_key = decoded.key
+  var resolved_key = ""
   var registers = state.registers
   var lists = state.lists
   var list_objects = state.list_objects
   var list_inserts = state.list_inserts
-  if decoded.creates_list {
-    return Err(error.failure("list key conflict")) when state.registers.get(decoded.key) is Ok(_) or state.lists.get(
-      decoded.key,
-    ) is Ok(_)
-    guard let object_id = decoded.list_object else {
-      return Err(error.failure("missing list object"))
+  match decoded.operation {
+    MakeList(edit) => {
+      resolved_key = edit.key
+      fail "list key conflict" when state.registers.get(edit.key) is Ok(_) or state.lists.get(edit.key) is Ok(_)
+      let object_key = list_object_key(edit.object)
+      fail "duplicate list object" when list_objects.get(object_key) is Ok(_) or list_inserts.get(object_key) is Ok(_)
+      lists = state.lists.set(edit.key, document.empty_list())
+      list_objects = state.list_objects.set(object_key, decoded.hash)
     }
-    let object_key = list_object_key(object_id)
-    return Err(error.failure("duplicate list object")) when state.list_objects.get(object_key) is Ok(_)
-    lists = state.lists.set(decoded.key, document.empty_list())
-    list_objects = state.list_objects.set(object_key, decoded.hash)
-  } else if ! decoded.inserts.is_empty() {
-    guard let object_id = decoded.list_object else {
-      return Err(error.failure("missing list object"))
-    }
-    let object_key = list_object_key(object_id)
-    let creation = state.list_objects.get(object_key)?
-    fail "unrelated list object" unless depends_on(creation, decoded.dependencies, state.changes)
-    let key = state.changes.get(creation)?.key
-    resolved_key = key
-    var doc = state.lists.get(key) ?? document.empty_list()
-    for insert in decoded.inserts {
-      if let parent = insert.after {
-        let origin = list_inserts.get(list_object_key(parent))?
-        if origin != decoded.hash and ! depends_on(origin, decoded.dependencies, state.changes) {
-          fail "unrelated list parent"
+    InsertValues(edit) => {
+      let object_key = list_object_key(edit.object)
+      let creation = state.list_objects.get(object_key)?
+      fail "unrelated list object" unless depends_on(creation, decoded.dependencies, state.changes)
+      let key = state.changes.get(creation)?.key
+      resolved_key = key
+      var doc = state.lists.get(key) ?? document.empty_list()
+      for insert in edit.inserts {
+        if let parent = insert.after {
+          let origin = list_inserts.get(list_object_key(parent))?
+          if origin != decoded.hash and ! depends_on(origin, decoded.dependencies, state.changes) {
+            fail "unrelated list parent"
+          }
         }
+
+        let id = f"{insert.actor}:{insert.counter}"
+        fail "duplicate list operation" when list_inserts.get(id) is Ok(_) or list_objects.get(id) is Ok(_)
+        doc = document.list_apply(doc, insert)?
+        list_inserts = list_inserts.set(id, decoded.hash)
       }
 
-      let id = f"{insert.actor}:{insert.counter}"
-      fail "duplicate list operation" when list_inserts.get(id) is Ok(_) or list_objects.get(id) is Ok(_)
-      doc = document.list_apply(doc, insert)?
-      list_inserts = list_inserts.set(id, decoded.hash)
+      lists = state.lists.set(key, doc)
     }
+    SetValues(edit) => {
+      resolved_key = edit.key
+      fail "list key conflict" when state.lists.get(edit.key) is Ok(_)
+      var doc = state.registers.get(edit.key) ?? document.empty()
+      for write in edit.writes {
+        doc = document.apply(doc, write)?
+      }
 
-    lists = state.lists.set(key, doc)
-  } else {
-    fail "list key conflict" when state.lists.get(decoded.key) is Ok(_)
-    var doc = state.registers.get(decoded.key) ?? document.empty()
-    for write in decoded.writes {
-      doc = document.apply(doc, write)?
+      registers = state.registers.set(edit.key, doc)
     }
-
-    registers = state.registers.set(decoded.key, doc)
   }
 
   let record = ChangeRecord(

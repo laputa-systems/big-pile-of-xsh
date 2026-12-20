@@ -1,6 +1,30 @@
 use change
 use document
 
+pure scalar(decoded: change.Decoded) -> Result[change.ScalarEdits, Error] {
+  if let .SetValues(edit) = decoded.operation {
+    Ok(edit)
+  } else {
+    Err(error.failure("expected map writes"))
+  }
+}
+
+pure inserted(decoded: change.Decoded) -> Result[change.ListEdits, Error] {
+  if let .InsertValues(edit) = decoded.operation {
+    Ok(edit)
+  } else {
+    Err(error.failure("expected list edits"))
+  }
+}
+
+pure created(decoded: change.Decoded) -> Result[change.ListCreation, Error] {
+  if let .MakeList(edit) = decoded.operation {
+    Ok(edit)
+  } else {
+    Err(error.failure("expected list creation"))
+  }
+}
+
 pure uleb_bytes(value: Int) -> Result[Bytes, Error] {
   var out = []
   var v = value
@@ -82,9 +106,9 @@ test import_single_reference_changes { |ctx|
   let first = (ctx.core_dir / p"fixtures/changes/single_first.bin").read_bytes()?
   let second = (ctx.core_dir / p"fixtures/changes/single_second.bin").read_bytes()?
   let decoded = change.decode(first)?
-  assert decoded.key == "x"
-  assert decoded.writes.len() == 1
-  let write = decoded.writes[0]
+  assert scalar(decoded)?.key == "x"
+  assert scalar(decoded)?.writes.len() == 1
+  let write = scalar(decoded)?.writes[0]
   assert write.actor == 1
   assert write.counter == 1
   assert write.value == "first"
@@ -100,12 +124,12 @@ test import_single_reference_changes { |ctx|
   let doc = change.register(state, "x")
   assert doc.writes.len() == 2
   assert document.conflicts(doc).len() == 2
-  assert document.winner(doc) == second_decoded.writes[0]
+  assert document.winner(doc) == scalar(second_decoded)?.writes[0]
   assert change.register(state, "y").writes == []
   let reversed = change.import_changes(empty, [second, first])?
   let reversed_doc = change.register(reversed, "x")
   assert document.conflicts(reversed_doc).len() == 2
-  assert document.winner(reversed_doc) == second_decoded.writes[0]
+  assert document.winner(reversed_doc) == scalar(second_decoded)?.writes[0]
   let replayed = change.import_change(state, first)?
   assert change.register(replayed, "x") == doc
   assert replayed.changes.len() == state.changes.len()
@@ -122,16 +146,16 @@ test import_competing_branches { |ctx|
   let second_decoded = change.decode(second)?
   let left_decoded = change.decode(left)?
   let right_decoded = change.decode(right)?
-  let left_write = left_decoded.writes[0]
+  let left_write = scalar(left_decoded)?.writes[0]
   assert left_write.predecessors == [document.Id(actor: 1, counter: 1)]
   assert left_decoded.dependencies == [first_decoded.hash]
   assert left_decoded.seq == 2
-  let right_write = right_decoded.writes[0]
+  let right_write = scalar(right_decoded)?.writes[0]
   assert right_write.predecessors == [document.Id(actor: 2, counter: 1)]
   assert right_decoded.dependencies == [second_decoded.hash]
   assert right_decoded.seq == 2
   let resolved_decoded = change.decode(resolved)?
-  let resolved_write = resolved_decoded.writes[0]
+  let resolved_write = scalar(resolved_decoded)?.writes[0]
   assert resolved_write.actor == 3
   assert resolved_write.counter == 3
   assert resolved_write.value == "resolved"
@@ -173,15 +197,15 @@ test import_multi_operation_and_empty_string { |ctx|
   let branch_left = (ctx.core_dir / p"fixtures/changes/branch_left.bin").read_bytes()?
   let empty = change.empty()
   let decoded = change.decode(multi)?
-  assert decoded.writes.len() == 2
+  assert scalar(decoded)?.writes.len() == 2
   assert decoded.dependencies == [change.decode(first)?.hash]
-  assert decoded.writes[0] == document.Write(
+  assert scalar(decoded)?.writes[0] == document.Write(
     actor: 1,
     counter: 2,
     value: "b",
     predecessors: [document.Id(actor: 1, counter: 1)],
   )
-  assert decoded.writes[1] == document.Write(
+  assert scalar(decoded)?.writes[1] == document.Write(
     actor: 1,
     counter: 3,
     value: "c",
@@ -189,18 +213,18 @@ test import_multi_operation_and_empty_string { |ctx|
   )
   let state = change.import_change(change.import_change(empty, first)?, multi)?
   let doc = change.register(state, "x")
-  assert document.conflicts(doc) == [decoded.writes[1]]
-  assert document.winner(doc) == decoded.writes[1]
+  assert document.conflicts(doc) == [scalar(decoded)?.writes[1]]
+  assert document.winner(doc) == scalar(decoded)?.writes[1]
   let blank_decoded = change.decode(blank)?
-  assert blank_decoded.writes.len() == 1
-  assert blank_decoded.writes[0].actor == 1
-  assert blank_decoded.writes[0].counter == 1
-  assert blank_decoded.writes[0].value == ""
-  assert blank_decoded.writes[0].value.is_empty()
+  assert scalar(blank_decoded)?.writes.len() == 1
+  assert scalar(blank_decoded)?.writes[0].actor == 1
+  assert scalar(blank_decoded)?.writes[0].counter == 1
+  assert scalar(blank_decoded)?.writes[0].value == ""
+  assert scalar(blank_decoded)?.writes[0].value.is_empty()
   let blank_state = change.import_change(empty, blank)?
   let blank_doc = change.register(blank_state, "x")
-  assert document.conflicts(blank_doc) == [blank_decoded.writes[0]]
-  assert document.winner(blank_doc) == blank_decoded.writes[0]
+  assert document.conflicts(blank_doc) == [scalar(blank_decoded)?.writes[0]]
+  assert document.winner(blank_doc) == scalar(blank_decoded)?.writes[0]
   assert change.import_change(empty, branch_left) is Err(_)
   assert change.import_changes(empty, [blank, branch_left]) is Err(_)
   assert change.import_change(blank_state, branch_left) is Err(_)
@@ -217,18 +241,18 @@ test concurrent_writes_on_x_and_y_remain_separate { |ctx|
   let xr_decoded = change.decode(x_right)?
   let yl_decoded = change.decode(y_left)?
   let yr_decoded = change.decode(y_right)?
-  assert xl_decoded.key == "x"
-  assert xr_decoded.key == "x"
-  assert yl_decoded.key == "y"
-  assert yr_decoded.key == "y"
+  assert scalar(xl_decoded)?.key == "x"
+  assert scalar(xr_decoded)?.key == "x"
+  assert scalar(yl_decoded)?.key == "y"
+  assert scalar(yr_decoded)?.key == "y"
   assert xl_decoded.dependencies == []
   assert xr_decoded.dependencies == []
   assert yl_decoded.dependencies == []
   assert yr_decoded.dependencies == []
-  let xl = xl_decoded.writes[0]
-  let xr = xr_decoded.writes[0]
-  let yl = yl_decoded.writes[0]
-  let yr = yr_decoded.writes[0]
+  let xl = scalar(xl_decoded)?.writes[0]
+  let xr = scalar(xr_decoded)?.writes[0]
+  let yl = scalar(yl_decoded)?.writes[0]
+  let yr = scalar(yr_decoded)?.writes[0]
   let empty = change.empty()
   let forward = change.import_changes(empty, [x_left, y_left, x_right, y_right])?
   let backward = change.import_changes(empty, [y_right, x_right, y_left, x_left])?
@@ -322,31 +346,27 @@ test import_list_creation_and_concurrent_inserts { |ctx|
   let right = (ctx.core_dir / p"fixtures/changes/list_right.bin").read_bytes()?
   let after = (ctx.core_dir / p"fixtures/changes/list_after.bin").read_bytes()?
   let create_decoded = change.decode(create)?
-  assert create_decoded.key == "items"
-  assert create_decoded.creates_list
-  assert create_decoded.list_object == document.Id(actor: 5, counter: 1)
-  assert create_decoded.writes == []
-  assert create_decoded.inserts == []
+  let creation = created(create_decoded)?
+  assert creation.key == "items"
+  assert creation.object == document.Id(actor: 5, counter: 1)
   assert create_decoded.actor == 5
   assert create_decoded.seq == 1
   assert create_decoded.dependencies == []
   let left_decoded = change.decode(left)?
-  assert ! left_decoded.creates_list
-  assert left_decoded.list_object == document.Id(actor: 5, counter: 1)
-  assert left_decoded.writes == []
-  assert left_decoded.inserts.len() == 2
-  assert left_decoded.inserts[0] == document.ListInsert(actor: 5, counter: 2, after: null, value: "a1")
-  assert left_decoded.inserts[1] == document.ListInsert(actor: 5, counter: 3, after: null, value: "a2")
+  assert inserted(left_decoded)?.object == document.Id(actor: 5, counter: 1)
+  assert inserted(left_decoded)?.inserts.len() == 2
+  assert inserted(left_decoded)?.inserts[0] == document.ListInsert(actor: 5, counter: 2, after: null, value: "a1")
+  assert inserted(left_decoded)?.inserts[1] == document.ListInsert(actor: 5, counter: 3, after: null, value: "a2")
   assert left_decoded.dependencies == [create_decoded.hash]
   let right_decoded = change.decode(right)?
-  assert right_decoded.list_object == document.Id(actor: 5, counter: 1)
-  assert right_decoded.inserts.len() == 1
-  assert right_decoded.inserts[0] == document.ListInsert(actor: 6, counter: 2, after: null, value: "b1")
+  assert inserted(right_decoded)?.object == document.Id(actor: 5, counter: 1)
+  assert inserted(right_decoded)?.inserts.len() == 1
+  assert inserted(right_decoded)?.inserts[0] == document.ListInsert(actor: 6, counter: 2, after: null, value: "b1")
   assert right_decoded.dependencies == [create_decoded.hash]
   let after_decoded = change.decode(after)?
-  assert after_decoded.list_object == document.Id(actor: 5, counter: 1)
-  assert after_decoded.inserts.len() == 1
-  assert after_decoded.inserts[0] == document.ListInsert(
+  assert inserted(after_decoded)?.object == document.Id(actor: 5, counter: 1)
+  assert inserted(after_decoded)?.inserts.len() == 1
+  assert inserted(after_decoded)?.inserts[0] == document.ListInsert(
     actor: 7,
     counter: 4,
     after: document.Id(actor: 5, counter: 3),
@@ -397,7 +417,7 @@ test list_and_scalar_key_conflicts_are_rejected_in_both_orders { |ctx|
   let body = body_of(create)? |> replace_byte(_, 14, 3)?
   assert body[25..30] == bytes.from_text("items")
   let list_x = replace_range(body, 24, 6, b"\x01x")? |> rechunk(_)?
-  assert change.decode(list_x)?.key == "x"
+  assert created(change.decode(list_x)?)?.key == "x"
   assert change.import_changes(change.empty(), [list_x, first]) is Err(_)
   assert change.import_changes(change.empty(), [first, list_x]) is Err(_)
 }
@@ -416,7 +436,7 @@ test list_keys_integrate_with_map_registers { |ctx|
   let x_doc = change.register(state, "x")
   assert x_doc.writes.len() == 2
   assert document.conflicts(x_doc).len() == 2
-  assert document.winner(x_doc) == change.decode(second)?.writes[0]
+  assert document.winner(x_doc) == scalar(change.decode(second)?)?.writes[0]
   assert change.list_values(state, "items") == ["a2", "b1", "a1"]
   assert change.register(state, "items").writes == []
   assert change.list(state, "x").inserts == []
@@ -455,7 +475,7 @@ test reject_unsupported_list_formats { |ctx|
   assert obj_at != null
   let obj_offset = obj_at + 1
   let unknown_object = replace_byte(right_body, obj_offset, 2)? |> rechunk(_)?
-  assert change.decode(unknown_object)?.list_object == document.Id(actor: 5, counter: 2)
+  assert inserted(change.decode(unknown_object)?)?.object == document.Id(actor: 5, counter: 2)
   assert change.import_change(base, unknown_object) is Err(_)
   let siblings = change.import_changes(base, [left, right])?
   let after_body = body_of(after)?
@@ -463,6 +483,6 @@ test reject_unsupported_list_formats { |ctx|
   assert key_at != null
   let key_offset = key_at + 1
   let missing_parent = replace_byte(after_body, key_offset, 1)? |> rechunk(_)?
-  assert change.decode(missing_parent)?.inserts[0].after == document.Id(actor: 5, counter: 1)
+  assert inserted(change.decode(missing_parent)?)?.inserts[0].after == document.Id(actor: 5, counter: 1)
   assert change.import_change(siblings, missing_parent) is Err(_)
 }
