@@ -11,10 +11,10 @@ see `PARITY.md` for the frozen denominator and explicit gaps.
   zigzag, signed/unsigned reinterpretation, float packing.
 - `src/xgrpc/message.xsh` — schema-driven typed encode/decode:
   all scalar kinds, nested (as opaque payloads), repeated/packed,
-  enums, unknown-field preservation, duplicate-singular rejection.
+  enums, unknown-field preservation, last-value scalar decoding and opaque nested message merging.
 - `src/xgrpc/frame.xsh` — gRPC message framing (1-byte flag + 4-byte
   big-endian length) and HTTP/2 9-byte frame headers.
-- `tests/` — 28 tests: golden vectors from the Go protobuf oracle,
+- `tests/` — 30 tests: golden vectors from the Go protobuf oracle,
   roundtrips, packed/unpacked equivalence, negative cases.
 - `reference.lock.json` — pins and golden-oracle provenance.
 - `PARITY.md` — parity ledger. `FEEDBACK.md` — XSH deficiencies found.
@@ -24,7 +24,7 @@ see `PARITY.md` for the frozen denominator and explicit gaps.
 ```sh
 cd projects/xgrpc
 ../../.tools/xsht check .        # clean
-../../.tools/xsht test           # 28 passed
+../../.tools/xsht test           # 30 passed
 ```
 
 ## Design notes
@@ -44,12 +44,12 @@ cd projects/xgrpc
   varints are accepted, unknown fields are preserved verbatim.
   Re-encoding normalises to the schema's field order.
 - **Errors are typed**: `wire.WireError` and `message.MessageError`
-  carry payloads (bad wire type, bad field number, duplicate
-  singular, wrong wire type, bad packed body, UTF-8 failures).
+  carry payloads (bad wire type, bad field number,
+  wrong wire type, bad packed body, UTF-8 failures).
 
 ## Status
 
-L1 slice complete: wire codec + schema codec + framing helpers.
+Initial slice implemented: wire codec + schema codec + framing helpers.
 Deferred (explicitly unsupported, see PARITY.md): descriptor parsing,
 `.proto` code generation, maps, oneof, presence, well-known types,
 HTTP/2 transport, metadata/status/trailers, TLS, compression,

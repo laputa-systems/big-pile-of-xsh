@@ -89,10 +89,27 @@ test wrong_wire_type_is_rejected {
   assert message.decode(schema, bytes.from_ints([9, 0, 0, 0, 0, 0, 0, 0, 0])?) is Err(_)
 }
 
-test duplicate_singular_is_rejected {
+test duplicate_singular_last_wins {
   let schema = demo_schema()
   let dup = bytes.from_ints([8, 1, 8, 2])?
-  assert message.decode(schema, dup) is Err(_)
+  let result = message.decode(schema, dup)?
+  assert result.values == [message.Entry(schema.fields[0], .Number(2))]
+  let mixed = bytes.from_ints([8, 1, 50, 1, 97, 8, 0, 50, 1, 98])?
+  let entries = message.decode(schema, mixed)?.values
+  assert entries.len() == 3
+  assert entries[0].value == message.Number(0)
+  assert entries[1].value == message.Text("a")
+  assert entries[2].value == message.Text("b")
+  assert message.decode(schema, bytes.from_ints([18, 1, 255, 18, 0])?) is Err(_)
+}
+
+test duplicate_nested_merges_payloads {
+  let options = message.FieldDesc(8, "options", .Nested)
+  let schema = message.Schema("FieldDescriptorProto", [options])
+  let data = bytes.from_ints([66, 2, 16, 1, 66, 2, 24, 1])?
+  let entries = message.decode(schema, data)?.values
+  assert entries.len() == 1
+  assert message.encode(schema, entries)?.hex() == "420410011801"
 }
 
 test invalid_utf8_string_is_rejected {

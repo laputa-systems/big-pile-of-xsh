@@ -21,7 +21,7 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 | Repeated, packed + unpacked | done | tests/message.xsh: packed_and_unpacked_decode_identically |
 | Unknown fields | done (preserved in `Decoded.unknown`) | tests/message.xsh: unknown_fields_are_preserved_not_dropped |
 | Field order freedom | done | tests/message.xsh: field_order_is_not_significant |
-| Duplicate singular field | done (rejected: `DuplicateSingular`) | tests/message.xsh: duplicate_singular_is_rejected |
+| Duplicate singular field | last scalar wins, opaque nested payloads concatenate | tests/message.xsh `duplicate_singular_last_wins`, `duplicate_nested_merges_payloads` |
 | Wrong wire type / bad UTF-8 / bad packed body | done (typed errors) | tests/message.xsh: wrong_wire_type_is_rejected, invalid_utf8_string_is_rejected |
 | Deterministic encoding | done | encode walks entries in given order; re-encode of decoded message is byte-identical (test) |
 | Descriptor parsing (FileDescriptorProto) | deferred | L2; needs .proto toolchain fixtures |
@@ -51,8 +51,14 @@ wire encodings for these primitives are version-stable, but this is
 recorded as a limitation in `FEEDBACK.md` (F-05). No claim is made
 about descriptor bytes or generated-code compatibility.
 
+The independent duplicate vectors use Go Protobuf v1.36.12. Run
+`cd dev/oracle && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -count=1`
+with the locked module cached. Both implementations reduce 08010802 to
+0802 and merge separate FieldOptions payloads into 420410011801.
+The opaque codec defers validation of nested bytes to the child schema.
+
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean (6 files).
-- `.tools/xsht test` (from `projects/xgrpc`) — **28 passed, 0 failed**:
-  13 wire, 9 message, 6 frame.
+- `.tools/xsht test` (from `projects/xgrpc`) — **30 passed, 0 failed**:
+  13 wire, 11 message, 6 frame.

@@ -9,8 +9,7 @@ export error MessageError =
   TypeMismatch(field: Str) |
   BadPacked(field: Str) |
   WrongWireType(field: Str, expected: Int, actual: Int) |
-  Unsupported(kind: Str) |
-  DuplicateSingular(field: Str)
+  Unsupported(kind: Str)
 
 ## One scalar kind. `enum` and `message` use the field's `type_name`.
 export enum Kind {
@@ -362,16 +361,25 @@ export pure decode(schema: Schema, data: Bytes) -> Result[Decoded, MessageError]
   let fields = lift_fields(wire.decode_all(data))?
   var values: List[Entry] = []
   var unknown: List[wire.Field] = []
-  var seen = []
+  var positions: Map[Int] = {}
   for raw in fields {
     if let desc = find_field(schema, raw.number) {
-      if ! desc.repeated and raw.number in seen {
-        fail .DuplicateSingular(field: desc.name)
-      }
-
-      seen += [raw.number]
       let decoded = decode_field_value(desc, raw)?
-      values += [Entry(desc, decoded)]
+      if desc.repeated {
+        values += [Entry(desc, decoded)]
+      } else if let Ok(i) = positions.get(f"{raw.number}") {
+        var merged = decoded
+        if let Message(payload) = decoded {
+          if let Message(previous) = values[i].value {
+            merged = Message(bytes.concat([previous, payload]))
+          }
+        }
+
+        values[i] = Entry(desc, merged)
+      } else {
+        positions[f"{raw.number}"] = values.len()
+        values += [Entry(desc, decoded)]
+      }
     } else {
       unknown += [raw]
     }
