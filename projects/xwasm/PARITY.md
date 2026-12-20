@@ -28,6 +28,15 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Local/call/branch index checks | yes | done | validator; negative cases not yet pinned by tests (see below) |
 | Negative validation cases (bad type index, stack underflow, bad branch) | yes | partial | validator emits the errors; dedicated negative tests are a gap — the fixtures are all valid modules. Recorded as a follow-up, not claimed. |
 
+The memory maximum boundary cases in `tests/memory_limits_test.xsh` encode
+`(memory 0 65536)` and `(memory 0 65537)` from the pinned official
+[`test/core/memory.wast`](https://github.com/WebAssembly/spec/blob/281d7a72812a99624ab144b791c8349833ec2bb8/test/core/memory.wast).
+That source has SHA-256 `fd3d84dd0bd5f6632eff0c29249329194df9fbae146d2769f717ec849080e31a`.
+The negative case failed before the maximum limit check and passes after it;
+the positive boundary passes. These are manually encoded reproductions of two
+official cases, not a run of the complete corpus or independent oracle.
+WABT and wasm-tools remain unavailable; the external qualification gate stays open.
+
 ## L3 — interpreter (scoped core)
 
 | Feature | Required | Status | Evidence |
