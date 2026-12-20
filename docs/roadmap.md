@@ -2,13 +2,13 @@
 
 ## Status
 
-**Tier 2, owner-authorized eight-lane dogfood campaign, 2026-12-20.** At `ac26242`, macOS arm64 and a clean relocated Linux arm64 musl checkout with external networking disabled each passed 268 tests with zero failures or skips and all 12 pinned Buildlib checks. The [lane table](../README.md#independent-checks) links to the independent checks and exclusions. None of the eight lanes has full acceptance.
+**Tier 2, owner-authorized eight-lane dogfood campaign, 2026-12-20.** At `43e8aa1`, macOS arm64 and a clean relocated Linux arm64 musl checkout with external networking disabled each passed 366 tests with zero failures or skips and all 12 pinned Buildlib checks. The [lane table](../README.md#independent-checks) links to the independent checks and exclusions. The manual `dev/check qualification` profile passed all 17 checks on macOS arm64. Original code is [MIT licensed](../LICENSE). None of the eight lanes has full acceptance.
 
 Hosted [320f56e](https://github.com/laputa-systems/big-pile-of-xsh/actions/runs/50670358846) passed macOS arm64 and both Linux architectures. Check the [current main run](https://github.com/laputa-systems/big-pile-of-xsh/actions/workflows/ci.yml?query=branch%3Amain) for subsequent changes. Run `dev/test-acquire` for the missing-timeout regression.
 
 The [H3 comparison](../projects/xgeo/PARITY.md#differential-corpus-and-paired-decode-workload) matched all 3,968 rows. On a busy host the old XSH decoder consumed 4.14 times the CPU time of the revised decoder at the median of five pairs. The [Arrow binary64 sweep](../projects/xarrow/PARITY.md#binary64-decode-comparison) matched Python on 12,288 inputs and reduced median retired instructions from 31.93 billion to 506 million by using the existing runtime decoder. Both improvements are downstream. Absolute throughput, representative tables, broader geometry and comparable measurements for the other lanes remain open.
 
-Next, coordinate [FB-9, FB-11 and FB-13](feedback-index.md#release-comparison-on-linux-arm64-musl) with the producer owner. The later Linux pair still reproduces all three. Check head, confirm intended semantics and qualify any fixes before changing the common pin. Expand official corpora and sustained workloads within the lane scopes below.
+[XSH #930](https://github.com/laputa-systems/xsh/pull/930) fixes FB-9 and the corrected FB-13 case in a producer build. [Compare the probes](feedback-index.md#producer-comparison) and qualify a release before moving the common pin. FB-11 is a grammar limitation. Next expand Automerge list imports, named-zone recurrence and H3 beyond resolution zero. Broaden the permanent `dev/bench` workload with other lanes as equivalent outputs become available.
 
 Reproduce from a fresh checkout with `dev/check` and the root native test command in the README. For the offline proof pre-acquire and verify the matched tools, mount the checkout and runner read-only in the native Alpine 3.20 arm64 image (`sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc`) with `--network none`, put the matching musl pair first on PATH, set XSH_MODULE_PATH empty and XSH_PREPARED_CACHE off, then run `xsh /runner/buildlib.xsh check dev --json` and `xsht test` at the root. Tests require loopback. The per-lane limit is 120 seconds with two Buildlib jobs.
 
@@ -35,11 +35,11 @@ One monorepo, eight self-contained lanes at `projects/{xnats,xarrow,xgrpc,xpg,xw
 
 ## PILE-0 — shared foundation (coordinator, parallel with L0)
 
-- [ ] Verify pinned XSH/xsht and Buildlib runner; implement the smallest reproducible offline bootstrap using current Buildlib contracts. Add root Buildlib profiles (fast checks, per-lane checks, integration/qualification, opt-in performance), xsht configuration and CI on the fleet platform floor. Run real commands; no false green empty-test lanes.
+- [x] Verify pinned XSH/xsht and Buildlib runner; implement the smallest reproducible offline bootstrap using current Buildlib contracts. Add root Buildlib profiles (fast checks, per-lane checks, integration/qualification, opt-in performance), xsht configuration and CI on the fleet platform floor. Run real commands; no false green empty-test lanes.
 - [ ] Choose license and document upstream reference/fixture provenance before distribution; no wholesale code import. Add scoped repomod policy checks and tracked lock metadata. No production dependencies beyond XSH and explicitly approved fleet-native substrate exposed through XSH.
 - [ ] Establish lane-local reference inventories and a single feedback index with immutable XSH revisions, upstream issue links, reproduction and fix consumption evidence. Prefer a small Markdown table or existing machine-readable fleet tooling, not a new dashboard.
 - [x] Record baseline test selection, pass/fail/skip counts and resource limits. CI must test the changed lane and affected consumers; a shared runtime repin exercises all active lanes. Use existing selective-test infrastructure where valid and periodically run the complete suite.
-- [ ] Confirm representative tests execute from a relocated clean checkout with admitted artifacts and network disabled. Keep benchmark runs separate from cheap PR gates; use stable hardware, repeated alternating trials, equivalent semantics and recorded hardware/OS/compiler/cache.
+- [x] Confirm representative tests execute from a relocated clean checkout with admitted artifacts and network disabled. Keep benchmark runs separate from cheap PR gates; use stable hardware, repeated alternating trials, equivalent semantics and recorded hardware/OS/compiler/cache.
 
 ## Common lane contract
 

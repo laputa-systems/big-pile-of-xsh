@@ -22,11 +22,11 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-6 | No task/channel/shared-mutable-state primitive (`par-map` only, captured writes rejected) | xnats | missing primitive | high | — | recorded, unfiled |
 | FB-7 | No HTTP/2 substrate in XSH (`net` is HTTP/1.1 + raw TCP) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
-| FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | XSH lowering | standalone and validator reproduced, unfiled |
+| FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | candidate passes validator without rebinding |
 | FB-10 | Explicit call plus implicit invocation of main, top level runs once | xnats | usage | closed | — | withdrawn after control run |
-| FB-11 | Qualified enum pattern with two bindings | xgrpc, xwasm | tooling | medium | XSH parser | reproduced, unfiled |
+| FB-11 | Qualified enum pattern with two bindings | xgrpc, xwasm | tooling | medium | XSH grammar | current productions exclude multiple qualified bindings |
 | FB-12 | `?`/`??` and error-family strictness friction; `with` requires `fs` effect | xnats, xpg, xwasm | tooling | low | — | recorded, unfiled |
-| FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | XSH checker | reproduced, unfiled |
+| FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | candidate passes corrected probe |
 | FB-14 | Only `recv` lacks explicit timeout-0 poll wording. `accept` and EOF are documented | xnats | docs | medium | — | recorded, unfiled |
 
 ## Release comparison on Linux arm64 musl
@@ -70,12 +70,32 @@ Matching just `pair.Single(a)` with an `else` arm also passes.
 unqualified imported patterns. Confirm the intended syntax with the
 producer before filing. Constructor name collisions remain unverified.
 
+## Producer comparison
+
+On XSH `16dc0dd38` the FB-9 verifier asks for an unsigned map key
+proof even on a list. FB-13 fails to complete an error-only branch
+of a generic Result. Clean Linux arm64 builds fail both probes there
+and pass both on [9594d24](https://github.com/laputa-systems/xsh/pull/930).
+On macOS arm64, remove the validator binding as described under
+[FB-9](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering)
+and run `xsht check src/validate.xsh` followed by `xsht test` in xwasm.
+The baseline pin fails lowering. The candidate passes all 142 tests.
+The downstream binding remains until a qualified release passes.
+
+Use the corrected FB-13 script above. Narrowing both output errors to
+MessageError still gives a type mismatch by design. The unconstrained
+success constructor uses Error. Replacing `Ok(v) => Ok(v)` with an
+implicit lift also remains outside the demonstrated fix.
+
+For FB-11 both qualified productions in
+[the grammar](https://github.com/laputa-systems/xsh/blob/16dc0dd38f8d2a865b648c254f0ea37e50b0c971/formal/Xsh/Syntax/Grammar/Productions.lean#L3253-L3262)
+and the parser at `src/syntax/parser/pattern.rs:488` admit one binding.
+Extending this syntax requires a language decision.
+
 ## Producer review order
 
-1. Check FB-9 on producer head using the standalone Result arm and the
-   xwasm validator. The plain Int and rebound controls pass on the pin.
-   FB-10 is closed. Check FB-13 against the small two-call script before
-   proposing any changes to generic functions.
+1. Qualify and repin a release containing both #930 fixes. Rerun the
+   probes, all lanes and external comparisons before retiring workarounds.
 2. Prioritize FB-1 through FB-5 together. On the locked Darwin arm64 pair
    run `xsht api method:Int.bit_and`, `xsht api api:bytes.pack_le`,
    `xsht api search:pack_float` and `xsht api method:Str.parse_uint`.
@@ -91,7 +111,7 @@ producer before filing. Constructor name collisions remain unverified.
    ownership model and existing HTTP/2 producer before requesting APIs.
    For FB-8, `xsht api search:tls` lists server acceptance and HTTP
    facilities. The raw client upgrade and PBKDF2 probes remain unresolved.
-   Confirm FB-11 on producer head. Review the tooling and docs for FB-12 and FB-14.
+   Review the tooling and docs for FB-12 and FB-14.
 
 ## Recording rules
 

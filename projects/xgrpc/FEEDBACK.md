@@ -116,11 +116,14 @@ pure lift_result(result) {
 }
 let a: Result[Int, WireError] = Ok(42)
 let b: Result[Str, WireError] = Ok("yes")
-let x: Result[Int, MessageError] = lift_result(a)
-let y: Result[Str, MessageError] = lift_result(b)
+let x: Result[Int, Error] = lift_result(a)
+let y: Result[Str, Error] = lift_result(b)
 ```
 
 The checker reports `check.local-inference` with `Build(RecoveryType)`,
-infers Error instead of MessageError and specializes the input to Int.
-The lane uses separate typed helpers. Producer review should isolate the
-inference failure before considering any new combinator API.
+and specializes the input to Int. [XSH #930](https://github.com/laputa-systems/xsh/pull/930)
+restores both calls by completing the error-only branch with the sibling
+success type. The original probe also requested MessageError on the
+output. That narrower expectation was incorrect. An unconstrained
+`Ok(v)` has the general Error family under XSH's contextual Result rules.
+Keep typed helpers until the fix ships and the lane qualifies it.
