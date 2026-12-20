@@ -294,17 +294,8 @@ pure encode_sfixed32(field: FieldDesc, value: Value) -> Result[Bytes, MessageErr
 
 pure encode_sfixed64(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
   if let Number(n) = value {
-    if n < 0 {
-      let q = n / 4294967296
-      let r = n % 4294967296
-      if r < 0 {
-        lift_bytes(wire.encode_fixed64(field.number, q + 4294967295, r + 4294967296))
-      } else {
-        lift_bytes(wire.encode_fixed64(field.number, q + 4294967296, r))
-      }
-    } else {
-      lift_bytes(wire.encode_fixed64(field.number, n / 4294967296, n % 4294967296))
-    }
+    let bits = wire.int64_bits(n)
+    lift_bytes(wire.encode_fixed64(field.number, bits.hi, bits.lo))
   } else {
     Err(.TypeMismatch(field: field.name))
   }

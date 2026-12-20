@@ -9,6 +9,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 const packedFixedGolden = "0a0801000000ffffffff" +
@@ -113,5 +114,21 @@ func TestPackedFixedWidthGoldens(t *testing.T) {
 	}
 	if !proto.Equal(decoded, msg) {
 		t.Fatalf("unmarshal(%s) did not match original message", packedFixedGolden)
+	}
+}
+
+func TestNegativeInt64(t *testing.T) {
+	for value, want := range map[int64]string{
+		-4294967296:          "0880808080f0ffffffff01",
+		-4294967297:          "08ffffffffefffffffff01",
+		-9223372036854775808: "0880808080808080808001",
+	} {
+		got, err := proto.Marshal(wrapperspb.Int64(value))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hex.EncodeToString(got) != want {
+			t.Errorf("%d encoded as %x, want %s", value, got, want)
+		}
 	}
 }

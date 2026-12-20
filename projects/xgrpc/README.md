@@ -15,7 +15,7 @@ see `PARITY.md` for the frozen denominator and explicit gaps.
   decoding and opaque nested message merging.
 - `src/xgrpc/frame.xsh` — gRPC message framing (1-byte flag + 4-byte
   big-endian length) and HTTP/2 9-byte frame headers.
-- `tests/` — 35 tests: golden vectors from the Go protobuf oracle,
+- `tests/` — 36 tests: golden vectors from the Go protobuf oracle,
   roundtrips, packed/unpacked equivalence, packed fixed-width goldens and
   malformed lengths, negative cases.
 - `reference.lock.json` — pins and golden-oracle provenance.
@@ -26,7 +26,7 @@ see `PARITY.md` for the frozen denominator and explicit gaps.
 ```sh
 cd projects/xgrpc
 ../../.tools/xsht check .        # clean
-../../.tools/xsht test           # 35 passed
+../../.tools/xsht test           # 36 passed
 ```
 
 ## Design notes

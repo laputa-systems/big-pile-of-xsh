@@ -348,17 +348,20 @@ export pure encode_int32_field(number: Int, value: Int) -> Result[Bytes, WireErr
   }
 }
 
-## pure (see module docs).
-export pure encode_int64_field(number: Int, value: Int) -> Result[Bytes, WireError] {
+## Split a signed integer into unsigned high and low two's-complement words.
+export pure int64_bits(value: Int) -> ZigzagPair {
   if value < 0 {
-    encode_varint_field(
-      number,
-      4294967295,
-      value % 4294967296 + 4294967296 * (if value % 4294967296 < 0 { 1 } else { 0 }),
-    )
+    let inverted = -1 - value
+    ZigzagPair(hi: 4294967295 - inverted / 4294967296, lo: 4294967295 - inverted % 4294967296)
   } else {
-    encode_varint_field(number, value / 4294967296, value % 4294967296)
+    ZigzagPair(hi: value / 4294967296, lo: value % 4294967296)
   }
+}
+
+## Encode an int64 field as a two's-complement varint.
+export pure encode_int64_field(number: Int, value: Int) -> Result[Bytes, WireError] {
+  let bits = int64_bits(value)
+  encode_varint_field(number, bits.hi, bits.lo)
 }
 
 ## pure (see module docs).

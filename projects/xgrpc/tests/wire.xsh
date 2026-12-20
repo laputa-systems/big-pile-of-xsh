@@ -109,3 +109,9 @@ test int64_bit_patterns {
   assert wire.varint_to_int64(2147483648, 0)? == -9223372036854775807 - 1
   assert wire.encode_int64_field(1, -2)?.hex() == "08feffffffffffffffff01"
 }
+
+test int64_negative_high_word {
+  assert wire.encode_int64_field(1, -4294967296)?.hex() == "0880808080f0ffffffff01"
+  assert wire.encode_int64_field(1, -4294967297)?.hex() == "08ffffffffefffffffff01"
+  assert wire.encode_int64_field(1, -9223372036854775807 - 1)?.hex() == "0880808080808080808001"
+}
