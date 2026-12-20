@@ -30,8 +30,23 @@ export enum ValidateError {
 ## Stack entry: a concrete value type or Unknown (any).
 export enum StackVal { Known(decode.ValType), Unknown }
 
-## Frame for a structured control transfer.
+## Legacy frame shape retained for API compatibility.
 export type Frame = {result: decode.BlockType, height: Int, unreachable: Bool}
+
+## Kind of a control frame on the validation stack.
+export enum FrameKind { Func, Block, Loop, If }
+
+## A control frame with its label and end result types.
+export type ControlFrame = {
+  frame: Frame,
+  kind: FrameKind,
+  end_types: List[decode.ValType],
+  label_types: List[decode.ValType],
+  has_else: Bool,
+}
+
+## Result of popping one stack value.
+export type StackPop = {stack: List[StackVal], val: StackVal}
 
 ## Validates a decoded module structurally.
 export pure validate_module(m: decode.WasmModule) -> Result[Unit, ValidateError] {
@@ -110,14 +125,13 @@ pure push(st: List[StackVal], v: StackVal) -> List[StackVal] {
   st + [v]
 }
 
-pure pop_expect(st: List[StackVal], want: decode.ValType) -> Result[List[StackVal], ValidateError] {
-  return Err(StackUnderflow) when st.is_empty()
-
-  let last: StackVal = st[-1]
-  match last {
-    Unknown => Ok(drop_last(st))
-    Known(t) => if t == want { Ok(drop_last(st)) } else { Err(StackTypeMismatch) }
+pure push_vals(st: List[StackVal], types: List[decode.ValType]) -> List[StackVal] {
+  var cur: List[StackVal] = st
+  for t in types {
+    cur = push(cur, Known(t))
   }
+
+  cur
 }
 
 pure drop_last(st: List[StackVal]) -> List[StackVal] {
@@ -131,8 +145,19 @@ pure drop_last(st: List[StackVal]) -> List[StackVal] {
   out
 }
 
-pure drop_last_frames(fr: List[Frame]) -> List[Frame] {
-  var out: List[Frame] = []
+pure trim_to(st: List[StackVal], height: Int) -> List[StackVal] {
+  var out: List[StackVal] = []
+  var i: Int = 0
+  while i < height and i < st.len() {
+    out = out + [st[i]]
+    i = i + 1
+  }
+
+  out
+}
+
+pure drop_last_frames(fr: List[ControlFrame]) -> List[ControlFrame] {
+  var out: List[ControlFrame] = []
   var i: Int = 0
   while i < fr.len() - 1 {
     out = out + [fr[i]]
@@ -142,8 +167,87 @@ pure drop_last_frames(fr: List[Frame]) -> List[Frame] {
   out
 }
 
-pure pop_any(st: List[StackVal]) -> Result[List[StackVal], ValidateError] {
-  if st.is_empty() { Err(StackUnderflow) } else { Ok(drop_last(st)) }
+pure new_frame(
+  kind: FrameKind,
+  bt: decode.BlockType,
+  end_types: List[decode.ValType],
+  label_types: List[decode.ValType],
+  height: Int,
+) -> ControlFrame {
+  {
+    frame: {result: bt, height: height, unreachable: false},
+    kind: kind,
+    end_types: end_types,
+    label_types: label_types,
+    has_else: false,
+  }
+}
+
+pure with_unreachable(f: ControlFrame) -> ControlFrame {
+  {
+    frame: {result: f.frame.result, height: f.frame.height, unreachable: true},
+    kind: f.kind,
+    end_types: f.end_types,
+    label_types: f.label_types,
+    has_else: f.has_else,
+  }
+}
+
+pure with_else(f: ControlFrame) -> ControlFrame {
+  {
+    frame: {result: f.frame.result, height: f.frame.height, unreachable: false},
+    kind: f.kind,
+    end_types: f.end_types,
+    label_types: f.label_types,
+    has_else: true,
+  }
+}
+
+pure pop_val(st: List[StackVal], frames: List[ControlFrame]) -> Result[StackPop, ValidateError] {
+  return Err(UnbalancedBlock) when frames.is_empty()
+  let f: ControlFrame = frames[-1]
+  if st.len() <= f.frame.height {
+    if f.frame.unreachable and st.len() == f.frame.height {
+      Ok({stack: st, val: Unknown})
+    } else {
+      Err(StackUnderflow)
+    }
+  } else {
+    let last: StackVal = st[-1]
+    Ok({stack: drop_last(st), val: last})
+  }
+}
+
+pure pop_expect(
+  st: List[StackVal],
+  frames: List[ControlFrame],
+  want: decode.ValType,
+) -> Result[List[StackVal], ValidateError] {
+  let popped = pop_val(st, frames)?
+  match popped.val {
+    Unknown => Ok(popped.stack)
+    Known(t) => if t == want { Ok(popped.stack) } else { Err(StackTypeMismatch) }
+  }
+}
+
+pure pop_any(st: List[StackVal], frames: List[ControlFrame]) -> Result[List[StackVal], ValidateError] {
+  let popped = pop_val(st, frames)?
+  Ok(popped.stack)
+}
+
+pure pop_vals(
+  st: List[StackVal],
+  frames: List[ControlFrame],
+  types: List[decode.ValType],
+) -> Result[List[StackVal], ValidateError] {
+  var cur: List[StackVal] = st
+  var i: Int = types.len() - 1
+  while i >= 0 {
+    cur = pop_expect(cur, frames, types[i])?
+    i = i - 1
+  }
+
+  Ok(cur)
 }
 
 pure block_result(bt: decode.BlockType) -> List[decode.ValType] {
@@ -153,101 +257,105 @@ pure block_result(bt: decode.BlockType) -> List[decode.ValType] {
   }
 }
 
+pure select_type(a: StackVal, b: StackVal) -> Result[StackVal, ValidateError] {
+  match a {
+    Known(ta) => {
+      return Err(StackTypeMismatch) when ta == .FuncRef or ta == .ExternRef
+      match b {
+        Known(tb) => {
+          return Err(StackTypeMismatch) when ta != tb
+          return Err(StackTypeMismatch) when tb == .FuncRef or tb == .ExternRef
+          Ok(Known(ta))
+        }
+        Unknown => Ok(Known(ta))
+      }
+    }
+    Unknown => {
+      match b {
+        Known(tb) => {
+          return Err(StackTypeMismatch) when tb == .FuncRef or tb == .ExternRef
+          Ok(Known(tb))
+        }
+        Unknown => Ok(Unknown)
+      }
+    }
+  }
+}
+
 pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateError] {
   let ti = m.func_types[func]
   let ft = m.types[ti]
   let body = m.bodies[func]
   var stack: List[StackVal] = []
-  var frames: List[Frame] = []
+  var frames: List[ControlFrame] = [new_frame(.Func, .Empty, ft.results, ft.results, 0)]
   var pc: Int = 0
-  var depth: Int = 0
   while pc < body.instrs.len() {
     let ins = body.instrs[pc]
     match ins {
-      decode.Unreachable => stack = []
+      decode.Unreachable => {
+        let top: ControlFrame = frames[-1]
+        stack = trim_to(stack, top.frame.height)
+        frames = drop_last_frames(frames) + [with_unreachable(top)]
+      }
       decode.Nop => {}
-      decode.Block(bt) => frames = frames + [{result: bt, height: stack.len(), unreachable: false}]
-      decode.Loop(bt) => frames = frames + [{result: bt, height: stack.len(), unreachable: false}]
+      decode.Block(bt) => {
+        let results = block_result(bt)
+        frames = frames + [new_frame(.Block, bt, results, results, stack.len())]
+      }
+      decode.Loop(bt) => {
+        let results = block_result(bt)
+        frames = frames + [new_frame(.Loop, bt, results, [], stack.len())]
+      }
       decode.If(bt) => {
-        stack = pop_expect(stack, .I32)?
-        frames = frames + [{result: bt, height: stack.len(), unreachable: false}]
+        stack = pop_expect(stack, frames, .I32)?
+        let results = block_result(bt)
+        frames = frames + [new_frame(.If, bt, results, results, stack.len())]
       }
       decode.Else => {
         return Err(UnbalancedBlock) when frames.is_empty()
-        let f: Frame = frames[-1]
-        # Reset stack to frame height; result type is checked on End.
-        var trimmed: List[StackVal] = []
-        var t: Int = 0
-        while t < f.height {
-          trimmed = trimmed + [stack[t]]
-          t = t + 1
-        }
-
-        stack = trimmed
-        frames = drop_last_frames(frames)
-        frames = frames + [{result: f.result, height: f.height, unreachable: false}]
+        let f: ControlFrame = frames[-1]
+        return Err(UnbalancedBlock) unless f.kind == .If and ! f.has_else
+        stack = pop_vals(stack, frames, f.end_types)?
+        return Err(StackTypeMismatch) when stack.len() != f.frame.height
+        stack = trim_to(stack, f.frame.height)
+        frames = drop_last_frames(frames) + [with_else(f)]
       }
       decode.End => {
-        if frames.is_empty() {
-          # Function end: check the result stack.
-          let want = ft.results
-          return Err(StackTypeMismatch) when stack.len() != want.len()
-
-          var r: Int = 0
-          while r < want.len() {
-            guard expect_any_at(stack, r, want[r]) else { return Err(StackTypeMismatch) }
-            r = r + 1
-          }
-
-          depth = depth + 1
-          break
-        }
-
-        let f: Frame = frames[-1]
-        let results = block_result(f.result)
-        return Err(StackUnderflow) when stack.len() < f.height + results.len()
-
-        var s: Int = 0
-        while s < results.len() {
-          let idx = stack.len() - results.len() + s
-          return Err(StackTypeMismatch) unless expect_any_at(stack, idx, results[s])
-          s = s + 1
-        }
-
-        var trimmed: List[StackVal] = []
-        var t: Int = 0
-        while t < f.height {
-          trimmed = trimmed + [stack[t]]
-          t = t + 1
-        }
-
-        stack = trimmed
-        for rv in results {
-          stack = push(stack, Known(rv))
-        }
-
+        return Err(UnbalancedBlock) when frames.is_empty()
+        let f: ControlFrame = frames[-1]
+        stack = pop_vals(stack, frames, f.end_types)?
+        return Err(StackTypeMismatch) when stack.len() != f.frame.height
+        return Err(StackUnderflow) when f.kind == .If and ! f.has_else and ! f.end_types.is_empty()
         frames = drop_last_frames(frames)
-        depth = depth + 1
+        if f.kind == .Func {
+          return Err(UnbalancedBlock) when pc + 1 < body.instrs.len()
+        }
+
+        stack = trim_to(stack, f.frame.height)
+        stack = push_vals(stack, f.end_types)
       }
       decode.Br(d) => {
-        let label = d
-        return Err(BrIndex(label)) when label < 0 or label >= frames.len()
-        let target = frames.len() - 1 - label
-        let f: Frame = frames[target]
-        let results = block_result(f.result)
-        return Err(StackUnderflow) when stack.len() < f.height + results.len()
-        stack = []
+        return Err(BrIndex(d)) when d < 0 or d >= frames.len()
+        let target_idx = frames.len() - 1 - d
+        let target: ControlFrame = frames[target_idx]
+        stack = pop_vals(stack, frames, target.label_types)?
+        let top: ControlFrame = frames[-1]
+        stack = trim_to(stack, top.frame.height)
+        frames = drop_last_frames(frames) + [with_unreachable(top)]
       }
       decode.BrIf(d) => {
-        stack = pop_expect(stack, .I32)?
-        let label = d
-        return Err(BrIndex(label)) when label < 0 or label >= frames.len()
+        stack = pop_expect(stack, frames, .I32)?
+        return Err(BrIndex(d)) when d < 0 or d >= frames.len()
+        let target_idx = frames.len() - 1 - d
+        let target: ControlFrame = frames[target_idx]
+        stack = pop_vals(stack, frames, target.label_types)?
+        stack = push_vals(stack, target.label_types)
       }
       decode.Return => {
-        # Function return: stack must provide the declared results.
-        guard stack.len() >= ft.results.len() else { return Err(StackUnderflow) }
-
-        stack = []
+        stack = pop_vals(stack, frames, ft.results)?
+        let top: ControlFrame = frames[-1]
+        stack = trim_to(stack, top.frame.height)
+        frames = drop_last_frames(frames) + [with_unreachable(top)]
       }
       decode.Call(idx) => {
         return Err(CallIndex(idx)) when idx < 0 or idx >= m.func_types.len()
@@ -255,7 +363,7 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
         let cft = m.types[m.func_types[call_idx]]
         var a: Int = cft.params.len() - 1
         while a >= 0 {
-          stack = pop_expect(stack, cft.params[a])?
+          stack = pop_expect(stack, frames, cft.params[a])?
           a = a - 1
         }
 
@@ -263,16 +371,13 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
           stack = push(stack, Known(rt))
         }
       }
-      decode.Drop => stack = pop_any(stack)?
+      decode.Drop => stack = pop_any(stack, frames)?
       decode.Select => {
-        stack = pop_expect(stack, .I32)?
-        return Err(StackUnderflow) when stack.len() < 2
-        return Err(StackTypeMismatch) when stack[-1] != stack[-2]
-        if let Known(t) = stack[-1] {
-          return Err(StackTypeMismatch) when t == .FuncRef or t == .ExternRef
-        }
-
-        stack = drop_last(stack)
+        stack = pop_expect(stack, frames, .I32)?
+        let a = pop_val(stack, frames)?
+        let b = pop_val(a.stack, frames)?
+        let selected = select_type(a.val, b.val)?
+        stack = push(b.stack, selected)
       }
       decode.LocalGet(idx) => {
         let local_idx = idx
@@ -284,13 +389,13 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
         let local_idx = idx
         if local_idx < 0 or local_idx >= local_count(m, func) { return Err(LocalIndex(local_idx)) }
         let lt = local_type(m, func, local_idx)
-        stack = pop_expect(stack, lt)?
+        stack = pop_expect(stack, frames, lt)?
       }
       decode.LocalTee(idx) => {
         let local_idx = idx
         if local_idx < 0 or local_idx >= local_count(m, func) { return Err(LocalIndex(local_idx)) }
         let lt = local_type(m, func, local_idx)
-        stack = pop_expect(stack, lt)?
+        stack = pop_expect(stack, frames, lt)?
         stack = push(stack, Known(lt))
       }
       decode.GlobalGet(_) => return Err(Unsupported(35))
@@ -299,130 +404,130 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
       decode.I64Const(_) => stack = push(stack, Known(.I64))
       decode.F32Const(_) => stack = push(stack, Known(.F32))
       decode.F64Const(_) => stack = push(stack, Known(.F64))
-      decode.I32Load(_) => stack = validate_load(stack, m.memories, .I32)?
-      decode.I32Load8U(_) => stack = validate_load(stack, m.memories, .I32)?
-      decode.I32Load8S(_) => stack = validate_load(stack, m.memories, .I32)?
-      decode.I32Load16U(_) => stack = validate_load(stack, m.memories, .I32)?
-      decode.I32Load16S(_) => stack = validate_load(stack, m.memories, .I32)?
-      decode.I64Load(_) => stack = validate_load(stack, m.memories, .I64)?
-      decode.I64Load8U(_) => stack = validate_load(stack, m.memories, .I64)?
-      decode.I64Load8S(_) => stack = validate_load(stack, m.memories, .I64)?
-      decode.I64Load16U(_) => stack = validate_load(stack, m.memories, .I64)?
-      decode.I64Load16S(_) => stack = validate_load(stack, m.memories, .I64)?
-      decode.I64Load32U(_) => stack = validate_load(stack, m.memories, .I64)?
-      decode.I64Load32S(_) => stack = validate_load(stack, m.memories, .I64)?
-      decode.F32Load(_) => stack = validate_load(stack, m.memories, .F32)?
-      decode.F64Load(_) => stack = validate_load(stack, m.memories, .F64)?
-      decode.I32Store(_) => stack = validate_store(stack, m.memories, .I32)?
-      decode.I32Store8(_) => stack = validate_store(stack, m.memories, .I32)?
-      decode.I32Store16(_) => stack = validate_store(stack, m.memories, .I32)?
-      decode.I64Store(_) => stack = validate_store(stack, m.memories, .I64)?
-      decode.I64Store8(_) => stack = validate_store(stack, m.memories, .I64)?
-      decode.I64Store16(_) => stack = validate_store(stack, m.memories, .I64)?
-      decode.I64Store32(_) => stack = validate_store(stack, m.memories, .I64)?
-      decode.F32Store(_) => stack = validate_store(stack, m.memories, .F32)?
-      decode.F64Store(_) => stack = validate_store(stack, m.memories, .F64)?
-      decode.I32Add => stack = binop(stack, .I32, .I32)?
-      decode.I32Sub => stack = binop(stack, .I32, .I32)?
-      decode.I32Mul => stack = binop(stack, .I32, .I32)?
-      decode.I32DivS => stack = binop(stack, .I32, .I32)?
-      decode.I32DivU => stack = binop(stack, .I32, .I32)?
-      decode.I32RemS => stack = binop(stack, .I32, .I32)?
-      decode.I32RemU => stack = binop(stack, .I32, .I32)?
-      decode.I32And => stack = binop(stack, .I32, .I32)?
-      decode.I32Or => stack = binop(stack, .I32, .I32)?
-      decode.I32Xor => stack = binop(stack, .I32, .I32)?
-      decode.I32Shl => stack = binop(stack, .I32, .I32)?
-      decode.I32ShrS => stack = binop(stack, .I32, .I32)?
-      decode.I32ShrU => stack = binop(stack, .I32, .I32)?
-      decode.I32Eq => stack = cmpop(stack, .I32)?
-      decode.I32Ne => stack = cmpop(stack, .I32)?
-      decode.I32LtS => stack = cmpop(stack, .I32)?
-      decode.I32LtU => stack = cmpop(stack, .I32)?
-      decode.I32GtS => stack = cmpop(stack, .I32)?
-      decode.I32GtU => stack = cmpop(stack, .I32)?
-      decode.I32LeS => stack = cmpop(stack, .I32)?
-      decode.I32LeU => stack = cmpop(stack, .I32)?
-      decode.I32GeS => stack = cmpop(stack, .I32)?
-      decode.I32GeU => stack = cmpop(stack, .I32)?
-      decode.I32Eqz => stack = unop(stack, .I32, .I32)?
-      decode.I64Add => stack = binop(stack, .I64, .I64)?
-      decode.I64Sub => stack = binop(stack, .I64, .I64)?
-      decode.I64Mul => stack = binop(stack, .I64, .I64)?
-      decode.I64DivS => stack = binop(stack, .I64, .I64)?
-      decode.I64DivU => stack = binop(stack, .I64, .I64)?
-      decode.I64RemS => stack = binop(stack, .I64, .I64)?
-      decode.I64RemU => stack = binop(stack, .I64, .I64)?
-      decode.I64And => stack = binop(stack, .I64, .I64)?
-      decode.I64Or => stack = binop(stack, .I64, .I64)?
-      decode.I64Xor => stack = binop(stack, .I64, .I64)?
-      decode.I64Shl => stack = binop(stack, .I64, .I64)?
-      decode.I64ShrS => stack = binop(stack, .I64, .I64)?
-      decode.I64ShrU => stack = binop(stack, .I64, .I64)?
-      decode.I64Eq => stack = cmpop(stack, .I64)?
-      decode.I64Ne => stack = cmpop(stack, .I64)?
-      decode.I64LtS => stack = cmpop(stack, .I64)?
-      decode.I64LtU => stack = cmpop(stack, .I64)?
-      decode.I64GtS => stack = cmpop(stack, .I64)?
-      decode.I64GtU => stack = cmpop(stack, .I64)?
-      decode.I64LeS => stack = cmpop(stack, .I64)?
-      decode.I64LeU => stack = cmpop(stack, .I64)?
-      decode.I64GeS => stack = cmpop(stack, .I64)?
-      decode.I64GeU => stack = cmpop(stack, .I64)?
-      decode.I64Eqz => stack = unop(stack, .I64, .I32)?
-      decode.F32Add => stack = binop(stack, .F32, .F32)?
-      decode.F32Sub => stack = binop(stack, .F32, .F32)?
-      decode.F32Mul => stack = binop(stack, .F32, .F32)?
-      decode.F32Div => stack = binop(stack, .F32, .F32)?
-      decode.F32Min => stack = binop(stack, .F32, .F32)?
-      decode.F32Max => stack = binop(stack, .F32, .F32)?
-      decode.F32Abs => stack = unop(stack, .F32, .F32)?
-      decode.F32Neg => stack = unop(stack, .F32, .F32)?
-      decode.F64Add => stack = binop(stack, .F64, .F64)?
-      decode.F64Sub => stack = binop(stack, .F64, .F64)?
-      decode.F64Mul => stack = binop(stack, .F64, .F64)?
-      decode.F64Div => stack = binop(stack, .F64, .F64)?
-      decode.F64Min => stack = binop(stack, .F64, .F64)?
-      decode.F64Max => stack = binop(stack, .F64, .F64)?
-      decode.F64Abs => stack = unop(stack, .F64, .F64)?
-      decode.F64Neg => stack = unop(stack, .F64, .F64)?
-      decode.I32WrapI64 => stack = unop(stack, .I64, .I32)?
-      decode.I32TruncF32S => stack = unop(stack, .F32, .I32)?
-      decode.I32TruncF32U => stack = unop(stack, .F32, .I32)?
-      decode.I32TruncF64S => stack = unop(stack, .F64, .I32)?
-      decode.I32TruncF64U => stack = unop(stack, .F64, .I32)?
-      decode.I64ExtendI32S => stack = unop(stack, .I32, .I64)?
-      decode.I64ExtendI32U => stack = unop(stack, .I32, .I64)?
-      decode.I64TruncF32S => stack = unop(stack, .F32, .I64)?
-      decode.I64TruncF32U => stack = unop(stack, .F32, .I64)?
-      decode.I64TruncF64S => stack = unop(stack, .F64, .I64)?
-      decode.I64TruncF64U => stack = unop(stack, .F64, .I64)?
-      decode.F32ConvertI32S => stack = unop(stack, .I32, .F32)?
-      decode.F32ConvertI32U => stack = unop(stack, .I32, .F32)?
-      decode.F32ConvertI64S => stack = unop(stack, .I64, .F32)?
-      decode.F32ConvertI64U => stack = unop(stack, .I64, .F32)?
-      decode.F64ConvertI32S => stack = unop(stack, .I32, .F64)?
-      decode.F64ConvertI32U => stack = unop(stack, .I32, .F64)?
-      decode.F64ConvertI64S => stack = unop(stack, .I64, .F64)?
-      decode.F64ConvertI64U => stack = unop(stack, .I64, .F64)?
-      decode.F32DemoteF64 => stack = unop(stack, .F64, .F32)?
-      decode.F64PromoteF32 => stack = unop(stack, .F32, .F64)?
-      decode.I32ReinterpretF32 => stack = unop(stack, .F32, .I32)?
-      decode.F32ReinterpretI32 => stack = unop(stack, .I32, .F32)?
-      decode.I64ReinterpretF64 => stack = unop(stack, .F64, .I64)?
-      decode.F64ReinterpretI64 => stack = unop(stack, .I64, .F64)?
-      decode.I32Extend8S => stack = unop(stack, .I32, .I32)?
-      decode.I32Extend16S => stack = unop(stack, .I32, .I32)?
-      decode.I64Extend8S => stack = unop(stack, .I64, .I64)?
-      decode.I64Extend16S => stack = unop(stack, .I64, .I64)?
-      decode.I64Extend32S => stack = unop(stack, .I64, .I64)?
+      decode.I32Load(_) => stack = validate_load(stack, frames, m.memories, .I32)?
+      decode.I32Load8U(_) => stack = validate_load(stack, frames, m.memories, .I32)?
+      decode.I32Load8S(_) => stack = validate_load(stack, frames, m.memories, .I32)?
+      decode.I32Load16U(_) => stack = validate_load(stack, frames, m.memories, .I32)?
+      decode.I32Load16S(_) => stack = validate_load(stack, frames, m.memories, .I32)?
+      decode.I64Load(_) => stack = validate_load(stack, frames, m.memories, .I64)?
+      decode.I64Load8U(_) => stack = validate_load(stack, frames, m.memories, .I64)?
+      decode.I64Load8S(_) => stack = validate_load(stack, frames, m.memories, .I64)?
+      decode.I64Load16U(_) => stack = validate_load(stack, frames, m.memories, .I64)?
+      decode.I64Load16S(_) => stack = validate_load(stack, frames, m.memories, .I64)?
+      decode.I64Load32U(_) => stack = validate_load(stack, frames, m.memories, .I64)?
+      decode.I64Load32S(_) => stack = validate_load(stack, frames, m.memories, .I64)?
+      decode.F32Load(_) => stack = validate_load(stack, frames, m.memories, .F32)?
+      decode.F64Load(_) => stack = validate_load(stack, frames, m.memories, .F64)?
+      decode.I32Store(_) => stack = validate_store(stack, frames, m.memories, .I32)?
+      decode.I32Store8(_) => stack = validate_store(stack, frames, m.memories, .I32)?
+      decode.I32Store16(_) => stack = validate_store(stack, frames, m.memories, .I32)?
+      decode.I64Store(_) => stack = validate_store(stack, frames, m.memories, .I64)?
+      decode.I64Store8(_) => stack = validate_store(stack, frames, m.memories, .I64)?
+      decode.I64Store16(_) => stack = validate_store(stack, frames, m.memories, .I64)?
+      decode.I64Store32(_) => stack = validate_store(stack, frames, m.memories, .I64)?
+      decode.F32Store(_) => stack = validate_store(stack, frames, m.memories, .F32)?
+      decode.F64Store(_) => stack = validate_store(stack, frames, m.memories, .F64)?
+      decode.I32Add => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32Sub => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32Mul => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32DivS => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32DivU => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32RemS => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32RemU => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32And => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32Or => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32Xor => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32Shl => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32ShrS => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32ShrU => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32Eq => stack = cmpop(stack, frames, .I32)?
+      decode.I32Ne => stack = cmpop(stack, frames, .I32)?
+      decode.I32LtS => stack = cmpop(stack, frames, .I32)?
+      decode.I32LtU => stack = cmpop(stack, frames, .I32)?
+      decode.I32GtS => stack = cmpop(stack, frames, .I32)?
+      decode.I32GtU => stack = cmpop(stack, frames, .I32)?
+      decode.I32LeS => stack = cmpop(stack, frames, .I32)?
+      decode.I32LeU => stack = cmpop(stack, frames, .I32)?
+      decode.I32GeS => stack = cmpop(stack, frames, .I32)?
+      decode.I32GeU => stack = cmpop(stack, frames, .I32)?
+      decode.I32Eqz => stack = unop(stack, frames, .I32, .I32)?
+      decode.I64Add => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64Sub => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64Mul => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64DivS => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64DivU => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64RemS => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64RemU => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64And => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64Or => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64Xor => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64Shl => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64ShrS => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64ShrU => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64Eq => stack = cmpop(stack, frames, .I64)?
+      decode.I64Ne => stack = cmpop(stack, frames, .I64)?
+      decode.I64LtS => stack = cmpop(stack, frames, .I64)?
+      decode.I64LtU => stack = cmpop(stack, frames, .I64)?
+      decode.I64GtS => stack = cmpop(stack, frames, .I64)?
+      decode.I64GtU => stack = cmpop(stack, frames, .I64)?
+      decode.I64LeS => stack = cmpop(stack, frames, .I64)?
+      decode.I64LeU => stack = cmpop(stack, frames, .I64)?
+      decode.I64GeS => stack = cmpop(stack, frames, .I64)?
+      decode.I64GeU => stack = cmpop(stack, frames, .I64)?
+      decode.I64Eqz => stack = unop(stack, frames, .I64, .I32)?
+      decode.F32Add => stack = binop(stack, frames, .F32, .F32)?
+      decode.F32Sub => stack = binop(stack, frames, .F32, .F32)?
+      decode.F32Mul => stack = binop(stack, frames, .F32, .F32)?
+      decode.F32Div => stack = binop(stack, frames, .F32, .F32)?
+      decode.F32Min => stack = binop(stack, frames, .F32, .F32)?
+      decode.F32Max => stack = binop(stack, frames, .F32, .F32)?
+      decode.F32Abs => stack = unop(stack, frames, .F32, .F32)?
+      decode.F32Neg => stack = unop(stack, frames, .F32, .F32)?
+      decode.F64Add => stack = binop(stack, frames, .F64, .F64)?
+      decode.F64Sub => stack = binop(stack, frames, .F64, .F64)?
+      decode.F64Mul => stack = binop(stack, frames, .F64, .F64)?
+      decode.F64Div => stack = binop(stack, frames, .F64, .F64)?
+      decode.F64Min => stack = binop(stack, frames, .F64, .F64)?
+      decode.F64Max => stack = binop(stack, frames, .F64, .F64)?
+      decode.F64Abs => stack = unop(stack, frames, .F64, .F64)?
+      decode.F64Neg => stack = unop(stack, frames, .F64, .F64)?
+      decode.I32WrapI64 => stack = unop(stack, frames, .I64, .I32)?
+      decode.I32TruncF32S => stack = unop(stack, frames, .F32, .I32)?
+      decode.I32TruncF32U => stack = unop(stack, frames, .F32, .I32)?
+      decode.I32TruncF64S => stack = unop(stack, frames, .F64, .I32)?
+      decode.I32TruncF64U => stack = unop(stack, frames, .F64, .I32)?
+      decode.I64ExtendI32S => stack = unop(stack, frames, .I32, .I64)?
+      decode.I64ExtendI32U => stack = unop(stack, frames, .I32, .I64)?
+      decode.I64TruncF32S => stack = unop(stack, frames, .F32, .I64)?
+      decode.I64TruncF32U => stack = unop(stack, frames, .F32, .I64)?
+      decode.I64TruncF64S => stack = unop(stack, frames, .F64, .I64)?
+      decode.I64TruncF64U => stack = unop(stack, frames, .F64, .I64)?
+      decode.F32ConvertI32S => stack = unop(stack, frames, .I32, .F32)?
+      decode.F32ConvertI32U => stack = unop(stack, frames, .I32, .F32)?
+      decode.F32ConvertI64S => stack = unop(stack, frames, .I64, .F32)?
+      decode.F32ConvertI64U => stack = unop(stack, frames, .I64, .F32)?
+      decode.F64ConvertI32S => stack = unop(stack, frames, .I32, .F64)?
+      decode.F64ConvertI32U => stack = unop(stack, frames, .I32, .F64)?
+      decode.F64ConvertI64S => stack = unop(stack, frames, .I64, .F64)?
+      decode.F64ConvertI64U => stack = unop(stack, frames, .I64, .F64)?
+      decode.F32DemoteF64 => stack = unop(stack, frames, .F64, .F32)?
+      decode.F64PromoteF32 => stack = unop(stack, frames, .F32, .F64)?
+      decode.I32ReinterpretF32 => stack = unop(stack, frames, .F32, .I32)?
+      decode.F32ReinterpretI32 => stack = unop(stack, frames, .I32, .F32)?
+      decode.I64ReinterpretF64 => stack = unop(stack, frames, .F64, .I64)?
+      decode.F64ReinterpretI64 => stack = unop(stack, frames, .I64, .F64)?
+      decode.I32Extend8S => stack = unop(stack, frames, .I32, .I32)?
+      decode.I32Extend16S => stack = unop(stack, frames, .I32, .I32)?
+      decode.I64Extend8S => stack = unop(stack, frames, .I64, .I64)?
+      decode.I64Extend16S => stack = unop(stack, frames, .I64, .I64)?
+      decode.I64Extend32S => stack = unop(stack, frames, .I64, .I64)?
       decode.MemorySize => {
         return Err(MemoryIndex(0)) when m.memories.is_empty()
         stack = push(stack, Known(.I32))
       }
       decode.MemoryGrow => {
         return Err(MemoryIndex(0)) when m.memories.is_empty()
-        stack = pop_expect(stack, .I32)?
+        stack = pop_expect(stack, frames, .I32)?
         stack = push(stack, Known(.I32))
       }
     }
@@ -432,51 +537,57 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
 
   return Err(MissingEnd) when ! frames.is_empty()
 
-  return Err(MissingEnd) when depth == 0
-
   Ok(())
-}
-
-pure expect_any_at(st: List[StackVal], idx: Int, want: decode.ValType) -> Bool {
-  return false when idx < 0 or idx >= st.len()
-  match st[idx] {
-    Unknown => true
-    Known(t) => t == want
-  }
 }
 
 pure validate_load(
   st: List[StackVal],
+  frames: List[ControlFrame],
   memories: List[decode.Memory],
   result: decode.ValType,
 ) -> Result[List[StackVal], ValidateError] {
   return Err(MemoryIndex(0)) when memories.is_empty()
-  unop(st, .I32, result)
+  unop(st, frames, .I32, result)
 }
 
 pure validate_store(
   st: List[StackVal],
+  frames: List[ControlFrame],
   memories: List[decode.Memory],
   value: decode.ValType,
 ) -> Result[List[StackVal], ValidateError] {
   return Err(MemoryIndex(0)) when memories.is_empty()
-  let address = pop_expect(st, value)?
-  pop_expect(address, .I32)
+  let address = pop_expect(st, frames, value)?
+  pop_expect(address, frames, .I32)
 }
 
-pure binop(st: List[StackVal], inp: decode.ValType, out: decode.ValType) -> Result[List[StackVal], ValidateError] {
-  let a = pop_expect(st, inp)?
-  let b = pop_expect(a, inp)?
+pure binop(
+  st: List[StackVal],
+  frames: List[ControlFrame],
+  inp: decode.ValType,
+  out: decode.ValType,
+) -> Result[List[StackVal], ValidateError] {
+  let a = pop_expect(st, frames, inp)?
+  let b = pop_expect(a, frames, inp)?
   Ok(push(b, Known(out)))
 }
 
-pure cmpop(st: List[StackVal], inp: decode.ValType) -> Result[List[StackVal], ValidateError] {
-  let a = pop_expect(st, inp)?
-  let b = pop_expect(a, inp)?
+pure cmpop(
+  st: List[StackVal],
+  frames: List[ControlFrame],
+  inp: decode.ValType,
+) -> Result[List[StackVal], ValidateError] {
+  let a = pop_expect(st, frames, inp)?
+  let b = pop_expect(a, frames, inp)?
   Ok(push(b, Known(.I32)))
 }
 
-pure unop(st: List[StackVal], inp: decode.ValType, out: decode.ValType) -> Result[List[StackVal], ValidateError] {
-  let a = pop_expect(st, inp)?
+pure unop(
+  st: List[StackVal],
+  frames: List[ControlFrame],
+  inp: decode.ValType,
+  out: decode.ValType,
+) -> Result[List[StackVal], ValidateError] {
+  let a = pop_expect(st, frames, inp)?
   Ok(push(a, Known(out)))
 }

@@ -24,9 +24,9 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
 | Module indices (types, funcs, bodies, exports, memory limits) | yes | done | `validate_add/sum/mem/div/spin` |
-| Stack-type discipline, control frames, block results | yes | partial | Five valid programs plus `tests/body_test.xsh`. `local.get/set/tee` resolve parameter and declared-local types; `select` checks the two operand types. Control-frame checks remain partial. |
-| Local/call/branch index checks | yes | partial | `unknown_local`, `unknown_local_set`, `unknown_local_tee`, `unknown_local_declared_bound`, `unknown_function`, `unknown_label` cover out-of-range operands. Function-label branches remain open. |
-| Negative validation cases | yes | partial | Missing operands, extra results, missing end, missing memory, wrong store types and local type mismatches/underflows. Bad type index remains open. |
+| Stack-type discipline, control frames, block results | yes | done | `tests/control_flow_test.xsh` covers block/loop/if/else frames, label and end types, exact frame heights, branch/return operand types and unreachable polymorphism; five valid programs plus `tests/body_test.xsh`. `local.get/set/tee` resolve parameter and declared-local types; `select` checks the two operand types and preserves the result type. |
+| Local/call/branch index checks | yes | done | `unknown_local`, `unknown_local_set`, `unknown_local_tee`, `unknown_local_declared_bound`, `unknown_function`, `unknown_label` cover out-of-range operands. Branches now include the implicit function label (`control_branch_to_function_label`, `control_branch_from_block_to_function_label`) and reject out-of-range depths (`control_branch_index_out_of_range`). |
+| Negative validation cases | yes | partial | Missing operands, extra results, missing end, missing memory, wrong store types and local type mismatches/underflows plus control-flow regressions: if without else, duplicate/stray else, stray end, extra block values, branch/return type and underflow errors, malformed block-type decode. Bad type index remains open. |
 
 Local validation resolves the function-type parameters first, then the body's
 declared locals. `local.get` pushes that concrete value type, `local.set`
@@ -35,9 +35,18 @@ three still reject out-of-range indices. Positive and negative cases live in
 `tests/body_test.xsh` (`local_get_*`, `local_set_*`, `local_tee_*`,
 `local_param_and_declared_indices`, `unknown_local_set/tee/declared_bound`).
 
-The validator checks function results in declaration order. Branch target
-types, implicit function labels, unreachable polymorphism and return
-operand types remain open. The interpreter preserves tagged values through
+The validator models an implicit function frame plus block, loop and if
+frames. Each frame carries its entry height, label types and end result
+types; loop labels take no operands while block and if labels take their
+result type. Branch and return operands are checked against target label
+types, `if` requires an `else` arm when the block type has a result, `else`
+must belong to an `if` and may appear once, extra values inside a block are
+rejected, and trailing instructions after the function's final `end` are
+rejected. `unreachable` makes the current frame polymorphic down to its
+height, so unreachable operand pops succeed while concrete pushed values are
+still checked. Malformed end/else placement returns `UnbalancedBlock` or
+`MissingEnd`; branch arity/type errors return `BrIndex`, `StackUnderflow` or
+`StackTypeMismatch`. The interpreter preserves tagged values through
 local writes and selects the first operand for a nonzero condition.
 For the `select_and_locals_preserve_i64` case, build target `wasm-interp`
 and compile the following with `wat2wasm`. Run `wasm-interp choose.wasm
@@ -52,6 +61,71 @@ and compile the following with `wat2wasm`. Run `wasm-interp choose.wasm
   (func (export "zero") (result i64) i32.const 0 call $choose)
   (func (export "one") (result i64) i32.const 1 call $choose))
 ```
+
+### Structured control-flow WAT differential vectors (bounded)
+
+Each vector below mirrors a native regression in
+`tests/control_flow_test.xsh` and stays within opcodes the scoped core decodes
+and validates: i32/i64 constants, integer arithmetic and comparisons, drop,
+select, local.get, call, block/loop/if/else/br/br_if/return/unreachable, and
+linear memory. Compare each with the pinned WABT build using
+`wat2wasm --no-check case.wat -o case.wasm` followed by
+`wasm-validate case.wasm`: valid vectors must exit 0 and invalid vectors must
+exit nonzero. The lane worktree at this revision did not have the WABT
+binaries available, so this is the bounded differential input for the
+parent/coordinator WABT comparison; no WABT result is claimed here.
+
+Valid (20)
+
+- `(module (func (result i32) block (result i32) i32.const 7 end))`
+- `(module (func (result i32) i32.const 1 if (result i32) i32.const 2 else i32.const 3 end))`
+- `(module (func i32.const 1 if nop end))`
+- `(module (func (param i32) (result i32) local.get 0 if (result i32) block (result i32) i32.const 1 end else i32.const 2 end))`
+- `(module (func (result i32) block (result i32) i32.const 1 br 0 i32.const 2 end))`
+- `(module (func (result i32) block (result i32) i32.const 5 i32.const 1 br_if 0 end))`
+- `(module (func (result i32) loop (result i32) br 0 end))`
+- `(module (func (result i32) i32.const 1 br 0))`
+- `(module (func (result i32) block i32.const 4 br 1 end i32.const 0))`
+- `(module (func (result i32) block (result i32) loop i32.const 9 br 1 end i32.const 0 end))`
+- `(module (func (result i32) i32.const 1 return))`
+- `(module (func (result i32) unreachable))`
+- `(module (func (result i32) unreachable i32.add i64.const 1 drop))`
+- `(module (func (result i32) unreachable select))`
+- `(module (func (result i32) block (result i32) unreachable end))`
+- `(module (func (result i32) i32.const 1 if (result i32) i32.const 2 br 1 else i32.const 3 end))`
+- `(module (func (result i64) block (result i64) i64.const 1 i64.const 2 i32.const 0 select end))`
+- `(module (memory 1) (func (result i32) block (result i32) i32.const 0 i32.load end))`
+- `(module (memory 1) (func (result i32) block (result i32) i32.const 0 i64.const 1 i64.store i32.const 5 end))`
+- `(module (func $f (result i32) i32.const 7) (func (result i32) block (result i32) call $f end))`
+
+Invalid (21)
+
+- `(module (func (result i32) i32.const 1 if (result i32) i32.const 2 end))`
+- `(module (func (result i32) i32.const 1 if (result i32) unreachable end))`
+- `(module (func (result i32) i32.const 1 if (result i32) i64.const 2 else i32.const 3 end))`
+- `(module (func (result i32) i32.const 1 if (result i32) i32.const 2 else i64.const 3 end))`
+- `(module (func (result i32) i64.const 1 if (result i32) i32.const 2 else i32.const 3 end))`
+- `(module (func (result i32) block (result i32) i32.const 1 i32.const 2 end))`
+- `(module (func (result i32) block (result i32) i64.const 1 end))`
+- `(module (func (result i32) block (result i32) end))`
+- `(module (func (result i32) loop (result i32) i64.const 1 end))`
+- `(module (func (result i32) block (result i32) br 0 end))`
+- `(module (func (result i32) block (result i32) i64.const 1 br 0 end))`
+- `(module (func block br 2 end))`
+- `(module (func (param i64) block local.get 0 br_if 0 end))`
+- `(module (func (result i32) block (result i32) i32.const 1 br_if 0 drop i32.const 2 end))`
+- `(module (func (result i32) i64.const 1 return))`
+- `(module (func (result i32) return))`
+- `(module (func (result i32) br 0))`
+- `(module (func (result i32) nop))`
+- `(module (func $f (result i32) i32.const 7) (func (result i64) block (result i64) call $f end))`
+- `(module (memory 1) (func (result i64) block (result i64) i32.const 0 i32.load end))`
+- `(module (memory 1) (func (result i32) block (result i32) i32.const 0 i32.const 1 i64.store i32.const 5 end))`
+
+Structural malformed cases that WAT syntax cannot express cleanly are covered
+natively in `tests/control_flow_test.xsh`: missing end, stray end after the
+function end, `else` without `if`, duplicate `else`, and an invalid block-type
+byte.
 
 Pinned `wat2wasm --no-check` followed by `wasm-validate` agreed on all
 15 local cases below. Seven passed and eight failed.
