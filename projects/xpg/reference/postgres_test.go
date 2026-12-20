@@ -76,3 +76,67 @@ func TestSimpleQuery(t *testing.T) {
 		t.Fatalf("unexpected recovery result %+v", rows)
 	}
 }
+
+func TestExtendedParameterBinding(t *testing.T) {
+	port, err := strconv.ParseUint(os.Getenv("XPG_TEST_PORT"), 10, 16)
+	if err != nil || port == 0 {
+		t.Fatal("set XPG_TEST_PORT to the disposable server port")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	conn, err := pgconn.Connect(ctx, fmt.Sprintf("host=127.0.0.1 port=%d user=xpg dbname=postgres sslmode=disable", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := conn.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	execParams := func(sql string, params [][]byte) *pgconn.Result {
+		t.Helper()
+		result := conn.ExecParams(ctx, sql, params, nil, nil, nil).Read()
+		if result.Err != nil {
+			t.Fatalf("%q returned error %v", sql, result.Err)
+		}
+		return result
+	}
+
+	quote := []byte("O'Brien \"double\" café; DROP TABLE items --")
+	quoted := execParams("SELECT $1::text AS value", [][]byte{quote})
+	if quoted.CommandTag.String() != "SELECT 1" || len(quoted.Rows) != 1 ||
+		len(quoted.FieldDescriptions) != 1 || quoted.FieldDescriptions[0].Name != "value" ||
+		quoted.FieldDescriptions[0].DataTypeOID != 25 || string(quoted.Rows[0][0]) != string(quote) {
+		t.Fatalf("unexpected bound quote result %+v", quoted)
+	}
+
+	nulls := execParams("SELECT $1::text AS value, $2::text AS second", [][]byte{nil, []byte("")})
+	if nulls.CommandTag.String() != "SELECT 1" || len(nulls.Rows) != 1 || len(nulls.Rows[0]) != 2 ||
+		nulls.Rows[0][0] != nil || nulls.Rows[0][1] == nil || len(nulls.Rows[0][1]) != 0 ||
+		nulls.FieldDescriptions[0].Name != "value" || nulls.FieldDescriptions[1].Name != "second" ||
+		nulls.FieldDescriptions[0].DataTypeOID != 25 || nulls.FieldDescriptions[1].DataTypeOID != 25 {
+		t.Fatalf("unexpected bound NULL/empty result %+v", nulls)
+	}
+
+	typedBad := conn.ExecParams(ctx, "SELECT $1::int AS value", [][]byte{[]byte("not-an-int")}, nil, nil, nil).Read()
+	var pgErr *pgconn.PgError
+	if !errors.As(typedBad.Err, &pgErr) || pgErr.Code != "22P02" {
+		t.Fatalf("typed bad parameter error %v, want SQLSTATE 22P02", typedBad.Err)
+	}
+
+	typedOK := execParams("SELECT $1::int AS value", [][]byte{[]byte("42")})
+	if typedOK.CommandTag.String() != "SELECT 1" || len(typedOK.Rows) != 1 ||
+		typedOK.FieldDescriptions[0].Name != "value" || typedOK.FieldDescriptions[0].DataTypeOID != 23 ||
+		string(typedOK.Rows[0][0]) != "42" {
+		t.Fatalf("unexpected typed result %+v", typedOK)
+	}
+	typedNull := execParams("SELECT $1::int AS value", [][]byte{nil})
+	if len(typedNull.Rows) != 1 || typedNull.Rows[0][0] != nil || typedNull.FieldDescriptions[0].DataTypeOID != 23 {
+		t.Fatalf("unexpected typed NULL result %+v", typedNull)
+	}
+
+	reused, err := conn.Exec(ctx, "SELECT 3").ReadAll()
+	if err != nil || len(reused) != 1 || len(reused[0].Rows) != 1 || string(reused[0].Rows[0][0]) != "3" {
+		t.Fatalf("connection reuse after typed error: results %+v, error %v", reused, err)
+	}
+}

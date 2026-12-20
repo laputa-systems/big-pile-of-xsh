@@ -18,3 +18,19 @@ test strict_ready_status {
   assert pg.status_char(b"X") is Err(_)
   assert pg.status_char(b"IT") is Err(_)
 }
+
+test extended_message_encoding {
+  assert pg.parse_message("SELECT 1")?.hex() == "50000000100053454c4543542031000000"
+  assert pg.parse_message("SELECT $1::text AS value")?.hex() == "50000000200053454c4543542024313a3a746578742041532076616c7565000000"
+  assert pg.bind_message([null])?.hex() == "4200000010000000000001ffffffff0000"
+  assert pg.bind_message(["a"])?.hex() == "420000001100000000000100000001610000"
+  assert pg.bind_message([""])?.hex() == "4200000010000000000001000000000000"
+  assert pg.describe_portal_message()?.hex() == "44000000065000"
+  assert pg.execute_message(2)?.hex() == "45000000090000000002"
+  assert pg.sync_message()?.hex() == "5300000004"
+  assert pg.i32_signed_bytes(-1)?.hex() == "ffffffff"
+  assert pg.i32_signed_bytes(-2147483648)?.hex() == "80000000"
+  assert pg.i32_signed_bytes(2147483648) is Err(_)
+  assert pg.execute_message(-1) is Err(_)
+  assert pg.execute_message(2147483648) is Err(_)
+}

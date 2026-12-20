@@ -2,7 +2,9 @@
 ##! Native XSH client for the PostgreSQL frontend/backend protocol
 ##! (protocol version 3.0). L1 slice: startup handshake without
 ##! authentication, simple Query, text-format results, error
-##! propagation, and clean Terminate.
+##! propagation, and clean Terminate. L2 slice: one bounded unnamed
+##! extended query (Parse, Bind, Describe portal, Execute, Sync)
+##! with nullable UTF-8 text parameters.
 ##!
 ##! The wire codec is byte-level and does not depend on a live
 ##! server. `PgError` is the only error family this module raises;
@@ -76,6 +78,10 @@ export type WireMessage = {kind: Str, body: Bytes}
 ## QueryOutcome (public).
 export type QueryOutcome = {conn: PgConn, result: QueryResult}
 
+## Bounded extended-query outcome. `suspended` is true when Execute hit
+## `max_rows` and the server replied PortalSuspended instead of CommandComplete.
+export type ExtendedOutcome = {conn: PgConn, result: QueryResult, suspended: Bool}
+
 ## The protocol version this client speaks.
 export const PROTOCOL_MAJOR = 3
 
@@ -87,6 +93,9 @@ export const LOOPBACK_HOST = "127.0.0.1"
 
 ## The default PostgreSQL port, used only as a fallback in tests.
 export const DEFAULT_PORT = 5432
+
+## Upper bound on rows requested from one bounded extended query.
+export const MAX_EXTENDED_ROWS = 1024
 
 ## The int4 Oid for `int4`.
 export const OID_INT4 = 23
@@ -153,6 +162,16 @@ export pure i32_bytes(value: Int) -> Result[Bytes, PgError] {
   } else {
     fail .Protocol(f"could not pack i32 {value}")
   }
+}
+
+## Signed Int32 wire bytes (two's complement), for -1 NULL lengths.
+export pure i32_signed_bytes(value: Int) -> Result[Bytes, PgError] {
+  if value < -2147483648 or value > 2147483647 {
+    fail .Protocol(f"signed i32 value out of range: {value}")
+  }
+
+  return i32_bytes(value + 4294967296) when value < 0
+  i32_bytes(value)
 }
 
 ## i16_bytes (public).
@@ -259,6 +278,53 @@ export pure startup_message(user: Str, database: Str) -> Result[Bytes, PgError] 
 ## query_message (public).
 export pure query_message(sql: Str) -> Result[Bytes, PgError] {
   framed_message("Q", bytes.concat([text_bytes(sql)?, zero_byte()?]))
+}
+
+## Parse message for an unnamed statement with server-inferred parameter types.
+export pure parse_message(sql: Str) -> Result[Bytes, PgError] {
+  let payload = bytes.concat([zero_byte()?, text_bytes(sql)?, zero_byte()?, i16_bytes(0)?])
+  framed_message("P", payload)
+}
+
+## Bind message for the unnamed portal and statement. All parameters and
+## result columns use text format; null entries are wire NULLs (-1 length).
+export pure bind_message(params: List[Str?]) -> Result[Bytes, PgError] {
+  let parts = collect {
+    yield @[zero_byte()?, zero_byte()?]
+    yield @[i16_bytes(0)?, i16_bytes(params.len())?]
+    for param in params {
+      match param {
+        null => yield i32_signed_bytes(-1)?
+        value => {
+          let text = value ?? ""
+          let encoded = text_bytes(text)?
+          yield @[i32_signed_bytes(encoded.len())?, encoded]
+        }
+      }
+    }
+
+    yield i16_bytes(0)?
+  }
+  framed_message("B", bytes.concat(parts))
+}
+
+## Describe message for the unnamed portal ('P').
+export pure describe_portal_message() -> Result[Bytes, PgError] {
+  framed_message("D", bytes.concat([one_byte(80)?, zero_byte()?]))
+}
+
+## Execute message for an unnamed portal with a maximum row count.
+export pure execute_message(max_rows: Int) -> Result[Bytes, PgError] {
+  if max_rows < 0 or max_rows > 2147483647 {
+    fail .Protocol(f"Execute max_rows out of range: {max_rows}")
+  }
+
+  framed_message("E", bytes.concat([zero_byte()?, i32_bytes(max_rows)?]))
+}
+
+## Sync message (empty body).
+export pure sync_message() -> Result[Bytes, PgError] {
+  framed_message("S", b"")
 }
 
 ## terminate_message (public).
@@ -483,6 +549,16 @@ export proc read_message(conn: PgConn) -> Result[WireMessage, PgError] {
   Ok({kind: utf8_of(one_byte(kind_byte)?)?, body: body})
 }
 
+# Drain backend messages after ErrorResponse until ReadyForQuery. Returns
+# the ReadyForQuery transaction status without changing the caller's conn.
+proc drain_to_ready(conn: PgConn) -> Result[TransactionStatus, PgError] {
+  loop {
+    let msg = read_message(conn)?
+    return status_char(msg.body) when msg.kind == "Z"
+    fail .Protocol("unexpected response after server error") unless msg.kind in ["N", "S", "A"]
+  }
+}
+
 ## connect (public).
 export proc connect(host: Str, port: Int, user: Str, database: Str) -> Result[PgConn, PgError] {
   let connect_result = net.connect(host, port)
@@ -563,15 +639,8 @@ export proc query_all(conn: PgConn, sql: Str) -> Result[BatchOutcome, PgError] {
       }
       "E" => {
         let pending_error = parse_error_response(msg.body)?
-        loop {
-          let drain = read_message(working)?
-          if drain.kind == "Z" {
-            let _ = status_char(drain.body)?
-            return Err(pending_error)
-          }
-
-          fail .Protocol("unexpected response after server error") unless drain.kind in ["N", "S", "A"]
-        }
+        let _ = drain_to_ready(working)?
+        return Err(pending_error)
       }
       "R" => let _ = parse_authentication(msg.body)?
       "I" => {}
@@ -597,6 +666,69 @@ export proc query(conn: PgConn, sql: Str) -> Result[QueryOutcome, PgError] {
   }
 
   Ok({conn: batch.conn, result: batch.results[0]})
+}
+
+## Run one bounded unnamed extended query (Parse, Bind, Describe portal,
+## Execute, Sync) with nullable UTF-8 text parameters. `max_rows` must be
+## 1..MAX_EXTENDED_ROWS. Reaching the bound returns `suspended: true` after
+## Sync; server errors drain through ReadyForQuery before returning Err.
+export proc query_params(
+  conn: PgConn,
+  sql: Str,
+  params: List[Str?],
+  max_rows: Int,
+) -> Result[ExtendedOutcome, PgError] {
+  fail .Closed("connection is closed") when conn.closed
+  if max_rows < 1 or max_rows > MAX_EXTENDED_ROWS {
+    fail .Protocol(f"max_rows must be between 1 and {MAX_EXTENDED_ROWS}")
+  }
+
+  var working = conn
+  let messages = [
+    parse_message(sql)?,
+    bind_message(params)?,
+    describe_portal_message()?,
+    execute_message(max_rows)?,
+    sync_message()?,
+  ]
+  send_all(working, bytes.concat(messages))
+  var columns: List[Column] = []
+  var rows: List[Row] = []
+  var command_tag = ""
+  var suspended = false
+  loop {
+    let msg = read_message(working)?
+    match msg.kind {
+      "1" | "2" | "3" | "t" => {}
+      "n" => columns = []
+      "T" => columns = parse_row_description(msg.body)?
+      "D" => {
+        let row = parse_data_row(msg.body, columns.len())?
+        rows += [row]
+      }
+      "C" => {
+        let tag_parsed = cstr_at(msg.body, 0)?
+        command_tag = tag_parsed.value
+      }
+      "s" => suspended = true
+      "I" => {}
+      "E" => {
+        let pending_error = parse_error_response(msg.body)?
+        let _ = drain_to_ready(working)?
+        return Err(pending_error)
+      }
+      "R" => let _ = parse_authentication(msg.body)?
+      "Z" => {
+        working.transaction_status = status_char(msg.body)?
+        let result = QueryResult(command_tag:, columns:, rows:)
+        return Ok(ExtendedOutcome(conn: working, result:, suspended:))
+      }
+      "N" | "S" | "A" => {}
+      "G" => fail .Protocol("unexpected CopyIn response to extended query")
+      "H" => fail .Protocol("unexpected CopyOut response to extended query")
+      else => fail .Protocol(f"unexpected message {msg.kind} during extended query")
+    }
+  }
 }
 
 ## close (public).

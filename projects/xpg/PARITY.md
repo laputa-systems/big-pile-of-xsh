@@ -1,6 +1,6 @@
 # xpg parity ledger
 
-Frozen at L0/L1, 2026-12-20. Pins in `reference.lock.json`.
+Frozen at L0/L1 plus the bounded L2 extended-query slice, 2026-12-20. Pins in `reference.lock.json`.
 The 16.16 run covered startup, simple queries, NULL and syntax-error
 recovery. The expanded tests below use the locked 20devel build and pgx.
 The mock backend shares no code with the client.
@@ -70,19 +70,52 @@ packet regression also runs in the ordinary `xsh ../../dev/test.xsh` suite.
 | Cleartext / MD5 password auth | NOT IMPLEMENTED | `PgError.Auth` boundary; no password primitive needed for MD5 hash (see FEEDBACK) |
 | SCRAM-SHA-256 | NOT IMPLEMENTED | No PBKDF2 / client TLS primitives in XSH (FEEDBACK) |
 | TLS (`SSLRequest`) | NOT IMPLEMENTED | No TLS-client API on `TcpConnection` (server-side `tls_accept` only) |
-| Extended query protocol | NOT IMPLEMENTED | L2 |
+| Extended query protocol beyond the bounded unnamed text slice above | NOT IMPLEMENTED | Named/prepared statements, portal resume/Close and binary formats; see L2 denominator |
 | Binary result formats | NOT IMPLEMENTED | Text only in L1 |
 | Transactions (BEGIN/COMMIT/ROLLBACK control) | NOT IMPLEMENTED | BEGIN and ROLLBACK exercised via simple SQL, no transaction API |
 | COPY, notices-as-events, cancellation, pooling | NOT IMPLEMENTED | L2/L3 |
 
-## L2 denominator (not started)
+## Bounded extended-query slice (2026-12-20)
 
-Parse/Bind/Execute/Sync, prepared statements, parameter binding
-without interpolation, binary/text results, NULLs, arrays,
-date/time/numeric/UUID/JSON, transactions + rollback, notices,
-cancellation, COPY in/out, bounded streaming, minimal pooling
-with health/reset semantics. Each needs an explicit disposition
-before being marked done; none is silently claimed.
+`pg.query_params` implements one unnamed extended-query exchange:
+Parse (zero parameter type OIDs, server-inferred), Bind (text formats,
+nullable UTF-8 text parameters), Describe portal, Execute with a
+`1..MAX_EXTENDED_ROWS` row bound, and Sync. A PortalSuspended reply
+returns `suspended: true` with the partial rows and no command tag;
+Sync completes to ReadyForQuery. ErrorResponse drains through
+ReadyForQuery before `PgError.Server` is returned.
+
+Native mock evidence (`tests/integration.xsh`, `tests/row_test.xsh`):
+
+- `extended_message_encoding` checks exact Parse/Bind/Describe/Execute/Sync bytes, NULL `-1` length and signed Int32 bounds.
+- `extended_bound_quotes` binds single/double quotes, UTF-8 and SQL-like text literally.
+- `extended_null_and_empty_parameters` distinguishes NULL, empty text and multiple parameters.
+- `extended_typed_error_then_reuse` gets SQLSTATE 22P02 for an invalid int4 text parameter and reuses the connection for typed and text extended queries plus a simple query.
+- `extended_parse_error_then_reuse` drains a Parse-time 42601 and reuses the connection.
+- `extended_bounded_execute_suspends_and_recovers` observes PortalSuspended at `max_rows`, then a complete Execute and simple query after Sync.
+- `extended_max_rows_guard` rejects `0` and over-limit row bounds before I/O.
+
+`tests/postgres_check.xsh` and
+`reference/postgres_test.go::TestExtendedParameterBinding` now also
+cover bound quotes, NULL/empty text, typed 22P02 error then reuse, and
+the bounded portal check against the pinned server. Those real-server
+additions have not been run in this worktree; the mock suite is the
+passed native evidence here.
+
+## L2 denominator (partial)
+
+| Feature | Status | Evidence |
+| --- | --- | --- |
+| Bounded unnamed Parse/Bind/Describe portal/Execute/Sync with nullable text parameters | PASS (mock); real-server checks extended, pending rerun | `extended_*` tests in `tests/integration.xsh` and `tests/row_test.xsh` |
+| Named/prepared statements and statement reuse | NOT IMPLEMENTED | Unnamed statement/portal only; Parse always sends an empty name |
+| Resumable portals after PortalSuspended and Close | NOT IMPLEMENTED | `suspended` is reported after Sync; no resume or Close message |
+| Binary parameter or result formats | NOT IMPLEMENTED | Bind sends text format codes only; RowDescription tests assert text |
+| Arrays, date/time/numeric/UUID/JSON typed codecs | NOT IMPLEMENTED | Text converters cover int/bool/float only |
+| Transactions and rollback API | NOT IMPLEMENTED | BEGIN/ROLLBACK issued as simple SQL; status observed only |
+| Notices as events, cancellation, COPY in/out, pooling | NOT IMPLEMENTED | L2/L3 |
+
+Each remaining item needs an explicit disposition before being marked
+done; none is silently claimed.
 
 ## Denominator changes
 
@@ -91,3 +124,8 @@ before being marked done; none is silently claimed.
 - 2026-12-20 (L1): `error_then_recover` required draining the
   post-error `ReadyForQuery`; this was a client bug found by
   the mock, fixed in `pg.xsh::query`. No denominator change.
+- 2026-12-20 (L2 slice): bounded unnamed extended query with
+  nullable text parameter binding (Parse, Bind, Describe portal,
+  Execute with `max_rows`, Sync), PortalSuspended reporting and
+  ReadyForQuery error recovery. Named/prepared statements, portal
+  resume/Close, binary formats and other L2 items remain excluded.

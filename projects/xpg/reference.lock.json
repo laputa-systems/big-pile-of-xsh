@@ -47,7 +47,7 @@
   ],
   "fixtures": {
     "mock_server": "projects/xpg/src/mock_server.xsh",
-    "data": "Synthetic only: SELECT 1 / typed rows / items table / NULL / 1.5-true-hello / pg_backend_pid()=424242 / ErrorResponse 42601 / MD5 sentinel.",
+    "data": "Synthetic only: SELECT 1 / typed rows / items table / NULL / 1.5-true-hello / pg_backend_pid()=424242 / ErrorResponse 42601 / MD5 sentinel; extended templates $1::text (with optional AS value or first/second), $1::int (22P02 on invalid text) and generate_series(1,5) for bounded PortalSuspended.",
     "transport": "Loopback 127.0.0.1, ephemeral port 0, port file in per-test temp dir."
   }
 }
