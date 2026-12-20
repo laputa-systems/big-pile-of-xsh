@@ -9,7 +9,7 @@
     "commit": "c85a50a9dfb5eb930cf9a28ae26b36ce17d089a9",
     "archive": "https://codeload.github.com/libical/libical/tar.gz/c85a50a9dfb5eb930cf9a28ae26b36ce17d089a9",
     "sha256": "ae0f4472f5b0607d4309594fdd9a94227e2e6015ba0ccc34cb5599010bd7ee9f",
-    "status": "C library built locally; 11 content-line round trips, 5 malformed rejections, and 9 synthetic recurrence cases (33 occurrences) matched"
+    "status": "C library built locally; 11 content-line round trips, 5 malformed rejections, and 18 synthetic recurrence cases (67 occurrences) matched"
   },
   "tzdata": {
     "status": "Not selected; named-zone and tzdata qualification remains open; the recurrence reference uses an explicit synthetic VTIMEZONE"
