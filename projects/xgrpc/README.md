@@ -10,12 +10,14 @@ see `PARITY.md` for the frozen denominator and explicit gaps.
 - `src/xgrpc/wire.xsh` — varint, tags, fixed32/64, length-delimited fields,
   zigzag, signed/unsigned reinterpretation, float packing.
 - `src/xgrpc/message.xsh` — schema-driven typed encode/decode:
-  all scalar kinds, nested (as opaque payloads), repeated/packed,
-  enums, unknown-field preservation, last-value scalar decoding and opaque nested message merging.
+  all scalar kinds, nested (as opaque payloads), repeated/packed (varint
+  and fixed-width), enums, unknown-field preservation, last-value scalar
+  decoding and opaque nested message merging.
 - `src/xgrpc/frame.xsh` — gRPC message framing (1-byte flag + 4-byte
   big-endian length) and HTTP/2 9-byte frame headers.
-- `tests/` — 31 tests: golden vectors from the Go protobuf oracle,
-  roundtrips, packed/unpacked equivalence, negative cases.
+- `tests/` — 35 tests: golden vectors from the Go protobuf oracle,
+  roundtrips, packed/unpacked equivalence, packed fixed-width goldens and
+  malformed lengths, negative cases.
 - `reference.lock.json` — pins and golden-oracle provenance.
 - `PARITY.md` — parity ledger. `FEEDBACK.md` — XSH deficiencies found.
 
@@ -24,7 +26,7 @@ see `PARITY.md` for the frozen denominator and explicit gaps.
 ```sh
 cd projects/xgrpc
 ../../.tools/xsht check .        # clean
-../../.tools/xsht test           # 31 passed
+../../.tools/xsht test           # 35 passed
 ```
 
 ## Design notes
