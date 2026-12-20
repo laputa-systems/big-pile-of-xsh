@@ -699,14 +699,9 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       }
       decode.Drop => stack = pop_val(stack).stack
       decode.Select => {
-        let c = pop_val(stack)
-        let v1 = pop_val(c.stack)
-        let v2 = pop_val(v1.stack)
-        if c.value != 0 {
-          stack = v2.stack + [stack_value(v1.value, .I32)]
-        } else {
-          stack = v2.stack + [stack_value(v2.value, .I32)]
-        }
+        return trap_result(Unreachable) when stack.len() < 3
+        let chosen = if bits_of(stack[-1]) != 0 { stack[-3] } else { stack[-2] }
+        stack = stack[..stack.len() - 3] + [chosen]
       }
       decode.LocalGet(idx) => {
         let local_idx = idx
@@ -716,14 +711,15 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       decode.LocalSet(idx) => {
         let local_idx = idx
         if local_idx < 0 or local_idx >= locals.len() { return trap_result(BadLocalIndex(local_idx)) }
-        let popped = pop_val(stack)
-        locals[local_idx] = stack_value(popped.value, .I32)
-        stack = popped.stack
+        return trap_result(Unreachable) when stack.is_empty()
+        locals[local_idx] = stack[-1]
+        stack = stack[..stack.len() - 1]
       }
       decode.LocalTee(idx) => {
         let local_idx = idx
         if local_idx < 0 or local_idx >= locals.len() { return trap_result(BadLocalIndex(local_idx)) }
-        locals[local_idx] = stack_value(bits_of(stack[-1]), .I32)
+        return trap_result(Unreachable) when stack.is_empty()
+        locals[local_idx] = stack[-1]
       }
       decode.GlobalGet(_) => return trap_result(Unsupported(35))
       decode.GlobalSet(_) => return trap_result(Unsupported(36))

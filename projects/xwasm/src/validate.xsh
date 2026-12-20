@@ -146,14 +146,6 @@ pure pop_any(st: List[StackVal]) -> Result[List[StackVal], ValidateError] {
   if st.is_empty() { Err(StackUnderflow) } else { Ok(drop_last(st)) }
 }
 
-pure expect_any(st: List[StackVal], want: decode.ValType) -> Bool {
-  return false when st.is_empty()
-  match st[-1] {
-    Unknown => true
-    Known(t) => t == want
-  }
-}
-
 pure block_result(bt: decode.BlockType) -> List[decode.ValType] {
   match bt {
     decode.Empty => []
@@ -203,7 +195,7 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
 
           var r: Int = 0
           while r < want.len() {
-            guard expect_any(stack, want[r]) else { return Err(StackTypeMismatch) }
+            guard expect_any_at(stack, r, want[r]) else { return Err(StackTypeMismatch) }
             r = r + 1
           }
 
@@ -274,9 +266,13 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
       decode.Drop => stack = pop_any(stack)?
       decode.Select => {
         stack = pop_expect(stack, .I32)?
-        stack = pop_any(stack)?
-        stack = pop_any(stack)?
-        stack = push(stack, Unknown)
+        return Err(StackUnderflow) when stack.len() < 2
+        return Err(StackTypeMismatch) when stack[-1] != stack[-2]
+        if let Known(t) = stack[-1] {
+          return Err(StackTypeMismatch) when t == .FuncRef or t == .ExternRef
+        }
+
+        stack = drop_last(stack)
       }
       decode.LocalGet(idx) => {
         let local_idx = idx

@@ -457,3 +457,31 @@ test validate_spin {
     assert false
   }
 }
+
+test select_and_locals_preserve_i64 {
+  let code: List[decode.Instr] = [
+    .I64Const(4294967297),
+    .LocalSet(1),
+    .LocalGet(1),
+    .I64Const(-4294967298),
+    .LocalGet(0),
+    .Select,
+    .LocalTee(1),
+    .Drop,
+    .LocalGet(1),
+    .End,
+  ]
+  let m = decode.WasmModule(
+    types: [{params: [.I32], results: [.I64]}],
+    func_types: [0],
+    memories: [],
+    exports: [{name: "choose", kind: .Func, index: 0}],
+    bodies: [{locals: [.I64], instrs: code}],
+  )
+  if let Ok(inst) = interp.instantiate(m) {
+    assert interp.call(inst, "choose", [.I32(0)], 100).values == [interp.I64(-4294967298)]
+    assert interp.call(inst, "choose", [.I32(1)], 100).values == [interp.I64(4294967297)]
+  } else {
+    test.fail("valid i64 local module rejected")
+  }
+}

@@ -174,3 +174,19 @@ test load_without_memory {
   let arg = decode.MemArg(align: 2, offset: 0)
   assert check_body([.I32Const(0), .I32Load(arg), .Drop, .End]) is Err(.MemoryIndex(0))
 }
+
+test select_operands_must_match {
+  assert check_body([.I32Const(1), .I64Const(2), .I32Const(0), .Select, .Drop, .End]) is Err(.StackTypeMismatch)
+}
+
+test select_result_retains_type {
+  let code: List[decode.Instr] = [.I64Const(1), .I64Const(2), .I32Const(0), .Select, .End]
+  assert check_typed_body([], [.I64], [], code) is Ok(_)
+  assert check_typed_body([], [.I32], [], code) is Err(.StackTypeMismatch)
+}
+
+test ordered_results {
+  let code: List[decode.Instr] = [.I32Const(1), .I64Const(2), .End]
+  assert check_typed_body([], [.I32, .I64], [], code) is Ok(_)
+  assert check_typed_body([], [.I64, .I64], [], code) is Err(.StackTypeMismatch)
+}

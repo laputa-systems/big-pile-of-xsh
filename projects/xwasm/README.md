@@ -16,7 +16,7 @@ multi-memory, tables, globals, WASI, or float arithmetic execution
   (integer/memory/control/call/trap subset).
 - `src/encode.xsh` — module re-encoder (decode→encode round-trip).
 - `src/main.xsh` — inspector CLI: decode + validate + summarize.
-- `tests/` — 72 tests (`xsht test`).
+- `tests/` — 76 tests (`xsht test`).
 - `fixtures/` — five hand-assembled modules and two pinned WABT outputs.
 
 ## Running
@@ -50,11 +50,11 @@ and expected results were computed by hand:
 The interpreter never reads the host filesystem or network, takes no
 imports, caps call depth at 64 and caps memory at 1024 pages. Inputs
 are bounded (fuel, depth, page cap); untrusted modules are not
-executed by any test — only the five hand-authored fixtures.
+executed by any test — only controlled fixtures and synthetic instructions.
 
 ## Status
 
 The two official memory-limit fixtures match the pinned WABT validator.
-The store and local type-validation cases are ready for coordinator
-WABT comparison; broader corpus coverage and wasm-tools checks remain
+Pinned WABT also agrees on store and local validation and both i64 select outcomes.
+Broader corpus coverage and wasm-tools checks remain
 open in `PARITY.md`.

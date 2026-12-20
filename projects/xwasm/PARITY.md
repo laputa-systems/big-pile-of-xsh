@@ -24,7 +24,7 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
 | Module indices (types, funcs, bodies, exports, memory limits) | yes | done | `validate_add/sum/mem/div/spin` |
-| Stack-type discipline, control frames, block results | yes | partial | Five valid programs plus `tests/body_test.xsh`. `local.get/set/tee` resolve parameter and declared-local types; `select` still pushes `Unknown` and control-frame checks remain partial. |
+| Stack-type discipline, control frames, block results | yes | partial | Five valid programs plus `tests/body_test.xsh`. `local.get/set/tee` resolve parameter and declared-local types; `select` checks the two operand types. Control-frame checks remain partial. |
 | Local/call/branch index checks | yes | partial | `unknown_local`, `unknown_local_set`, `unknown_local_tee`, `unknown_local_declared_bound`, `unknown_function`, `unknown_label` cover out-of-range operands. Function-label branches remain open. |
 | Negative validation cases | yes | partial | Missing operands, extra results, missing end, missing memory, wrong store types and local type mismatches/underflows. Bad type index remains open. |
 
@@ -35,19 +35,28 @@ three still reject out-of-range indices. Positive and negative cases live in
 `tests/body_test.xsh` (`local_get_*`, `local_set_*`, `local_tee_*`,
 `local_param_and_declared_indices`, `unknown_local_set/tee/declared_bound`).
 
-Remaining validator limitations, unchanged by this slice: `select` still
-pushes `Unknown` regardless of operand types; `br`/`br_if` check label bounds
-and stack height but not target result types, and `br` clears the stack
-without unreachable polymorphism; `return` checks result count only, not
-types; branches targeting the implicit function label remain unsupported;
-`unreachable` code is not validated polymorphically; and bad type indices
-remain open. The interpreter still stores every `local.set`/`local.tee`
-value with an `I32` tag, so typed `i64`/`f32`/`f64` local execution is not
-claimed.
+The validator checks function results in declaration order. Branch target
+types, implicit function labels, unreachable polymorphism and return
+operand types remain open. The interpreter preserves tagged values through
+local writes and selects the first operand for a nonzero condition.
+For the `select_and_locals_preserve_i64` case, build target `wasm-interp`
+and compile the following with `wat2wasm`. Run `wasm-interp choose.wasm
+--run-all-exports`. WABT returned unsigned 18446744069414584318 and
+4294967297, matching the native signed values −4294967298 and 4294967297.
 
-Coordinator WABT comparison matrix for this slice (not run by this lane):
-use `wat2wasm --no-check` then `wasm-validate` at the pinned WABT revision.
-Expected valid:
+```wat
+(module
+  (func $choose (param i32) (result i64) (local i64)
+    i64.const 4294967297 local.set 1 local.get 1
+    i64.const -4294967298 local.get 0 select local.tee 1 drop local.get 1)
+  (func (export "zero") (result i64) i32.const 0 call $choose)
+  (func (export "one") (result i64) i32.const 1 call $choose))
+```
+
+Pinned `wat2wasm --no-check` followed by `wasm-validate` agreed on all
+15 local cases below. Seven passed and eight failed.
+
+Valid cases
 
 - `(module (func (param i32) (result i32) local.get 0))`
 - `(module (func (result i64) (local i64) i64.const 1 local.set 0 local.get 0))`
@@ -57,7 +66,7 @@ Expected valid:
 - `(module (func (result i32) (local i32) i32.const 7 local.tee 0))`
 - `(module (func (param i32) (result i64) (local i64) i32.const 1 local.set 0 i64.const 2 local.set 1 local.get 1))`
 
-Expected invalid:
+Invalid cases
 
 - `(module (func (param i32) (result i64) local.get 0))`
 - `(module (func (result i32) (local i64) local.get 0))`
