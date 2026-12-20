@@ -14,6 +14,7 @@ use xgrpc.message
 
 ## Why a descriptor could not be decoded.
 export error DescriptorError =
+  FileTooLarge |
   Message(error: message.MessageError) |
   UnsupportedField(scope: Str, number: Int) |
   MissingField(scope: Str, field: Str) |
@@ -236,8 +237,9 @@ pure decode_message_type(payload: Bytes) -> Result[MessageDescriptor, Descriptor
   Ok(MessageDescriptor(name:, fields:))
 }
 
-## Decode the scoped subset of FileDescriptorProto wire bytes.
+## Decode a FileDescriptorProto of at most 64 KiB without resolving type names.
 export pure decode_file(data: Bytes) -> Result[FileDescriptor, DescriptorError] {
+  fail .FileTooLarge() when data.len() > 65536
   let decoded = lift_message(message.decode(file_schema(), data))?
   for field in decoded.unknown {
     fail .UnsupportedField(scope: "FileDescriptorProto", number: field.number)

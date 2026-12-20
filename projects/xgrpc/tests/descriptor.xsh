@@ -403,6 +403,10 @@ test rejects_invalid_field_definitions {
   assert descriptor.decode_file(file_wire("", "", "proto3", [])?) is Err(_)
 }
 
+test descriptor_file_size_limit {
+  assert descriptor.decode_file(bytes.zero(65537)?) is Err(.FileTooLarge)
+}
+
 test rejects_unsupported_descriptor_scope {
   let dependency = wire.encode_length_delimited(3, bytes.from_text("dep.proto"))?
   assert descriptor.decode_file(dependency) is Err(_)
