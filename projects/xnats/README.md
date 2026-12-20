@@ -17,8 +17,8 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 | `src/client_demo.xsh` | Client demo entry point (`cli main demo`) |
 | `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main) |
 | `tests/frame_test.xsh` | 14 pure parser/encoder tests (spec-derived vectors) |
-| `tests/broker_test.xsh` | 11 pure routing tests: queue fairness, fanout, multiple groups, UNSUB/connection removal |
-| `tests/integration_test.xsh` | 15 end-to-end tests: broker subprocess + XSH client on loopback |
+| `tests/broker_test.xsh` | 17 pure routing tests: queue fairness, fanout, multiple groups, bounded UNSUB limits, UNSUB/connection removal |
+| `tests/integration_test.xsh` | 19 end-to-end tests: broker subprocess + XSH client on loopback |
 | `bench/` | Throughput smoke notes (see below) |
 
 ## Run
@@ -32,7 +32,7 @@ Tests (from `projects/xnats`):
 
 ```sh
 ../../.tools/xsht check src/ tests/ probes/
-../../.tools/xsht test          # 40 tests
+../../.tools/xsht test          # 50 tests
 ```
 
 ## L0 findings (see `FEEDBACK.md`)
@@ -50,7 +50,8 @@ Tests (from `projects/xnats`):
 ## Parity (L1)
 
 See `PARITY.md`. Required at L1: handshake, PING/PONG, PUB/SUB, MSG,
-request/reply, UNSUB, wildcards, binary payloads, malformed-input rejection.
+request/reply, UNSUB (including bounded `UNSUB sid max_msgs`), wildcards,
+binary payloads, malformed-input rejection.
 Excluded at L1: JetStream, clustering, MQTT, auth/TLS, headers (HPUB/HMSG),
 per-client pending-byte limits and reconnect. The broker closes a connection
 on a failed delivery, including a two-second send timeout. A blocked peer
@@ -59,14 +60,16 @@ can still stall the single poll loop until that timeout.
 ## Interop evidence (2026-12-20)
 
 - XSH client (`client_demo`) against official `nats-server`
-  `99d56b4888e14d33fa42bae3cf9cc3e81607291f` (v2.16.0-dev): `PING ok`,
-  `MSG received`, exit 0 — twice.
-- Official nats.go client against XSH broker, including binary queue delivery and request/reply. See `oracle/` and `PARITY.md`.
+  `99d56b4888e14d33fa42bae3cf9cc3e81607291f` (v2.16.0-dev): verifies the
+  delivered subject `demo` and payload `hello`, then prints `PING ok`,
+  `MSG received`, exit 0 (also verified against the XSH broker).
+- Official nats.go client against XSH broker, including binary queue delivery, request/reply and `AutoUnsubscribe` absolute limits. See `oracle/` and `PARITY.md`.
 - Raw-socket Python client against XSH broker: INFO, PONG, MSG delivery,
   wildcard, binary, UNSUB, malformed rejection — all observed.
-- Native suite: 40 passed, 0 failed, including deterministic queue-group
-  round-robin, fanout to plain subscribers, multiple independent groups and
-  UNSUB/disconnect member removal (`tests/broker_test.xsh`,
+- Native suite: 50 passed, 0 failed, including deterministic queue-group
+  round-robin, fanout to plain subscribers, multiple independent groups,
+  bounded UNSUB limits with already-delivered, repeated-request and queue
+  cleanup cases, and UNSUB/disconnect member removal (`tests/broker_test.xsh`,
   `tests/integration_test.xsh`).
 
 ## Benchmark (smoke only)

@@ -12,7 +12,7 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 | PING / PONG | yes | done | `handshake_and_ping`; `frame_test::ping_frame` |
 | PUB / SUB / MSG delivery | yes | done | `pub_sub_delivery`; Python cross-connection test |
 | Request/reply via `_INBOX` | yes | done | `request_reply` (responder + reply) |
-| UNSUB | yes | done | Python raw-socket UNSUB test; `broker.drop_sub` |
+| UNSUB | yes | done | `UNSUB sid` and bounded `UNSUB sid max_msgs` absolute delivery limits matching Go `parseSize`/`processUnsub` (`broker.unsub`, delivery cleanup in `broker.select_deliveries`); `broker_test::unsub_*`, `repeated_unsub_replaces_absolute_limit`; `integration_test::unsub_max_msgs_*`, `plain_unsub_removes_subscriber`; oracle `checkAutoUnsubscribe`; Python raw-socket UNSUB test |
 | Wildcards `*` / `>` | yes | done | `wildcard_delivery`; Python `bar.*` + `>` test |
 | Queue groups (one delivery per group) | yes | done | Least recently selected matching member per group (`broker_test::queue_group_round_robin_fairness`, `queue_groups_and_plain_subscribers_fanout`, `queue_group_shares_matching_wildcard_filters`); wire-level fairness, fanout and multiple groups (`integration_test::queue_group_rotates_fairly`, `queue_groups_fanout_to_competing_subscribers`); member removal (`broker_test::unsub_removes_member_and_preserves_rotation`, `connection_removal_only_drops_its_subscriptions`; `integration_test::queue_group_unsub_removes_member`, `queue_group_disconnect_removes_member`); one delivery on a single publication also covered by `TestOfficialClient` in [interop_test.go](oracle/interop_test.go). |
 | Binary payloads | yes | done | `binary_payload`; `frame_test::binary_payload_preserved` |
@@ -39,7 +39,11 @@ Notes:
   queue check allows either member to receive the message and requires
   exactly one pending delivery after the flush. It also checks two alternating
   subjects sharing a queue name, four competing subscriptions, and a tail
-  wildcard that must skip its bare prefix. The blocked-reader probe uses a 4 KiB receive buffer and stops reading after
+  wildcard that must skip its bare prefix. `checkAutoUnsubscribe` drives the
+  official client's `AutoUnsubscribe` for fresh, already-delivered, repeated
+  replacement, below-delivered immediate and queue-group limits, verifying both
+  the permitted deliveries and that no extra MSG frames arrive after cleanup.
+  The blocked-reader probe uses a 4 KiB receive buffer and stops reading after
   PONG. The healthy subscriber received 96 ordered 128 KiB payloads while the
   stalled connection closed after a partial stream. A send timeout may have
   written a prefix, so the broker drops that connection and its subscriptions
@@ -55,6 +59,15 @@ Notes:
   including multiple subscriptions on one connection. UNSUB and connection
   loss remove only that subscription's candidacy and leave other groups and
   remaining members rotating.
+
+- `UNSUB sid [max_msgs]` follows nats-server semantics: a positive
+  `max_msgs` greater than the subscription's already delivered count replaces
+  the absolute limit, while omitted, zero, malformed, or not-greater-than-
+  delivered limits unsubscribe immediately. Each subscription counts its own
+  deliveries, including queue members. Reaching the limit still delivers that
+  message, then removes the subscription and prunes its queue cursor; unknown
+  or already-removed sids are ignored. The token accepts 1–9 decimal digits
+  like the Go server's `parseSize`.
 
 - `client.request` currently subscribes to a fresh inbox and waits for the
   next MSG on that connection; a responder on another connection is required
