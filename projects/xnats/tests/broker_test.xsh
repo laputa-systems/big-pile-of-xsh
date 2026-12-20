@@ -148,3 +148,93 @@ test tail_wildcard_requires_one_or_more_tokens {
   assert broker.subject_matches("jobs.>", "jobs.a")
   assert broker.subject_matches("jobs.>", "jobs.a.b")
 }
+
+test unsub_max_msgs_is_absolute_after_delivered {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", null, 1)
+  let first = broker.select_deliveries(state, "jobs")
+  assert [sub.conn_id for sub in first.targets] == [1]
+  state = broker.unsub(first.state, 1, 1, 3)
+  let tr = trace_conns(state, "jobs", 4)
+  assert tr.routes == [[1], [1], [], []]
+  assert tr.state.subs.is_empty()
+}
+
+test unsub_max_msgs_at_or_below_delivered_removes_immediately {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", null, 1)
+  state = trace_conns(state, "jobs", 2).state
+  state = broker.unsub(state, 1, 1, 2)
+  assert state.subs.is_empty()
+  assert trace_conns(state, "jobs", 1).routes == [[]]
+
+  state = add_sub(state, 1, "jobs", null, 2)
+  state = trace_conns(state, "jobs", 1).state
+  state = broker.unsub(state, 1, 2, 0)
+  assert state.subs.is_empty()
+}
+
+test repeated_unsub_replaces_absolute_limit {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", null, 1)
+  state = add_sub(state, 2, "jobs", null, 1)
+  state = trace_conns(state, "jobs", 1).state
+  state = broker.unsub(state, 1, 1, 5)
+  state = broker.unsub(state, 1, 1, 3)
+  assert state.subs.len() == 2
+  let tr = trace_conns(state, "jobs", 4)
+  assert tr.routes == [[1, 2], [1, 2], [2], [2]]
+  assert [sub.conn_id for sub in tr.state.subs] == [2]
+
+  state = add_sub(tr.state, 1, "jobs", null, 2)
+  state = trace_conns(state, "jobs", 1).state
+  state = broker.unsub(state, 1, 2, 2)
+  state = broker.unsub(state, 1, 2, 4)
+  let raised = trace_conns(state, "jobs", 4)
+  assert raised.routes == [[2, 1], [2, 1], [2, 1], [2]]
+  assert [sub.conn_id for sub in raised.state.subs] == [2]
+}
+
+test unsub_max_msgs_one_delivers_once {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", null, 1)
+  state = broker.unsub(state, 1, 1, 1)
+  assert state.subs.len() == 1
+  let tr = trace_conns(state, "jobs", 2)
+  assert tr.routes == [[1], []]
+  assert tr.state.subs.is_empty()
+}
+
+test unsub_limit_removes_queue_member_and_prunes_cursor {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", "workers", 1)
+  state = add_sub(state, 2, "jobs", "workers", 1)
+  let first = broker.select_deliveries(state, "jobs")
+  assert [sub.conn_id for sub in first.targets] == [1]
+  state = broker.unsub(first.state, 1, 1, 2)
+  let tr = trace_conns(state, "jobs", 3)
+  assert tr.routes == [[2], [1], [2]]
+  assert [sub.conn_id for sub in tr.state.subs] == [2]
+  var kept_a = false
+  if let Ok(_) = tr.state.queue_cursors.get("1/1") { kept_a = true }
+  var kept_b = false
+  if let Ok(_) = tr.state.queue_cursors.get("2/1") { kept_b = true }
+  assert ! kept_a
+  assert kept_b
+}
+
+test unsub_unknown_or_after_limit_is_noop {
+  var state = broker.broker_init()
+  state = add_sub(state, 1, "jobs", null, 1)
+  state = broker.unsub(state, 9, 1, 3)
+  state = broker.unsub(state, 1, 9, 0)
+  assert state.subs.len() == 1
+  state = trace_conns(state, "jobs", 1).state
+  state = broker.unsub(state, 1, 1, 2)
+  assert state.subs.len() == 1
+  state = trace_conns(state, "jobs", 1).state
+  assert state.subs.is_empty()
+  state = broker.unsub(state, 1, 1, 5)
+  assert state.subs.is_empty()
+  assert state.published == 2
+}

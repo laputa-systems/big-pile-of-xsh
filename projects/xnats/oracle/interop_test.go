@@ -104,7 +104,127 @@ func TestOfficialClient(t *testing.T) {
  reply, err := c.Request("echo", payload, 2*time.Second)
  if err != nil || !bytes.Equal(reply.Data, payload) { t.Fatalf("reply %v, error %v", reply, err) }
 
+ checkAutoUnsubscribe(t, c)
  checkBlockedReader(t, c, port)
+}
+
+func checkAutoUnsubscribe(t *testing.T, base *nats.Conn) {
+ t.Helper()
+ c, err := nats.Connect(base.ConnectedUrl(), nats.NoReconnect())
+ if err != nil { t.Fatal(err) }
+ defer c.Close()
+
+ publishAll := func(subject string, payloads ...string) {
+  t.Helper()
+  for _, payload := range payloads {
+   if err := c.Publish(subject, []byte(payload)); err != nil { t.Fatal(err) }
+  }
+  if err := c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ }
+ expectMax := func(sub *nats.Subscription, payloads []string) {
+  t.Helper()
+  for _, want := range payloads {
+   msg, err := sub.NextMsg(time.Second)
+   if err != nil || string(msg.Data) != want {
+    t.Fatalf("bounded delivery %q: got %v, error %v", want, msg, err)
+   }
+  }
+  if _, err := sub.NextMsg(50 * time.Millisecond); err != nats.ErrMaxMessages {
+   t.Fatalf("expected ErrMaxMessages after limit, got %v", err)
+  }
+ }
+
+ sub, err := c.SubscribeSync("bounded.max")
+ if err != nil { t.Fatal(err) }
+ if err := sub.AutoUnsubscribe(3); err != nil { t.Fatal(err) }
+ if err := c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ before := c.Stats().InMsgs
+ publishAll("bounded.max", "0", "1", "2", "3", "4")
+ expectMax(sub, []string{"0", "1", "2"})
+ if got := c.Stats().InMsgs - before; got != 3 {
+  t.Fatalf("fresh AutoUnsubscribe frame count %d, want 3", got)
+ }
+
+ sub, err = c.SubscribeSync("bounded.after")
+ if err != nil { t.Fatal(err) }
+ if err := c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ before = c.Stats().InMsgs
+ publishAll("bounded.after", "first")
+ msg, err := sub.NextMsg(time.Second)
+ if err != nil || string(msg.Data) != "first" { t.Fatalf("first bounded delivery %v, error %v", msg, err) }
+ if err := sub.AutoUnsubscribe(3); err != nil { t.Fatal(err) }
+ if err := c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ publishAll("bounded.after", "a", "b", "c", "d")
+ expectMax(sub, []string{"a", "b"})
+ if got := c.Stats().InMsgs - before; got != 3 {
+  t.Fatalf("already-delivered AutoUnsubscribe frame count %d, want 3", got)
+ }
+
+ sub, err = c.SubscribeSync("bounded.repeat")
+ if err != nil { t.Fatal(err) }
+ if err := c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ before = c.Stats().InMsgs
+ publishAll("bounded.repeat", "first")
+ msg, err = sub.NextMsg(time.Second)
+ if err != nil || string(msg.Data) != "first" { t.Fatalf("repeat first delivery %v, error %v", msg, err) }
+ if err := sub.AutoUnsubscribe(5); err != nil { t.Fatal(err) }
+ if err := sub.AutoUnsubscribe(3); err != nil { t.Fatal(err) }
+ if err := c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ publishAll("bounded.repeat", "a", "b", "c", "d")
+ expectMax(sub, []string{"a", "b"})
+ if got := c.Stats().InMsgs - before; got != 3 {
+  t.Fatalf("repeated AutoUnsubscribe frame count %d, want 3", got)
+ }
+
+ sub, err = c.SubscribeSync("bounded.below")
+ if err != nil { t.Fatal(err) }
+ if err := c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ publishAll("bounded.below", "0", "1")
+ for _, want := range []string{"0", "1"} {
+  msg, err = sub.NextMsg(time.Second)
+  if err != nil || string(msg.Data) != want {
+   t.Fatalf("below-limit delivery %q: got %v, error %v", want, msg, err)
+  }
+ }
+ if err := sub.AutoUnsubscribe(1); err != nil { t.Fatal(err) }
+ if err := c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ before = c.Stats().InMsgs
+ publishAll("bounded.below", "2", "3")
+ if got := c.Stats().InMsgs - before; got != 0 {
+  t.Fatalf("frames after unsubscribe below delivered count %d, want 0", got)
+ }
+
+ qa, err := c.QueueSubscribeSync("bounded.queue", "workers")
+ if err != nil { t.Fatal(err) }
+ qb, err := c.QueueSubscribeSync("bounded.queue", "workers")
+ if err != nil { t.Fatal(err) }
+ if err := c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ if err := qa.AutoUnsubscribe(1); err != nil { t.Fatal(err) }
+ if err := qb.AutoUnsubscribe(1); err != nil { t.Fatal(err) }
+ if err := c.FlushTimeout(time.Second); err != nil { t.Fatal(err) }
+ before = c.Stats().InMsgs
+ publishAll("bounded.queue", "q0", "q1")
+ qaMsg, err := qa.NextMsg(time.Second)
+ if err != nil { t.Fatalf("queue bounded delivery: %v", err) }
+ qbMsg, err := qb.NextMsg(time.Second)
+ if err != nil { t.Fatalf("queue bounded delivery: %v", err) }
+ if bytes.Equal(qaMsg.Data, qbMsg.Data) {
+  t.Fatalf("queue members received duplicate payload %q", qaMsg.Data)
+ }
+ if _, err := qa.NextMsg(50 * time.Millisecond); err != nats.ErrMaxMessages {
+  t.Fatalf("queue member a expected ErrMaxMessages, got %v", err)
+ }
+ if _, err := qb.NextMsg(50 * time.Millisecond); err != nats.ErrMaxMessages {
+  t.Fatalf("queue member b expected ErrMaxMessages, got %v", err)
+ }
+ if got := c.Stats().InMsgs - before; got != 2 {
+  t.Fatalf("queue bounded frame count %d, want 2", got)
+ }
+ before = c.Stats().InMsgs
+ publishAll("bounded.queue", "q2", "q3")
+ if got := c.Stats().InMsgs - before; got != 0 {
+  t.Fatalf("queue frames after limits %d, want 0", got)
+ }
 }
 
 func checkBlockedReader(t *testing.T, c *nats.Conn, port int) {

@@ -60,6 +60,18 @@ proc read_messages(c: client.Client, count: Int) -> Result[ReadMessages, Error] 
   Ok({client: cur, payloads: payloads})
 }
 
+## Sends UNSUB (optionally with max_msgs) and flushes with PING.
+proc send_unsub(c: client.Client, sid: Int, max_msgs: Int?) -> Result[client.Client, Error] {
+  let line = if max_msgs == null {
+    bytes.from_text(f"UNSUB {sid}\r\n")
+  } else {
+    let limit = max_msgs
+    bytes.from_text(f"UNSUB {sid} {limit}\r\n")
+  }
+  let _ = c.conn.send(line, timeout: 3 * 1s)?
+  client.ping(c)
+}
+
 ## Fails if the connection has buffered or in-flight bytes beyond expectations.
 proc expect_quiet(c: client.Client) -> Result[Unit, Error] {
   guard c.buf.is_empty() else { fail "unexpected buffered data" }
@@ -327,6 +339,101 @@ test plain_unsub_removes_subscriber { |ctx|
   let _ = expect_quiet(b_got.client)?
   let _ = client.close(a_after)?
   let _ = client.close(b_got.client)?
+  let _ = client.close(pub)?
+  let _ = srv.handle.cancel()
+}
+
+test unsub_max_msgs_is_absolute { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let sub = connect_sub(srv.port, "limit", null)?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  var pub = client.publish(publisher, "limit", null, b"m0")?
+  let first = read_messages(sub.client, 1)?
+  assert first.payloads == [b"m0"]
+  let sub_ready = send_unsub(first.client, sub.sid, 3)?
+  var i = 1
+  while i < 5 {
+    pub = client.publish(pub, "limit", null, bytes.from_text(f"m{i}"))?
+    i = i + 1
+  }
+
+  let rest = read_messages(sub_ready, 2)?
+  assert rest.payloads == [b"m1", b"m2"]
+  let _ = expect_quiet(rest.client)?
+  let _ = client.close(rest.client)?
+  let _ = client.close(pub)?
+  let _ = srv.handle.cancel()
+}
+
+test unsub_max_msgs_repeated_requests { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let sub = connect_sub(srv.port, "repeat", null)?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  var pub = client.publish(publisher, "repeat", null, b"m0")?
+  let first = read_messages(sub.client, 1)?
+  assert first.payloads == [b"m0"]
+  let limited = send_unsub(first.client, sub.sid, 5)?
+  let replaced = send_unsub(limited, sub.sid, 3)?
+  var i = 1
+  while i < 4 {
+    pub = client.publish(pub, "repeat", null, bytes.from_text(f"m{i}"))?
+    i = i + 1
+  }
+
+  let rest = read_messages(replaced, 2)?
+  assert rest.payloads == [b"m1", b"m2"]
+  let after = send_unsub(rest.client, sub.sid, 4)?
+  let _ = client.publish(after, "repeat", null, b"m4")?
+  let _ = expect_quiet(after)?
+  let _ = client.close(after)?
+  let _ = client.close(pub)?
+  let _ = srv.handle.cancel()
+}
+
+test unsub_max_msgs_at_delivered_removes_immediately { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let sub = connect_sub(srv.port, "equal", null)?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  let pub = publish_many(publisher, "equal", 2)?
+  let got = read_messages(sub.client, 2)?
+  assert got.payloads == [b"m0", b"m1"]
+  let ready = send_unsub(got.client, sub.sid, 2)?
+  let _ = publish_many(pub, "equal", 2)?
+  let _ = expect_quiet(ready)?
+
+  let zero = connect_sub(srv.port, "zero", null)?
+  let zero_ready = send_unsub(zero.client, zero.sid, 0)?
+  let _ = publish_many(pub, "zero", 2)?
+  let _ = expect_quiet(zero_ready)?
+  let _ = client.close(ready)?
+  let _ = client.close(zero_ready)?
+  let _ = client.close(pub)?
+  let _ = srv.handle.cancel()
+}
+
+test unsub_max_msgs_queue_member_cleanup { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let a = connect_sub(srv.port, "jobs", "workers")?
+  let b = connect_sub(srv.port, "jobs", "workers")?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  var pub = client.publish(publisher, "jobs", null, b"m0")?
+  let a0 = read_messages(a.client, 1)?
+  assert a0.payloads == [b"m0"]
+  let a_ready = send_unsub(a0.client, a.sid, 2)?
+  var i = 1
+  while i < 5 {
+    pub = client.publish(pub, "jobs", null, bytes.from_text(f"m{i}"))?
+    i = i + 1
+  }
+
+  let a_rest = read_messages(a_ready, 1)?
+  assert a_rest.payloads == [b"m2"]
+  let b_rest = read_messages(b.client, 3)?
+  assert b_rest.payloads == [b"m1", b"m3", b"m4"]
+  let _ = expect_quiet(a_rest.client)?
+  let _ = expect_quiet(b_rest.client)?
+  let _ = client.close(a_rest.client)?
+  let _ = client.close(b_rest.client)?
   let _ = client.close(pub)?
   let _ = srv.handle.cancel()
 }

@@ -39,6 +39,23 @@ pure connect_ok(text: Str) -> Bool {
   }
 }
 
+# Parses an optional UNSUB max_msgs token like the Go server's parseSize:
+# one to nine decimal digits; anything else means "unsubscribe now" (0).
+pure parse_max_msgs(token: Str) -> Int {
+  let length = token.byte_len()
+  return 0 when length < 1 or length > 9
+  var i = 0
+  var value = 0
+  while i < length {
+    let code = token.byte_at(i) ?? -1
+    return 0 when code < 48 or code > 57
+    value = value * 10 + (code - 48)
+    i = i + 1
+  }
+
+  value
+}
+
 # Handles one parsed frame for a connection. Returns a new state, the
 # bytes to send back to the publishing connection (usually empty), and
 # whether the connection should be closed.
@@ -89,9 +106,12 @@ proc handle_client_frame(state: broker.BrokerState, conn_id: Int, fr: frame.Fram
       {state: broker.add_sub(state, conn_id, fr.tokens[1], queue, sid).state, out: b"", close: false}
     }
     "UNSUB" => {
-      guard fr.tokens.len() >= 2 else { return {state: state, out: b"-ERR 'UNSUB' bad format\r\n", close: true} }
+      guard fr.tokens.len() >= 2 and fr.tokens.len() <= 3 else {
+        return {state: state, out: b"-ERR 'UNSUB' bad format\r\n", close: true}
+      }
       let sid = if let Ok(n) = fr.tokens[1].parse_int_decimal() { n } else { 0 }
-      {state: broker.drop_sub(state, conn_id, sid), out: b"", close: false}
+      let max_msgs = if fr.tokens.len() == 3 { parse_max_msgs(fr.tokens[2]) } else { 0 }
+      {state: broker.unsub(state, conn_id, sid, max_msgs), out: b"", close: false}
     }
     "PUB" => {
       guard fr.tokens.len() >= 3 else { return {state: state, out: b"-ERR 'PUB' bad format\r\n", close: true} }

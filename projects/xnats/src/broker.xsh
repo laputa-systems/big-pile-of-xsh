@@ -16,8 +16,16 @@ export const POLL_IDLE_MS = 2
 ## One live connection: owned socket plus its partial-frame buffer.
 export type ConnState = {id: Int, conn: TcpConnection, buf: Bytes, connected: Bool}
 
-## One subscription record.
-export type Sub = {conn_id: Int, sid: Int, subject: Str, queue: Str?}
+## One subscription record. `delivered` counts deliveries so far and
+## `max_msgs` is an absolute delivery limit (0 means unlimited).
+export type Sub = {
+  conn_id: Int,
+  sid: Int,
+  subject: Str,
+  queue: Str?,
+  delivered: Int,
+  max_msgs: Int,
+}
 
 ## Broker routing state (local to the broker process).
 export type BrokerState = {
@@ -102,7 +110,7 @@ export type SubResult = {state: BrokerState, sid: Int}
 
 ## Adds a subscription; returns the new state and the assigned sid.
 export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?, sid: Int) -> SubResult {
-  let new_sub: Sub = Sub(conn_id:, sid:, subject:, queue:)
+  let new_sub: Sub = Sub(conn_id:, sid:, subject:, queue:, delivered: 0, max_msgs: 0)
   {
     state: {
       next_conn_id: state.next_conn_id,
@@ -114,6 +122,49 @@ export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?,
       queue_cursors: state.queue_cursors,
     },
     sid: sid,
+  }
+}
+
+## Applies `UNSUB sid [max_msgs]` for one connection. A positive `max_msgs`
+## greater than the subscription's delivered count sets an absolute delivery
+## limit; otherwise the subscription is removed immediately. Repeated requests
+## replace the limit, and unknown subscriptions are ignored.
+export pure unsub(state: BrokerState, conn_id: Int, sid: Int, max_msgs: Int) -> BrokerState {
+  var found = false
+  var delivered = 0
+  for sub in state.subs {
+    if sub.conn_id == conn_id and sub.sid == sid {
+      found = true
+      delivered = sub.delivered
+    }
+  }
+
+  return state unless found
+  return drop_sub(state, conn_id, sid) unless max_msgs > 0 and max_msgs > delivered
+  let updated: List[Sub] = collect {
+    for sub in state.subs {
+      if sub.conn_id == conn_id and sub.sid == sid {
+        yield Sub(
+          conn_id: sub.conn_id,
+          sid: sub.sid,
+          subject: sub.subject,
+          queue: sub.queue,
+          delivered: sub.delivered,
+          max_msgs:,
+        )
+      } else {
+        yield sub
+      }
+    }
+  }
+  {
+    next_conn_id: state.next_conn_id,
+    subs: updated,
+    conns: state.conns,
+    published: state.published,
+    delivered: state.delivered,
+    pinged: state.pinged,
+    queue_cursors: state.queue_cursors,
   }
 }
 
@@ -137,11 +188,14 @@ export type RouteResult = {state: BrokerState, targets: List[Sub]}
 
 ## Each queue picks the least recently selected matching subscription.
 ## Ties follow subscription order. Plain subscribers receive every match.
+## Every selected subscription counts one delivery; a subscription that
+## reaches its absolute limit is still included in this route and then removed.
 export pure select_deliveries(state: BrokerState, subject: Str) -> RouteResult {
   var targets: List[Sub] = []
   var slots: Map[Int] = {}
   var cursors = state.queue_cursors
   for sub in state.subs {
+    continue when sub.max_msgs > 0 and sub.delivered >= sub.max_msgs
     guard subject_matches(sub.subject, subject) else { continue }
     if sub.queue != null {
       let q = sub.queue
@@ -165,15 +219,37 @@ export pure select_deliveries(state: BrokerState, subject: Str) -> RouteResult {
     }
   }
 
+  var deliveries: Map[Int] = {}
+  for sub in targets {
+    let key = subscription_key(sub)
+    deliveries = deliveries.set(key, (deliveries.get(key) ?? 0) + 1)
+  }
+
+  let live_subs: List[Sub] = collect {
+    for sub in state.subs {
+      let count = deliveries.get(subscription_key(sub)) ?? 0
+      let delivered = sub.delivered + count
+      continue when sub.max_msgs > 0 and delivered >= sub.max_msgs
+      yield Sub(
+        conn_id: sub.conn_id,
+        sid: sub.sid,
+        subject: sub.subject,
+        queue: sub.queue,
+        delivered:,
+        max_msgs: sub.max_msgs,
+      )
+    }
+  }
+
   {
     state: {
       next_conn_id: state.next_conn_id,
-      subs: state.subs,
+      subs: live_subs,
       conns: state.conns,
       published: published,
       delivered: state.delivered,
       pinged: state.pinged,
-      queue_cursors: cursors,
+      queue_cursors: prune_cursors(live_subs, cursors),
     },
     targets: targets,
   }
