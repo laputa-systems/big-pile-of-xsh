@@ -61,10 +61,11 @@ for copies in 1 26; do
 done
 cd "$root/projects/xarrow"
 script=fixtures/encode.xsh
-for input in 1 8; do
+for input in 1 8 128; do
     rows=$((input * 64))
     case "$input" in
         1) digest=20a11d363fa314b69d335f36458ec9b77b4fb2c5bcb8445227ac4073bf742c85 ;;
+        128) digest=20d2e810019ecfc23de09d6e3854f030f78632990550d5ea4274178bd058b28b ;;
         8) digest=ec1e0cc4a4717f31032ae3568bb2d704e148eee9d5f02de3b805955ad3997842 ;;
     esac
     trials "$@"

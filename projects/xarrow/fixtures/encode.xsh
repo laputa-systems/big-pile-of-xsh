@@ -1,7 +1,7 @@
 use src.codec as xcodec
 
 cli main(copies: Int) [error] {
-  fail "expected 1 or 8 copies" unless copies in [1, 8]
+  fail "expected 1, 8 or 128 copies" unless copies in [1, 8, 128]
   let floats = [
     0.0,
     -0.0,
