@@ -394,11 +394,12 @@ pure unwrap_int(result: Result[Int, Error]) -> Result[Int, WireError] {
 }
 
 ## Pack a binary64 float into its (hi, lo) bit pattern. Finite values
-## round-trip through fixed64_to_float; NaN and infinities are rejected.
+## round-trip through fixed64_to_float; NaN and infinities encode as
+## canonical bit patterns.
 export pure float_to_fixed64(value: Float) -> Result[ZigzagPair, WireError] {
   guard value == value else { return Ok(ZigzagPair(hi: 2146959360, lo: 0)) }
-  return Ok(ZigzagPair(hi: 2146435072, lo: 0)) when value > 1.0e308
-  return Ok(ZigzagPair(hi: 4293918720, lo: 0)) when value < -1.0e308
+  return Ok(ZigzagPair(hi: 2146435072, lo: 0)) when value > 1.7976931348623157e308
+  return Ok(ZigzagPair(hi: 4293918720, lo: 0)) when value < -1.7976931348623157e308
   if value == 0.0 {
     guard ! (1.0 / value < -1.0e308) else {
       return Ok(ZigzagPair(hi: 2147483648, lo: 0))
@@ -413,8 +414,18 @@ export pure float_to_fixed64(value: Float) -> Result[ZigzagPair, WireError] {
 
   let exponent_result = magnitude.log(2.0).floor()
   fail .Undecodable() when exponent_result is Err(_)
-  let exponent = unwrap_int(exponent_result)?
-  let scaled = magnitude / 2.0.pow(exponent.float())
+  var exponent = unwrap_int(exponent_result)?
+  var scaled = magnitude / 2.0.pow(exponent.float())
+  while scaled < 1.0 {
+    exponent -= 1
+    scaled = magnitude / 2.0.pow(exponent.float())
+  }
+
+  while scaled >= 2.0 {
+    exponent += 1
+    scaled = magnitude / 2.0.pow(exponent.float())
+  }
+
   let fraction_result = ((scaled - 1.0) * 4503599627370496.0).round()
   fail .Undecodable() when fraction_result is Err(_)
   let fraction = unwrap_int(fraction_result)?
@@ -424,11 +435,12 @@ export pure float_to_fixed64(value: Float) -> Result[ZigzagPair, WireError] {
 }
 
 ## Pack a binary32 float into its bit pattern. Finite values round-trip
-## through fixed32_to_float; NaN and infinities are rejected.
+## through fixed32_to_float; NaN and infinities encode as canonical bit
+## patterns. Rounding matches binary32 ties-to-even.
 export pure float_to_fixed32(value: Float) -> Result[Int, WireError] {
   guard value == value else { return Ok(2143289344) }
-  return Ok(2139095040) when value > 3.4028235e38
-  return Ok(4278190080) when value < -3.4028235e38
+  return Ok(2139095040) when value >= 3.4028235677973366e38
+  return Ok(4278190080) when value <= -3.4028235677973366e38
   if value == 0.0 {
     guard ! (1.0 / value < -1.0e308) else { return Ok(2147483648) }
     return Ok(0)
@@ -436,15 +448,23 @@ export pure float_to_fixed32(value: Float) -> Result[Int, WireError] {
 
   let sign = if value < 0.0 { 1 } else { 0 }
   let magnitude = if value < 0.0 { -value } else { value }
-  return pack32_subnormal(magnitude, sign) when magnitude < 1.17549435e-38
+  return pack32_subnormal(magnitude, sign) when magnitude < 1.1754943508222875e-38
 
   let exponent_result = magnitude.log(2.0).floor()
   fail .Undecodable() when exponent_result is Err(_)
-  let exponent = unwrap_int(exponent_result)?
-  let scaled = magnitude / 2.0.pow(exponent.float())
-  let fraction_result = ((scaled - 1.0) * 8388608.0).round()
-  fail .Undecodable() when fraction_result is Err(_)
-  let fraction = unwrap_int(fraction_result)?
+  var exponent = unwrap_int(exponent_result)?
+  var scaled = magnitude / 2.0.pow(exponent.float())
+  while scaled < 1.0 {
+    exponent -= 1
+    scaled = magnitude / 2.0.pow(exponent.float())
+  }
+
+  while scaled >= 2.0 {
+    exponent += 1
+    scaled = magnitude / 2.0.pow(exponent.float())
+  }
+
+  let fraction = round_ties_even((scaled - 1.0) * 8388608.0)?
   Ok(sign * 2147483648 + (exponent + 127) * 8388608 + fraction)
 }
 
@@ -458,10 +478,18 @@ pure pack64_subnormal(magnitude: Float, sign: Int) -> Result[ZigzagPair, WireErr
 
 pure pack32_subnormal(magnitude: Float, sign: Int) -> Result[Int, WireError] {
   let scaled = magnitude / 2.0.pow(-149.0)
-  let fraction_result = scaled.round()
-  fail .Undecodable() when fraction_result is Err(_)
-  let fraction = unwrap_int(fraction_result)?
+  let fraction = round_ties_even(scaled)?
   Ok(sign * 2147483648 + fraction)
+}
+
+pure round_ties_even(value: Float) -> Result[Int, WireError] {
+  let floor_result = value.floor()
+  fail .Undecodable() when floor_result is Err(_)
+  let lower = unwrap_int(floor_result)?
+  let remainder = value - lower.float()
+  return Ok(lower + 1) when remainder > 0.5
+  return Ok(lower) when remainder < 0.5
+  if lower % 2 == 0 { Ok(lower) } else { Ok(lower + 1) }
 }
 
 ## The wire type number of a decoded value.
