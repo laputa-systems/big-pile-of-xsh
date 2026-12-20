@@ -9,6 +9,9 @@ XSH_PREPARED_CACHE = "off"
 [profiles.dev]
 checks = ["runtime", "fmt", "check", "lint", "lane-xnats", "lane-xarrow", "lane-xgrpc", "lane-xpg", "lane-xwasm", "lane-xcrdt", "lane-xical", "lane-xgeo"]
 
+[profiles.lint]
+checks = ["runtime", "fmt", "check", "lint"]
+
 [profiles.xnats]
 checks = ["runtime", "lane-xnats"]
 
@@ -104,3 +107,87 @@ needs = ["runtime"]
 command = ["sh", "-c", "cd projects/xgeo && xsh ../../dev/test.xsh"]
 level = "local"
 timeout = 120
+
+[profiles.qualification]
+checks = ["runtime", "oracle-xnats", "oracle-xarrow", "oracle-xgrpc", "oracle-xpg", "oracle-xwasm", "oracle-xcrdt", "oracle-xical", "oracle-xgeo"]
+
+[profiles.oracle-xnats]
+checks = ["runtime", "oracle-xnats"]
+
+[checks.oracle-xnats]
+needs = ["lane-xnats"]
+command = ["dev/oracle", "xnats"]
+level = "local"
+timeout = 600
+
+[profiles.oracle-xarrow]
+checks = ["runtime", "oracle-xarrow"]
+
+[checks.oracle-xarrow]
+needs = ["lane-xarrow"]
+command = ["dev/oracle", "xarrow"]
+level = "local"
+timeout = 600
+
+[profiles.oracle-xgrpc]
+checks = ["runtime", "oracle-xgrpc"]
+
+[checks.oracle-xgrpc]
+needs = ["lane-xgrpc"]
+command = ["dev/oracle", "xgrpc"]
+level = "local"
+timeout = 600
+
+[profiles.oracle-xpg]
+checks = ["runtime", "oracle-xpg"]
+
+[checks.oracle-xpg]
+needs = ["lane-xpg"]
+command = ["dev/oracle", "xpg"]
+level = "local"
+timeout = 1500
+
+[profiles.oracle-xwasm]
+checks = ["runtime", "oracle-xwasm"]
+
+[checks.oracle-xwasm]
+needs = ["lane-xwasm"]
+command = ["dev/oracle", "xwasm"]
+level = "local"
+timeout = 600
+
+[profiles.oracle-xcrdt]
+checks = ["runtime", "oracle-xcrdt"]
+
+[checks.oracle-xcrdt]
+needs = ["lane-xcrdt"]
+command = ["dev/oracle", "xcrdt"]
+level = "local"
+timeout = 600
+
+[profiles.oracle-xical]
+checks = ["runtime", "oracle-xical"]
+
+[checks.oracle-xical]
+needs = ["lane-xical"]
+command = ["dev/oracle", "xical"]
+level = "local"
+timeout = 600
+
+[profiles.oracle-xgeo]
+checks = ["runtime", "oracle-xgeo"]
+
+[checks.oracle-xgeo]
+needs = ["lane-xgeo"]
+command = ["dev/oracle", "xgeo"]
+level = "local"
+timeout = 600
+
+[profiles.performance]
+checks = ["runtime", "bench-xgeo"]
+
+[checks.bench-xgeo]
+needs = ["runtime"]
+command = ["dev/bench"]
+level = "local"
+timeout = 300

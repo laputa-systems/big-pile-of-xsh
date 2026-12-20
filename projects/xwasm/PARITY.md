@@ -53,14 +53,7 @@ and compile the following with `wat2wasm`. Run `wasm-interp choose.wasm
 --run-all-exports`. WABT returned unsigned 18446744069414584318 and
 4294967297, matching the native signed values −4294967298 and 4294967297.
 
-```wat
-(module
-  (func $choose (param i32) (result i64) (local i64)
-    i64.const 4294967297 local.set 1 local.get 1
-    i64.const -4294967298 local.get 0 select local.tee 1 drop local.get 1)
-  (func (export "zero") (result i64) i32.const 0 call $choose)
-  (func (export "one") (result i64) i32.const 1 call $choose))
-```
+See [choose.wat](reference/choose.wat).
 
 ### Structured control-flow WAT differential vectors (bounded)
 
@@ -81,52 +74,7 @@ accepted and `(module (memory 1) (func (result i32) unreachable i32.load
 align=8))` was rejected with `alignment must not be larger than natural
 alignment (4)`.
 
-Valid (20)
-
-- `(module (func (result i32) block (result i32) i32.const 7 end))`
-- `(module (func (result i32) i32.const 1 if (result i32) i32.const 2 else i32.const 3 end))`
-- `(module (func i32.const 1 if nop end))`
-- `(module (func (param i32) (result i32) local.get 0 if (result i32) block (result i32) i32.const 1 end else i32.const 2 end))`
-- `(module (func (result i32) block (result i32) i32.const 1 br 0 i32.const 2 end))`
-- `(module (func (result i32) block (result i32) i32.const 5 i32.const 1 br_if 0 end))`
-- `(module (func (result i32) loop (result i32) br 0 end))`
-- `(module (func (result i32) i32.const 1 br 0))`
-- `(module (func (result i32) block i32.const 4 br 1 end i32.const 0))`
-- `(module (func (result i32) block (result i32) loop i32.const 9 br 1 end i32.const 0 end))`
-- `(module (func (result i32) i32.const 1 return))`
-- `(module (func (result i32) unreachable))`
-- `(module (func (result i32) unreachable i32.add i64.const 1 drop))`
-- `(module (func (result i32) unreachable select))`
-- `(module (func (result i32) block (result i32) unreachable end))`
-- `(module (func (result i32) i32.const 1 if (result i32) i32.const 2 br 1 else i32.const 3 end))`
-- `(module (func (result i64) block (result i64) i64.const 1 i64.const 2 i32.const 0 select end))`
-- `(module (memory 1) (func (result i32) block (result i32) i32.const 0 i32.load end))`
-- `(module (memory 1) (func (result i32) block (result i32) i32.const 0 i64.const 1 i64.store i32.const 5 end))`
-- `(module (func $f (result i32) i32.const 7) (func (result i32) block (result i32) call $f end))`
-
-Invalid (21)
-
-- `(module (func (result i32) i32.const 1 if (result i32) i32.const 2 end))`
-- `(module (func (result i32) i32.const 1 if (result i32) unreachable end))`
-- `(module (func (result i32) i32.const 1 if (result i32) i64.const 2 else i32.const 3 end))`
-- `(module (func (result i32) i32.const 1 if (result i32) i32.const 2 else i64.const 3 end))`
-- `(module (func (result i32) i64.const 1 if (result i32) i32.const 2 else i32.const 3 end))`
-- `(module (func (result i32) block (result i32) i32.const 1 i32.const 2 end))`
-- `(module (func (result i32) block (result i32) i64.const 1 end))`
-- `(module (func (result i32) block (result i32) end))`
-- `(module (func (result i32) loop (result i32) i64.const 1 end))`
-- `(module (func (result i32) block (result i32) br 0 end))`
-- `(module (func (result i32) block (result i32) i64.const 1 br 0 end))`
-- `(module (func block br 2 end))`
-- `(module (func (param i64) block local.get 0 br_if 0 end))`
-- `(module (func (result i32) block (result i32) i32.const 1 br_if 0 drop i32.const 2 end))`
-- `(module (func (result i32) i64.const 1 return))`
-- `(module (func (result i32) return))`
-- `(module (func (result i32) br 0))`
-- `(module (func (result i32) nop))`
-- `(module (func $f (result i32) i32.const 7) (func (result i64) block (result i64) call $f end))`
-- `(module (memory 1) (func (result i64) block (result i64) i32.const 0 i32.load end))`
-- `(module (memory 1) (func (result i32) block (result i32) i32.const 0 i32.const 1 i64.store i32.const 5 end))`
+The [executable corpus](reference/cases.txt) begins with 20 valid and 21 invalid control cases. `dev/check oracle-xwasm` feeds every module to WABT and the XSH validator.
 
 Structural malformed cases that WAT syntax cannot express cleanly are covered
 natively in `tests/control_flow_test.xsh`: missing end, stray end after the
@@ -134,28 +82,9 @@ function end, `else` without `if`, duplicate `else`, and an invalid block-type
 byte.
 
 Pinned `wat2wasm --no-check` followed by `wasm-validate` agreed on all
-15 local cases below. Seven passed and eight failed.
+15 local cases. Seven passed and eight failed.
 
-Valid cases
-
-- `(module (func (param i32) (result i32) local.get 0))`
-- `(module (func (result i64) (local i64) i64.const 1 local.set 0 local.get 0))`
-- `(module (func (param i32) i32.const 1 local.set 0))`
-- `(module (func (local i64) i64.const 1 local.set 0))`
-- `(module (func (param i32) (result i32) i32.const 2 local.tee 0 local.get 0 i32.add))`
-- `(module (func (result i32) (local i32) i32.const 7 local.tee 0))`
-- `(module (func (param i32) (result i64) (local i64) i32.const 1 local.set 0 i64.const 2 local.set 1 local.get 1))`
-
-Invalid cases
-
-- `(module (func (param i32) (result i64) local.get 0))`
-- `(module (func (result i32) (local i64) local.get 0))`
-- `(module (func (param i32) i64.const 1 local.set 0))`
-- `(module (func (local i64) i32.const 1 local.set 0))`
-- `(module (func (param i32) local.set 0))`
-- `(module (func (param i32) i64.const 1 local.tee 0 drop))`
-- `(module (func (param i32) local.tee 0 drop))`
-- `(module (func (param i32) local.get 1 drop))`
+See rows 42–56 of the [executable corpus](reference/cases.txt).
 
 For the store comparisons, build the same WABT revision below with targets
 `wat2wasm wasm-validate`. Run `wat2wasm --no-check case.wat -o case.wasm`

@@ -1,0 +1,170 @@
+#!/bin/sh
+set -eu
+root=$PWD
+lane=$1
+project=$root/projects/$lane
+lock=$project/reference.lock.json
+mkdir -p "$root/.work/tmp"
+work=$(mktemp -d "$root/.work/tmp/$lane.XXXXXXXX")
+export TMPDIR=$work GOWORK=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+export PYTHONNOUSERSITE=1 PYTHONOPTIMIZE=0
+unset PYTHONPATH
+server=
+cleanup() {
+    if [ -n "$server" ]; then
+        kill "$server" 2>/dev/null || :
+        wait "$server" || :
+    fi
+    if [ -f "$work/data/postmaster.pid" ]; then
+        "$work/pg/bin/pg_ctl" -D "$work/data" -m fast -w stop || exit 1
+    fi
+    rm -r "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+pin() { jaq -er "$1" "$lock"; }
+verify() {
+    digest=$(sha256sum "$1")
+    if [ "${digest%% *}" != "$2" ]; then
+        echo "Digest mismatch for $1" >&2
+        exit 1
+    fi
+}
+fetch() {
+    curl -qfsSL --retry 2 --max-time 300 "$1" -o "$2"
+    verify "$2" "$3"
+}
+source_tree() {
+    fetch "https://codeload.github.com/$1/tar.gz/$2" source.tgz "$3"
+    mkdir source
+    tar -xf source.tgz -C source --strip-components=1
+}
+port() { xsh "$root/dev/port.xsh"; }
+cd "$work"
+case "$lane" in
+xnats)
+    binary=${NATS_SERVER:-$(go env GOPATH)/bin/nats-server}
+    verify "$binary" "$(pin '.references[0].observed_binary_sha256')"
+    listen=$(port)
+    "$binary" -a 127.0.0.1 -p "$listen" -ports_file_dir "$work" > server.log 2>&1 &
+    server=$!
+    n=0
+    until [ -f "$work/nats-server_$server.ports" ]; do
+        if ! kill -0 "$server" || [ "$n" -ge 10 ]; then cat server.log; exit 1; fi
+        sleep 1
+        n=$((n+1))
+    done
+    (cd "$project" && xsh src/client_demo.xsh demo 127.0.0.1 "$listen") > received
+    printf 'PING ok\nMSG received\n' > expected
+    cmp expected received
+    cd "$project/oracle"
+    go test -count=1 -v
+    ;;
+xarrow)
+    url=$(pin '.independent_verification.pyarrow.url')
+    wheel=$work/${url##*/}
+    fetch "$url" "$wheel" "$(pin '.independent_verification.pyarrow.sha256')"
+    cd "$project"
+    python3 fixtures/verify.py fixtures/expected_stream.hex
+    uv run --no-project --python 3.14.11 --with "$wheel" python fixtures/interop.py
+    ;;
+xcrdt)
+    curl -qfsSL --retry 2 --max-time 120 "$(pin '.sample_oracle.url')" -o package.tgz
+    openssl dgst -sha512 -binary package.tgz > digest
+    test "sha512-$(openssl base64 -A < digest)" = "$(pin '.sample_oracle.integrity')"
+    mkdir -p node_modules/@automerge/automerge
+    tar -xf package.tgz -C node_modules/@automerge/automerge --strip-components=1
+    cp "$project/reference/check.cjs" .
+    node check.cjs
+    cp -R "$project/reference" "$project/fixtures" .
+    node reference/generate.cjs
+    ;;
+xgeo)
+    source_tree uber/h3 "$(pin .reference.commit)" "$(pin .reference.archive_sha256)"
+    cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DENABLE_DOCS=OFF -DENABLE_FORMAT=OFF -DENABLE_LINTING=OFF
+    cmake --build build -j2 --target h3
+    cc -std=c11 -O3 -Ibuild/src/h3lib/include "$project/reference/cells.c" build/lib/libh3.a -o cells
+    ./cells generate > ids
+    test "$(wc -l < ids)" -eq 3968
+    ./cells < ids > expected
+    (cd "$project" && xsh reference/inspect.xsh "$work/ids") > actual
+    cmp expected actual
+    cc -std=c11 -O3 -Ibuild/src/h3lib/include "$project/reference/geometry.c" build/lib/libh3.a -lm -o geometry
+    for corpus in generate grid; do
+        ./geometry "$corpus" > points
+        test -s points
+        ./geometry < points > expected
+        (cd "$project" && xsh reference/geometry.xsh "$work/points") > actual
+        cmp expected actual
+    done
+    ;;
+xical)
+    fetch "$(pin .libical.archive)" source.tgz "$(pin .libical.sha256)"
+    mkdir source
+    tar -xf source.tgz -C source --strip-components=1
+    cmake -S source -B build -G Ninja -Wno-dev -DLIBICAL_GOBJECT_INTROSPECTION=OFF -DLIBICAL_GLIB_BUILD_DOCS=OFF -DLIBICAL_GLIB=OFF
+    cmake --build build -j2 --target ical
+    cc -Ibuild/src/libical -Isource/src/libical "$project/reference/check.c" -Lbuild/lib -Wl,-rpath,"$work/build/lib" -lical -o check
+    ./check
+    cc -Ibuild/src/libical -Isource/src/libical "$project/reference/recurrence.c" -Lbuild/lib -Wl,-rpath,"$work/build/lib" -lical -o recurrence
+    ./recurrence
+    ;;
+xwasm)
+    source_tree WebAssembly/wabt "$(pin '.oracles[0].commit')" "$(pin '.oracles[0].archive_sha256')"
+    fetch "https://raw.githubusercontent.com/WebAssembly/spec/$(pin .spec.commit)/test/core/memory.wast" memory.wast "$(pin .memory_corpus.sha256)"
+    cmake -S source -B build -G Ninja -DBUILD_TESTS=OFF -DBUILD_LIBWASM=OFF
+    cmake --build build -j2 --target wast2json wasm-validate wat2wasm wasm-interp
+    export PATH="$work/build:$PATH"
+    wast2json memory.wast -o memory.json
+    cmp memory.6.wasm "$project/fixtures/memory.6.wasm"
+    cmp memory.23.wasm "$project/fixtures/memory.23.wasm"
+    wasm-validate memory.6.wasm
+    if wasm-validate memory.23.wasm; then exit 1; else test "$?" -eq 1; fi
+    n=0
+    while read -r verdict module; do
+        n=$((n + 1))
+        printf '%s\n' "$module" > case.wat
+        wat2wasm --no-check case.wat -o "$n.wasm"
+        if wasm-validate "$n.wasm"; then
+            test "$verdict" = valid
+        else
+            test "$?" -eq 1 && test "$verdict" = invalid || exit 1
+        fi
+        printf '%s %s\n' "$verdict" "$n.wasm" >> cases
+    done < "$project/reference/cases.txt"
+    test "$n" -eq 68
+    XSH_MODULE_PATH="$project/src" xsh "$project/reference/validate_cases.xsh" cases
+    wat2wasm "$project/reference/choose.wat" -o choose.wasm
+    wasm-interp choose.wasm --run-all-exports > values
+    printf 'zero() => i64:18446744069414584318\none() => i64:4294967297\n' > expected
+    cmp expected values
+    ;;
+xpg)
+    source_tree postgres/postgres "$(pin '.references[2].commit')" "$(pin '.references[2].archive_sha256')"
+    (cd source && ./configure --prefix="$work/pg" --without-icu --without-readline --without-zlib && make -j2 && make install)
+    (cd "$project/reference" && go test -c -o "$work/pgxoracle")
+    pg/bin/initdb -D data -A trust -U xpg --no-locale --encoding=UTF8
+    listen=$(port)
+    pg/bin/pg_ctl -D data -l server.log -o "-c unix_socket_directories='' -h 127.0.0.1 -p $listen" -w start
+    env -i HOME="$work" XPG_TEST_PORT="$listen" ./pgxoracle -test.v
+    (cd "$project" && xsh tests/postgres_check.xsh "$listen")
+    ;;
+xgrpc)
+    source_tree protocolbuffers/protobuf "$(pin '.references[0].commit')" "$(pin '.references[0].archive_sha256')"
+    fetch "$(pin '.references[0].generator')" protoc.zip "$(pin '.references[0].generator_sha256')"
+    unzip -q protoc.zip bin/protoc
+    cd source
+    ../bin/protoc -Isrc --edition_defaults_out=defaults src/google/protobuf/descriptor.proto
+    verify defaults "$(pin '.references[0].edition_defaults_sha256')"
+    python3.14 -c 'print("_PROTOBUF_INTERNAL_PYTHON_EDITION_DEFAULTS =",repr(open("defaults","rb").read()))' > python/google/protobuf/internal/python_edition_defaults.py
+    set --
+    for proto in descriptor wrappers any duration empty field_mask struct timestamp test_messages_proto3; do
+        set -- "$@" "src/google/protobuf/$proto.proto"
+    done
+    ../bin/protoc -Isrc --python_out=python "$@"
+    PYTHONPATH="$PWD/python" PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3.14 "$project/dev/oracle/conformance.py"
+    cd "$project/dev/oracle"
+    go test -count=1 -v
+    ;;
+*) exit 2 ;;
+esac

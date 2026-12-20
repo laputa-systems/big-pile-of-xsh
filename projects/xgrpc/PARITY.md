@@ -52,16 +52,9 @@ the RepeatedScalarSelectsLast and premature EOF rules from
 conformance/binary_json_conformance_suite.cc using TestAllTypesProto3,
 two packed mixtures and nested merging. The full suite remains open.
 
-Verify the GitHub source tarball and protoc archive against the lock.
-In a disposable extraction of that commit, put the locked protoc on PATH,
-set ORACLE to the absolute path of dev/oracle/conformance.py and run
-
-```sh
-protoc -Isrc --edition_defaults_out=defaults src/google/protobuf/descriptor.proto
-python3.14 -c 'print("_PROTOBUF_INTERNAL_PYTHON_EDITION_DEFAULTS =",repr(open("defaults","rb").read()))' > python/google/protobuf/internal/python_edition_defaults.py
-protoc -Isrc --python_out=python src/google/protobuf/descriptor.proto src/google/protobuf/wrappers.proto src/google/protobuf/any.proto src/google/protobuf/duration.proto src/google/protobuf/empty.proto src/google/protobuf/field_mask.proto src/google/protobuf/struct.proto src/google/protobuf/timestamp.proto src/google/protobuf/test_messages_proto3.proto
-PYTHONPATH="$PWD/python" PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3.14 "$ORACLE"
-```
+Run `dev/check oracle-xgrpc` from the root. The [oracle launcher](../../dev/oracle)
+verifies the source and generator archives, generates the proto3 test modules
+and checks the edition defaults against the lock before running Python and Go.
 
 The generated defaults module supplies the bytes expected by the upstream
 python_edition_defaults.py.template. The compiler is release 37.1. The

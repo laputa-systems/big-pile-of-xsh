@@ -18,6 +18,26 @@ XSH_MODULE_PATH and set XSH_PREPARED_CACHE=off, then run
 `xsh "$bin/buildlib/buildlib.xsh" check dev --json` with bin set to that
 directory. A direct `xsht test` also discovers all eight test roots.
 
+## External qualification
+
+Run `dev/check qualification` manually on macOS arm64. The eight
+`oracle-<lane>` profiles can also run independently, for example
+`dev/check oracle-xpg`. Each runs its native suite before the reference.
+A failed prerequisite fails that run. The default profile stays offline
+after acquisition and excludes these comparisons.
+
+The [launcher](dev/oracle) uses the lane locks, fresh scratch directories
+and loopback servers. It downloads and checks source archives and uses
+Go modules with checked-in checksums. Use a non-root account with Go
+1.27.5, Node 26.14, Python 3.14.11, uv, jaq, curl, OpenSSL, sha256sum,
+unzip, tar, CMake, Ninja, Make, Bison 3.8, Flex and a C/C++ toolchain.
+On Apple Silicon Homebrew, prepend `/opt/homebrew/opt/bison/bin` to PATH.
+Install the [pinned NATS server](projects/xnats/reference.lock.json)
+with the recorded Go command. Set NATS_SERVER to its absolute path
+if outside the default Go bin directory. The server digest, Python
+wheel and protoc download currently target this host. The native
+profile runs on all three supported platforms.
+
 ## Independent checks
 
 These are bounded comparisons. Each lane's parity ledger records its gaps.
@@ -29,10 +49,10 @@ Foreign tools stay outside the production import path.
 | [xarrow](projects/xarrow/PARITY.md) | 67 | Five primitive columns in both directions with PyArrow 26.0.1, plus sliced input batches |
 | [xgrpc](projects/xgrpc/PARITY.md) | 40 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries, no RPC transport |
 | [xpg](projects/xpg/PARITY.md) | 16 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of multiple results and error recovery on 20devel |
-| [xwasm](projects/xwasm/PARITY.md) | 76 | Two official memory bounds, 11 load/store and 15 local cases, plus select execution with pinned WABT |
-| [xcrdt](projects/xcrdt/PARITY.md) | 10 | Automerge 3.6.0 register conflicts, causal overwrite, branch merges and replay |
-| [xical](projects/xical/PARITY.md) | 12 | Pinned libical, 11 serialized content lines and five malformed cases |
-| [xgeo](projects/xgeo/PARITY.md) | 7 | 3,968 cell IDs across all base cells and resolutions checked with pinned H3 C library |
+| [xwasm](projects/xwasm/PARITY.md) | 142 | Two official memory bounds, 68 WAT validation cases and select execution with pinned WABT |
+| [xcrdt](projects/xcrdt/PARITY.md) | 17 | 12 Automerge 3.6.0 change fixtures, keyed conflicts, dependencies, actor forks and replay |
+| [xical](projects/xical/PARITY.md) | 31 | Pinned libical, 11 serialized content lines, five malformed cases and 33 recurrence instants |
+| [xgeo](projects/xgeo/PARITY.md) | 13 | H3 C, 3,968 IDs, 65,385 resolution-zero points and ten great-circle pairs |
 
 See the [feedback index](docs/feedback-index.md) for reproductions and
 producer priorities. No upstream fix has been consumed.
