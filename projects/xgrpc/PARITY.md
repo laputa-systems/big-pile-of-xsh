@@ -25,7 +25,8 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 | Duplicate singular field | last scalar wins, opaque nested payloads concatenate | tests/message.xsh `duplicate_singular_last_wins`, `duplicate_nested_merges_payloads` |
 | Wrong wire type / bad UTF-8 / bad packed body | done (typed errors) | tests/message.xsh: wrong_wire_type_is_rejected, invalid_utf8_string_is_rejected |
 | Deterministic encoding | done | encode walks entries in given order; re-encode of decoded message is byte-identical (test) |
-| Descriptor parsing (FileDescriptorProto) | deferred | L2; needs .proto toolchain fixtures |
+| Descriptor parsing (FileDescriptorProto metadata subset) | done (bounded) | `src/xgrpc/descriptor.xsh` decodes file syntax/name/package, top-level message names and field definitions (name, number, label, type, type_name) through the message codec; tests/descriptor.xsh matches Go descriptorpb v1.36.12 goldens pinned by dev/oracle/descriptor_golden_test.go. Missing/empty names, missing definition keys, invalid field numbers, unknown labels/types, malformed wire fields and unsupported fields are rejected. |
+| Descriptor full schema (nested messages, enums, services, extensions, options, json_name, oneof, source info, Editions) | deferred (explicitly rejected) | tests/descriptor.xsh `rejects_unsupported_descriptor_scope`; out of scope for this slice |
 | Code generation from .proto | deferred | L2; no generator framework per campaign rules |
 | Maps, oneof, presence, evolution | unsupported | `MessageError.Unsupported` for message kind; maps/oneof have no schema representation yet |
 | Well-known types (Timestamp, Duration, wrappers, Any) | deferred | L2; wrapperspb goldens verified at wire level only |
@@ -70,9 +71,15 @@ packed length-multiple rejection. `dev/oracle/float_boundary_test.go` pins the
 exact binary32/binary64 boundary, ties-to-even rounding, and finite-above-1e308
 bits asserted by `tests/wire.xsh` and `tests/message.xsh`.
 The opaque codec defers validation of nested bytes to the child schema.
+`dev/oracle/descriptor_golden_test.go` pins three Go `descriptorpb.FileDescriptorProto`
+encodings from the same locked module cache: a proto3 file with messages and
+fields (int32, repeated string, message type reference), a proto2 file with a
+required field and absent package, and a minimal file with absent syntax and
+package. `tests/descriptor.xsh` consumes those exact byte sequences and
+also rejects malformed and out-of-scope descriptor fields.
 
 ## Test counts
 
-- `.tools/xsht check projects/xgrpc` — clean (6 files).
-- `.tools/xsht test` (from `projects/xgrpc`) — **40 passed, 0 failed**:
-  17 wire, 17 message, 6 frame.
+- `.tools/xsht check projects/xgrpc` — clean (8 files).
+- `.tools/xsht test` (from `projects/xgrpc`) — **46 passed, 0 failed**:
+  17 wire, 17 message, 6 frame, 6 descriptor.
