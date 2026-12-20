@@ -1,4 +1,4 @@
-use src.document
+use document
 
 test concurrent_writes_converge {
   let a = document.Write(actor: 1, counter: 1, value: "first", predecessors: [])

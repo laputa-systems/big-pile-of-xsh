@@ -92,6 +92,7 @@ test wrong_wire_type_is_rejected {
 test duplicate_singular_last_wins {
   let schema = demo_schema()
   let dup = bytes.from_ints([8, 1, 8, 2])?
+  assert message.decode(schema, bytes.from_ints([8, 128])?) is Err(_)
   let result = message.decode(schema, dup)?
   assert result.values == [message.Entry(schema.fields[0], .Number(2))]
   let mixed = bytes.from_ints([8, 1, 50, 1, 97, 8, 0, 50, 1, 98])?
@@ -139,4 +140,6 @@ test packed_input_ignores_encoding_preference {
   let schema = message.Schema("FileDescriptorProto", [field])
   let decoded = message.decode(schema, bytes.from_ints([82, 2, 1, 2, 80, 3])?)?
   assert decoded.values == [message.Entry(field, .Repeated([.Number(1), .Number(2)])), message.Entry(field, .Number(3))]
+  let mixed = message.decode(schema, bytes.from_ints([80, 1, 82, 2, 2, 3])?)?
+  assert mixed.values == [message.Entry(field, .Number(1)), message.Entry(field, .Repeated([.Number(2), .Number(3)]))]
 }

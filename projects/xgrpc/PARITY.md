@@ -46,11 +46,26 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 
 Vectors in `tests/wire.xsh` were generated offline with Go 1.27.5 +
 `google.golang.org/protobuf v1.36.12` (module cache, `GOPROXY=off`)
-via `encoding/protowire` and `types/known/wrapperspb`. The pinned
-protobuf commit `20dfe253…` was not cloned (no network oracle build);
-wire encodings for these primitives are version-stable, but this is
-recorded as a limitation in `FEEDBACK.md` (F-05). No claim is made
-about descriptor bytes or generated-code compatibility.
+via `encoding/protowire` and `types/known/wrapperspb`. The separate tip check exercises five inputs against the pure Python
+runtime and generated schemas from the locked protobuf source. It covers
+the RepeatedScalarSelectsLast and premature EOF rules from
+conformance/binary_json_conformance_suite.cc using TestAllTypesProto3,
+two packed mixtures and nested merging. The full suite remains open.
+
+Verify the GitHub source tarball and protoc archive against the lock.
+In a disposable extraction of that commit, put the locked protoc on PATH,
+set ORACLE to the absolute path of dev/oracle/conformance.py and run
+
+```sh
+protoc -Isrc --edition_defaults_out=defaults src/google/protobuf/descriptor.proto
+python3.14 -c 'print("_PROTOBUF_INTERNAL_PYTHON_EDITION_DEFAULTS =",repr(open("defaults","rb").read()))' > python/google/protobuf/internal/python_edition_defaults.py
+protoc -Isrc --python_out=python src/google/protobuf/descriptor.proto src/google/protobuf/wrappers.proto src/google/protobuf/any.proto src/google/protobuf/duration.proto src/google/protobuf/empty.proto src/google/protobuf/field_mask.proto src/google/protobuf/struct.proto src/google/protobuf/timestamp.proto src/google/protobuf/test_messages_proto3.proto
+PYTHONPATH="$PWD/python" PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3.14 "$ORACLE"
+```
+
+The generated defaults module supplies the bytes expected by the upstream
+python_edition_defaults.py.template. The compiler is release 37.1. The
+runtime and schemas are at the pinned tip.
 
 The independent duplicate vectors use Go Protobuf v1.36.12. Run
 `cd dev/oracle && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -count=1`
@@ -61,5 +76,5 @@ The opaque codec defers validation of nested bytes to the child schema.
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean (6 files).
-- `.tools/xsht test` (from `projects/xgrpc`) — **30 passed, 0 failed**:
-  13 wire, 11 message, 6 frame.
+- `.tools/xsht test` (from `projects/xgrpc`) — **31 passed, 0 failed**:
+  13 wire, 12 message, 6 frame.

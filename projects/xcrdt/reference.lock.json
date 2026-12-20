@@ -15,5 +15,13 @@
     "version": "release-8a71ca7db861e02176a6e5151621bd10395ed588",
     "xsh_aarch64_apple_darwin_sha256": "9b58bf9a64d3c873e73a82f9c414adc2a1e4c7b1e7a7f39f85273093ff802b93",
     "xsht_aarch64_apple_darwin_sha256": "52b53862b41550733a415be2336c047291facc7747393d4f74ae0891b5b3b402"
+  },
+  "sample_oracle": {
+    "package": "@automerge/automerge",
+    "version": "3.6.0",
+    "node": "v26.14.0",
+    "url": "https://registry.npmjs.org/@automerge/automerge/-/automerge-3.6.0.tgz",
+    "integrity": "sha512-YnN/bq1jmBKZEehhpyN7NOYSrphzE32nlJ+eIDB+lVtMF3VavTcmhR/1SayUdulcVIAYeFWQ7J7TADEZKi04Pg==",
+    "license": "MIT"
   }
 }

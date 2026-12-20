@@ -1,11 +1,20 @@
 # xpg parity ledger
 
 Frozen at L0/L1, 2026-12-20. Pins in `reference.lock.json`.
-PostgreSQL 16.16 real-server evidence covers startup, simple query,
+PostgreSQL 16.16 and pinned 20devel real-server evidence covers startup, simple query,
 NULL and syntax-error recovery only. Other evidence below is against
 `src/mock_server.xsh`, which shares no code with `src/pg.xsh`.
 
 ## Real-server check
+
+The same probe also passed on a clean macOS arm64 build of the locked
+PostgreSQL source tip (20devel). Verify the codeload tar.gz hash, place
+Bison 3.8 on PATH and run `./configure --prefix="$TMPDIR/pg-install" --without-icu --without-readline --without-zlib`, `make -j2` and `make install`.
+Using only those binaries, create a disposable cluster with `initdb -D "$data" -A trust -U xpg --no-locale --encoding=UTF8`. Start with
+`pg_ctl -D "$data" -l "$TMPDIR/server.log" -o "-c unix_socket_directories='' -h 127.0.0.1 -p $port" -w start`
+on a free ephemeral loopback port. Run `xsh tests/postgres_check.xsh "$port"`
+from this lane and always stop with `pg_ctl -D "$data" -m fast -w stop`.
+Use an isolated host and synthetic inputs only.
 
 On 2026-12-20 the locally cached `postgres:16-alpine` image with ID
 `sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585`

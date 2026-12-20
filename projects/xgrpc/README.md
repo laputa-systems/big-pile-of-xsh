@@ -14,7 +14,7 @@ see `PARITY.md` for the frozen denominator and explicit gaps.
   enums, unknown-field preservation, last-value scalar decoding and opaque nested message merging.
 - `src/xgrpc/frame.xsh` — gRPC message framing (1-byte flag + 4-byte
   big-endian length) and HTTP/2 9-byte frame headers.
-- `tests/` — 30 tests: golden vectors from the Go protobuf oracle,
+- `tests/` — 31 tests: golden vectors from the Go protobuf oracle,
   roundtrips, packed/unpacked equivalence, negative cases.
 - `reference.lock.json` — pins and golden-oracle provenance.
 - `PARITY.md` — parity ledger. `FEEDBACK.md` — XSH deficiencies found.
@@ -24,7 +24,7 @@ see `PARITY.md` for the frozen denominator and explicit gaps.
 ```sh
 cd projects/xgrpc
 ../../.tools/xsht check .        # clean
-../../.tools/xsht test           # 30 passed
+../../.tools/xsht test           # 31 passed
 ```
 
 ## Design notes

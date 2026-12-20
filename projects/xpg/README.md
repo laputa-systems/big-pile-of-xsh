@@ -7,7 +7,7 @@ propagation, and clean `Terminate` — all against a mock backend
 that speaks the wire protocol on loopback.
 
 **Interoperability status:** simple query, NULL and error recovery
-passed against a disposable PostgreSQL 16.16 server. Other L1
+passed against disposable PostgreSQL 16.16 and pinned 20devel servers. Other L1
 features remain mock-only; see `PARITY.md`.
 
 ## Layout

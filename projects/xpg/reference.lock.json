@@ -28,7 +28,9 @@
       "name": "postgres/postgres",
       "kind": "reference-implementation",
       "commit": "db455816e5287d1d29fb1ca1f3fb8e25a58d4296",
-      "note": "Pinned per roadmap; not built. Scoped PostgreSQL 16.16 evidence is recorded in PARITY.md."
+      "note": "20devel built and checked on macOS arm64. See PARITY.md.",
+      "archive_sha256": "a520923e636fe5eedf60fdb50e65047b136631fc51bad27cc15cf25cbafa9870",
+      "license": "PostgreSQL"
     },
     {
       "name": "jackc/pgx",
@@ -39,10 +41,8 @@
   ],
   "blockers": [
     {
-      "id": "pinned-postgres-not-built",
-      "description": "Pinned PostgreSQL tip has not been built. A cached PostgreSQL 16.16 image was tested instead; see PARITY.md.",
-      "impact": "Real-server evidence is limited to startup, simple query, NULL and error recovery; remaining L1 and pinned-tip parity remain unproven.",
-      "next_action": "Build the pinned tip and expand real-server checks before claiming full L1 parity."
+      "id": "remaining-l1",
+      "description": "Expand beyond startup, simple queries, NULL and syntax error recovery."
     }
   ],
   "fixtures": {

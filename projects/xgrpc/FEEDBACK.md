@@ -63,18 +63,11 @@ filing. Classifications: bug / missing-primitive / language-design.
 - **Classification:** missing-primitive. A generic float-pack would
   serve every binary format lane.
 
-## F-05 — No local protobuf oracle at the pinned commit
+## F-05 — Reference acquisition (resolved for wire probes)
 
-- **Expected:** `protoc` / Python protobuf at the pinned tip
-  `20dfe253…` for golden generation.
-- **Observed:** neither `protoc` nor `buf` is installed; Python
-  `google.protobuf` is absent. The Go module cache has
-  `google.golang.org/protobuf v1.36.12` only, which is what
-  generated the wire vectors (offline, `GOPROXY=off`). The pinned
-  protobuf/grpc-go commits were not cloned (no oracle build).
-- **Impact:** vectors cover version-stable wire primitives only;
-  descriptor/codegen compatibility is unmeasured and unclaimed.
-- **Classification:** environment / tooling gap, not an XSH bug.
+The pinned Python implementation ran against the official test message
+and descriptor schemas. See PARITY.md for the exact build. This was an
+environment gap, not a producer deficiency.
 
 ## F-06 — Cross-module enum patterns need a workaround
 

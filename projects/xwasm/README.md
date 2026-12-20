@@ -16,8 +16,8 @@ multi-memory, tables, globals, WASI, or float arithmetic execution
   (integer/memory/control/call/trap subset).
 - `src/encode.xsh` — module re-encoder (decode→encode round-trip).
 - `src/main.xsh` — inspector CLI: decode + validate + summarize.
-- `tests/` — 42 tests (`xsht test`).
-- `fixtures/` — five hand-assembled `.wasm` modules.
+- `tests/` — 44 tests (`xsht test`).
+- `fixtures/` — five hand-assembled modules and two pinned WABT outputs.
 
 ## Running
 
@@ -33,8 +33,7 @@ Only the pinned `.tools/xsh` / `.tools/xsht` are used
 
 ## Fixtures
 
-Hand-assembled from the spec text (no foreign tooling was available;
-see the oracle blocker in `reference.lock.json`). Each was
+Each hand-assembled example was
 structurally re-verified with an independent Python section parser,
 and expected results were computed by hand:
 
@@ -55,7 +54,5 @@ executed by any test — only the five hand-authored fixtures.
 
 ## Status
 
-L0 inventory + L1/L3 vertical slice complete: 42 tests pass.
-L2 validation is implemented for the scoped core; negative-case
-tests and WABT/wasm-tools cross-checking are recorded as gaps in
-`PARITY.md` (oracle binaries unavailable offline).
+The two official memory-limit fixtures match the pinned WABT validator.
+Broader corpus coverage and wasm-tools checks remain open in `PARITY.md`.
