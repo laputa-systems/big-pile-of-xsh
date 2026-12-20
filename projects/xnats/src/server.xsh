@@ -158,8 +158,11 @@ proc deliver(state: broker.BrokerState, subject: Str, reply_to: Str?, payload: B
   }
 }
 
+type Poll = {state: broker.BrokerState, active: Bool}
+
 # Polls every live connection once.
-proc poll_conns(state: broker.BrokerState) -> broker.BrokerState {
+proc poll_conns(state: broker.BrokerState) -> Poll {
+  var active = false
   var cur = state
   for c in state.conns {
     if cur.conns.len() != state.conns.len() {
@@ -168,6 +171,7 @@ proc poll_conns(state: broker.BrokerState) -> broker.BrokerState {
 
     var removed = false
     if let Ok(data) = c.conn.recv(65536, timeout: 0 * 1ms) {
+      active = true
       if data.is_empty() {
         let _ = c.conn.close()
         cur = broker.remove_conn(cur, c.id)
@@ -242,7 +246,7 @@ proc poll_conns(state: broker.BrokerState) -> broker.BrokerState {
     }
   }
 
-  cur
+  {state: cur, active: active}
 }
 
 cli main serve(host: Str, port: Int) [net, time, error, io] -> Result[Int, Error] {
@@ -254,7 +258,9 @@ cli main serve(host: Str, port: Int) [net, time, error, io] -> Result[Int, Error
   let deadline = time.monotonic()? + 300000000000
   var running = true
   while running {
+    var accepted = false
     if let Ok(conn) = listener.accept(timeout: 0 * 1ms) {
+      accepted = true
       let id = state.next_conn_id
       if ! send_or(conn, info_frame(cfg)) {
         let _ = conn.close()
@@ -272,9 +278,10 @@ cli main serve(host: Str, port: Int) [net, time, error, io] -> Result[Int, Error
       }
     }
 
-    state = poll_conns(state)?
+    let poll = poll_conns(state)?
+    state = poll.state
     if time.monotonic()? >= deadline { running = false }
-    if state.conns.is_empty() and time.monotonic()? < deadline {
+    if running and ! accepted and ! poll.active {
       time.sleep(time.millis(broker.POLL_IDLE_MS))
     }
   }

@@ -76,3 +76,22 @@ Notes:
 - HPUB/HMSG frames parse as frames but `handle_client_frame` returns
   `-ERR unknown protocol op` and closes the connection. That is an explicit
   diagnostic, not a silent success.
+
+## Broker workload
+
+With the admitted XSH pair on PATH, set XSH_PREPARED_CACHE=off and
+XSH_MODULE_PATH empty. In the oracle directory, run
+`go test -run '^$' -bench Broker -benchtime=1x -count=5`.
+For paired runs alternate individual samples with XNATS_SOURCE set
+to the absolute path of the comparison server. The pinned Go client
+checks subject, payload, order and delivery count on one connection.
+Each fresh broker sees one idle second or a burst of 256 or 2,048
+32-byte messages. CPU, peak RSS and context switches cover the broker
+process including startup. Throughput covers the burst through receipt.
+Client allocations do not measure interpreter allocations.
+
+The broker now sleeps for the existing two milliseconds only after
+an entire round without an accepted connection or received data. This
+trades up to one poll interval of extra wakeup latency for lower idle CPU.
+The loop owns its sockets directly. It does not dispatch queue work
+through par-map or serialize replies on a shared descriptor.
