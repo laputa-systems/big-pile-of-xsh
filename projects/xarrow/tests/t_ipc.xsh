@@ -202,3 +202,181 @@ test read_stream_rejects_schema_field_offset_outside_table_object {
   let corrupted_stream = bytes.concat([stream_value[0..8], mutated, stream_value[8 + meta_len..]])
   assert ! (ipc.read_stream(corrupted_stream) is Ok(_))
 }
+
+test decode_record_batch_rejects_node_length_extent_mismatch {
+  let fields = [types.Field("a", types.Int32, true)]
+  let batch = types.RecordBatch(fields:, columns: [.I32Col([1, null, 3])], length: 3)
+  let stream_value = ipc.write_stream(fields, [batch])?
+  let first = ipc.read_framed_message(stream_value, 0)?
+  let framed = ipc.read_framed_message(stream_value, first.next)?
+  let header = ipc.decode_record_batch_header(framed.metadata)?
+  assert ipc.decode_record_batch_message(header, framed.body, fields)? == batch
+  let shorter_if_node_matches = ipc.DecodedHeader(
+    length: 2,
+    nodes: [ipc.FieldNodeMeta(length: 2, null_count: 1)],
+    metas: header.metas,
+    body_length: header.body_length,
+  )
+  assert ipc.decode_record_batch_message(shorter_if_node_matches, framed.body, fields) is Err(_)
+  let node_mismatch = ipc.DecodedHeader(
+    length: 3,
+    nodes: [ipc.FieldNodeMeta(length: 2, null_count: 1)],
+    metas: header.metas,
+    body_length: header.body_length,
+  )
+  assert ipc.decode_record_batch_message(node_mismatch, framed.body, fields) is Err(_)
+}
+
+test decode_record_batch_rejects_null_count_mismatch {
+  let fields = [types.Field("a", types.Int32, true)]
+  let batch = types.RecordBatch(fields:, columns: [.I32Col([1, null, 3])], length: 3)
+  let stream_value = ipc.write_stream(fields, [batch])?
+  let first = ipc.read_framed_message(stream_value, 0)?
+  let framed = ipc.read_framed_message(stream_value, first.next)?
+  let header = ipc.decode_record_batch_header(framed.metadata)?
+  assert ipc.decode_record_batch_message(header, framed.body, fields)? == batch
+  let understated = ipc.DecodedHeader(
+    length: 3,
+    nodes: [ipc.FieldNodeMeta(length: 3, null_count: 0)],
+    metas: header.metas,
+    body_length: header.body_length,
+  )
+  assert ipc.decode_record_batch_message(understated, framed.body, fields) is Err(_)
+  let all_valid_fields = [types.Field("a", types.Int32, true)]
+  let all_valid_batch = types.RecordBatch(fields: all_valid_fields, columns: [.I32Col([1, 2, 3])], length: 3)
+  let all_valid_stream = ipc.write_stream(all_valid_fields, [all_valid_batch])?
+  let all_valid_first = ipc.read_framed_message(all_valid_stream, 0)?
+  let all_valid_framed = ipc.read_framed_message(all_valid_stream, all_valid_first.next)?
+  let all_valid_header = ipc.decode_record_batch_header(all_valid_framed.metadata)?
+  assert ipc.decode_record_batch_message(all_valid_header, all_valid_framed.body, all_valid_fields)? == all_valid_batch
+  let overstated = ipc.DecodedHeader(
+    length: 3,
+    nodes: [ipc.FieldNodeMeta(length: 3, null_count: 1)],
+    metas: all_valid_header.metas,
+    body_length: all_valid_header.body_length,
+  )
+  assert ipc.decode_record_batch_message(overstated, all_valid_framed.body, all_valid_fields) is Err(_)
+}
+
+test decode_record_batch_rejects_buffer_extent_mismatch {
+  let fields = [types.Field("a", types.Int32, true)]
+  let batch = types.RecordBatch(fields:, columns: [.I32Col([1, null, 3])], length: 3)
+  let stream_value = ipc.write_stream(fields, [batch])?
+  let first = ipc.read_framed_message(stream_value, 0)?
+  let framed = ipc.read_framed_message(stream_value, first.next)?
+  let header = ipc.decode_record_batch_header(framed.metadata)?
+  assert ipc.decode_record_batch_message(header, framed.body, fields)? == batch
+  let wide_validity = ipc.DecodedHeader(
+    length: 3,
+    nodes: header.nodes,
+    metas: [
+      ipc.BufferMeta(offset: header.metas[0].offset, length: header.metas[0].length + 1),
+      header.metas[1],
+    ],
+    body_length: header.body_length,
+  )
+  assert ipc.decode_record_batch_message(wide_validity, framed.body, fields) is Err(_)
+  let wide_values = ipc.DecodedHeader(
+    length: 3,
+    nodes: header.nodes,
+    metas: [
+      header.metas[0],
+      ipc.BufferMeta(offset: header.metas[1].offset, length: header.metas[1].length + 4),
+    ],
+    body_length: header.body_length,
+  )
+  assert ipc.decode_record_batch_message(wide_values, framed.body, fields) is Err(_)
+  let overlapping = ipc.DecodedHeader(
+    length: 3,
+    nodes: header.nodes,
+    metas: [header.metas[0], ipc.BufferMeta(offset: 0, length: 12)],
+    body_length: header.body_length,
+  )
+  assert ipc.decode_record_batch_message(overlapping, framed.body, fields) is Err(_)
+  let misaligned = ipc.DecodedHeader(
+    length: 3,
+    nodes: header.nodes,
+    metas: [
+      ipc.BufferMeta(offset: 4, length: 1),
+      ipc.BufferMeta(offset: header.metas[1].offset, length: header.metas[1].length),
+    ],
+    body_length: header.body_length,
+  )
+  assert ipc.decode_record_batch_message(misaligned, framed.body, fields) is Err(_)
+}
+
+test decode_record_batch_rejects_utf8_buffer_extent_mismatch {
+  let fields = [types.Field("name", types.Utf8, true)]
+  let batch = types.RecordBatch(fields:, columns: [.Utf8Col(["ab", null, "cde"])], length: 3)
+  let stream_value = ipc.write_stream(fields, [batch])?
+  let first = ipc.read_framed_message(stream_value, 0)?
+  let framed = ipc.read_framed_message(stream_value, first.next)?
+  let header = ipc.decode_record_batch_header(framed.metadata)?
+  assert ipc.decode_record_batch_message(header, framed.body, fields)? == batch
+  let trailing_data = ipc.DecodedHeader(
+    length: 3,
+    nodes: header.nodes,
+    metas: [
+      header.metas[0],
+      header.metas[1],
+      ipc.BufferMeta(offset: header.metas[2].offset, length: header.metas[2].length + 1),
+    ],
+    body_length: header.body_length,
+  )
+  assert ipc.decode_record_batch_message(trailing_data, framed.body, fields) is Err(_)
+  let validity = bytes.from_ints([1])?
+  let nonzero_offsets = bytes.from_ints([1, 0, 0, 0, 1, 0, 0, 0])?
+  let data = bytes.from_ints([65])?
+  assert ipc.decode_utf8_column(validity, nonzero_offsets, data, 1) is Err(_)
+}
+
+test read_stream_rejects_record_batch_null_count_mismatch {
+  let fields = [types.Field("a", types.Int32, true)]
+  let batch = types.RecordBatch(fields:, columns: [.I32Col([1, null, 3])], length: 3)
+  let stream_value = ipc.write_stream(fields, [batch])?
+  let valid = ipc.read_stream(stream_value)?
+  assert valid.batches == [batch]
+  let first = ipc.read_framed_message(stream_value, 0)?
+  let batch_start = first.next
+  let meta_len = bytes.unpack_le(stream_value[batch_start + 4..batch_start + 8], 4)?
+  let metadata = stream_value[batch_start + 8..batch_start + 8 + meta_len]
+  let root = fbmod.fb_root(metadata)?
+  let rb_opt = fbmod.fb_uoffset_field(metadata, root, 2)?
+  let rb_pos = rb_opt ?? -1
+  let nodes_opt = fbmod.fb_uoffset_field(metadata, rb_pos, 1)?
+  let nodes_pos = nodes_opt ?? -1
+  let null_pos = fbmod.fb_vector_elem(nodes_pos, 0, 16) + 8
+  let mutated = bytes.concat([metadata[0..null_pos], bytes.pack_le(0, 8)?, metadata[null_pos + 8..]])
+  assert ! (mutated == metadata)
+  let corrupted = bytes.concat([stream_value[0..batch_start + 8], mutated, stream_value[batch_start + 8 + meta_len..]])
+  assert ipc.read_stream(corrupted) is Err(_)
+}
+
+test read_stream_rejects_record_batch_buffer_extent_mismatch {
+  let fields = [types.Field("a", types.Int32, true)]
+  let batch = types.RecordBatch(fields:, columns: [.I32Col([1, null, 3])], length: 3)
+  let stream_value = ipc.write_stream(fields, [batch])?
+  let valid = ipc.read_stream(stream_value)?
+  assert valid.batches == [batch]
+  let first = ipc.read_framed_message(stream_value, 0)?
+  let batch_start = first.next
+  let meta_len = bytes.unpack_le(stream_value[batch_start + 4..batch_start + 8], 4)?
+  let metadata = stream_value[batch_start + 8..batch_start + 8 + meta_len]
+  let root = fbmod.fb_root(metadata)?
+  let rb_opt = fbmod.fb_uoffset_field(metadata, root, 2)?
+  let rb_pos = rb_opt ?? -1
+  let buffers_opt = fbmod.fb_uoffset_field(metadata, rb_pos, 2)?
+  let buffers_pos = buffers_opt ?? -1
+  let length_pos = fbmod.fb_vector_elem(buffers_pos, 1, 16) + 8
+  let original_length = fbmod.fb_read_i64(metadata, length_pos)?
+  let mutated = bytes.concat(
+    [
+      metadata[0..length_pos],
+      bytes.pack_le(original_length + 4, 8)?,
+      metadata[length_pos + 8..],
+    ],
+  )
+  assert ! (mutated == metadata)
+  let corrupted = bytes.concat([stream_value[0..batch_start + 8], mutated, stream_value[batch_start + 8 + meta_len..]])
+  assert ipc.read_stream(corrupted) is Err(_)
+}
