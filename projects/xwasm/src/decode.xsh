@@ -432,9 +432,7 @@ pure block_type(data: Bytes, pos: Int) -> Result[BlockTypeRead, DecodeError] {
 }
 
 pure read_f32(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
-  return Err(Truncated(pos)) when pos + 4 > data.len()
-  let slice = data.slice(pos, 4)
-  if let Ok(v) = bytes.unpack_le(slice, 4) {
+  if let Ok(v) = bytes.unpack_le(data, 4, offset: pos) {
     Ok({value: v, next: pos + 4})
   } else {
     Err(Truncated(pos))
@@ -442,9 +440,7 @@ pure read_f32(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
 }
 
 pure read_f64(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
-  return Err(Truncated(pos)) when pos + 8 > data.len()
-  let slice = data.slice(pos, 8)
-  if let Ok(v) = bytes.unpack_le(slice, 8) {
+  if let Ok(v) = bytes.unpack_signed(data, pos, 8, "little") {
     Ok({value: v, next: pos + 8})
   } else {
     Err(Truncated(pos))

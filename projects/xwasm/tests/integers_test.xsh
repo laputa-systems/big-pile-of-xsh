@@ -23,3 +23,13 @@ test wabt_integer_boundaries { |ctx|
     test.fail("WABT integer fixture did not decode")
   }
 }
+
+test wabt_float_constants_preserve_raw_bits { |ctx|
+  let data = (ctx.core_dir / p"fixtures/float_bits.wasm").read_bytes()?
+  if let Ok(m) = decode.decode(data) {
+    let expected: Result[Bytes, encode.EncodeError] = Ok(data)
+    assert encode.encode(m) == expected
+  } else {
+    test.fail("WABT float fixture did not decode")
+  }
+}

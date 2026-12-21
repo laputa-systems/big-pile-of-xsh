@@ -12,24 +12,6 @@ export enum EncodeError {
     BadInstr(Int),
 }
 
-pure join(parts: List[Bytes]) -> Bytes {
-  let out = collect {
-    for part in parts {
-      var i = 0
-      while i < part.len() {
-        yield part.byte_at(i) ?? 0
-        i = i + 1
-      }
-    }
-  }
-
-  if let Ok(b) = bytes.from_ints(out) {
-    b
-  } else {
-    bytes.from_text("")
-  }
-}
-
 pure byte_vec(vals: List[Int]) -> Result[Bytes, EncodeError] {
   if let Ok(b) = bytes.from_ints(vals) {
     Ok(b)
@@ -57,7 +39,7 @@ pure leb_s(n: Int) -> Result[Bytes, EncodeError] {
 pure section(id: Int, payload: Bytes) -> Result[Bytes, EncodeError] {
   if let Ok(sz) = leb_u(payload.len()) {
     if let Ok(h) = bytes.from_ints([id]) {
-      Ok(join([h, sz, payload]))
+      Ok(bytes.concat([h, sz, payload]))
     } else {
       Err(BadInstr(id))
     }
@@ -68,7 +50,7 @@ pure section(id: Int, payload: Bytes) -> Result[Bytes, EncodeError] {
 
 pure vec_of(parts: List[Bytes]) -> Result[Bytes, EncodeError] {
   if let Ok(count) = leb_u(parts.len()) {
-    Ok(join([count, @parts]))
+    Ok(bytes.concat([count, @parts]))
   } else {
     Err(BadInstr(0))
   }
@@ -96,7 +78,7 @@ pure encode_types(types: List[decode.FuncType]) -> Result[Bytes, EncodeError] {
     for ft in types {
       let params = type_vec(ft.params)?
       let results = type_vec(ft.results)?
-      yield join([byte_vec([96])?, params, results])
+      yield bytes.concat([byte_vec([96])?, params, results])
     }
   }
 
@@ -117,9 +99,9 @@ pure encode_memories(mems: List[decode.Memory]) -> Result[Bytes, EncodeError] {
       let min = leb_u(m.min)?
       if m.flags == 1 {
         let max = leb_u(m.max)?
-        yield join([flags, min, max])
+        yield bytes.concat([flags, min, max])
       } else {
-        yield join([flags, min])
+        yield bytes.concat([flags, min])
       }
     }
   }
@@ -132,7 +114,7 @@ pure encode_exports(exports: List[decode.Export]) -> Result[Bytes, EncodeError] 
   let parts = collect {
     for e in exports {
       let name_bytes = bytes.from_text(e.name)
-      let name_part = join([leb_u(name_bytes.len())?, name_bytes])
+      let name_part = bytes.concat([leb_u(name_bytes.len())?, name_bytes])
       let kind_byte: Int = if e.kind == .Func {
         0
       } else if e.kind == .Table {
@@ -142,7 +124,7 @@ pure encode_exports(exports: List[decode.Export]) -> Result[Bytes, EncodeError] 
       } else {
         3
       }
-      yield join([name_part, byte_vec([kind_byte])?, leb_u(e.index)?])
+      yield bytes.concat([name_part, byte_vec([kind_byte])?, leb_u(e.index)?])
     }
   }
 
@@ -158,33 +140,33 @@ pure encode_block_type(bt: decode.BlockType) -> Result[Bytes, EncodeError] {
 }
 
 pure encode_memarg(arg: decode.MemArg) -> Result[Bytes, EncodeError] {
-  join([leb_u(arg.align)?, leb_u(arg.offset)?])
+  bytes.concat([leb_u(arg.align)?, leb_u(arg.offset)?])
 }
 
 pure encode_instr(ins: decode.Instr) -> Result[Bytes, EncodeError] {
   match ins {
     decode.Unreachable => byte_vec([0])?
     decode.Nop => byte_vec([1])?
-    decode.Block(bt) => join([byte_vec([2])?, encode_block_type(bt)?])
-    decode.Loop(bt) => join([byte_vec([3])?, encode_block_type(bt)?])
-    decode.If(bt) => join([byte_vec([4])?, encode_block_type(bt)?])
+    decode.Block(bt) => bytes.concat([byte_vec([2])?, encode_block_type(bt)?])
+    decode.Loop(bt) => bytes.concat([byte_vec([3])?, encode_block_type(bt)?])
+    decode.If(bt) => bytes.concat([byte_vec([4])?, encode_block_type(bt)?])
     decode.Else => byte_vec([5])?
     decode.End => byte_vec([11])?
-    decode.Br(d) => join([byte_vec([12])?, leb_u(d)?])
-    decode.BrIf(d) => join([byte_vec([13])?, leb_u(d)?])
+    decode.Br(d) => bytes.concat([byte_vec([12])?, leb_u(d)?])
+    decode.BrIf(d) => bytes.concat([byte_vec([13])?, leb_u(d)?])
     decode.Return => byte_vec([15])?
-    decode.Call(idx) => join([byte_vec([16])?, leb_u(idx)?])
+    decode.Call(idx) => bytes.concat([byte_vec([16])?, leb_u(idx)?])
     decode.Drop => byte_vec([26])?
     decode.Select => byte_vec([27])?
-    decode.LocalGet(idx) => join([byte_vec([32])?, leb_u(idx)?])
-    decode.LocalSet(idx) => join([byte_vec([33])?, leb_u(idx)?])
-    decode.LocalTee(idx) => join([byte_vec([34])?, leb_u(idx)?])
-    decode.GlobalGet(idx) => join([byte_vec([35])?, leb_u(idx)?])
-    decode.GlobalSet(idx) => join([byte_vec([36])?, leb_u(idx)?])
-    decode.I32Const(v) => join([byte_vec([65])?, leb_s(v)?])
-    decode.I64Const(v) => join([byte_vec([66])?, leb_s(v)?])
-    decode.F32Const(bits) => join([byte_vec([67])?, byte_vec(f32_bytes(bits))?])
-    decode.F64Const(bits) => join([byte_vec([68])?, byte_vec(f64_bytes(bits))?])
+    decode.LocalGet(idx) => bytes.concat([byte_vec([32])?, leb_u(idx)?])
+    decode.LocalSet(idx) => bytes.concat([byte_vec([33])?, leb_u(idx)?])
+    decode.LocalTee(idx) => bytes.concat([byte_vec([34])?, leb_u(idx)?])
+    decode.GlobalGet(idx) => bytes.concat([byte_vec([35])?, leb_u(idx)?])
+    decode.GlobalSet(idx) => bytes.concat([byte_vec([36])?, leb_u(idx)?])
+    decode.I32Const(v) => bytes.concat([byte_vec([65])?, leb_s(v)?])
+    decode.I64Const(v) => bytes.concat([byte_vec([66])?, leb_s(v)?])
+    decode.F32Const(bits) => bytes.concat([byte_vec([67])?, float32_bits(bits)?])
+    decode.F64Const(bits) => bytes.concat([byte_vec([68])?, float64_bits(bits)?])
     decode.I32Load(a) => mem_op(40, a)
     decode.I32Load8U(a) => mem_op(45, a)
     decode.I32Load8S(a) => mem_op(44, a)
@@ -308,25 +290,23 @@ pure encode_instr(ins: decode.Instr) -> Result[Bytes, EncodeError] {
 }
 
 pure mem_op(op: Int, arg: decode.MemArg) -> Result[Bytes, EncodeError] {
-  join([byte_vec([op])?, encode_memarg(arg)?])
+  bytes.concat([byte_vec([op])?, encode_memarg(arg)?])
 }
 
-pure f32_bytes(bits: Int) -> List[Int] {
-  [bits % 256, bits / 256 % 256, bits / 65536 % 256, bits / 16777216 % 256]
-}
-
-pure f64_bytes(bits: Int) -> List[Int] {
-  var v = bits
-  var i = 0
-  let out = collect {
-    while i < 8 {
-      yield (v % 256 + 256) % 256
-      v = v / 256
-      i = i + 1
-    }
+pure float32_bits(bits: Int) -> Result[Bytes, EncodeError] {
+  if let Ok(raw) = bytes.pack_le(bits, 4) {
+    Ok(raw)
+  } else {
+    Err(BadInstr(67))
   }
+}
 
-  out
+pure float64_bits(bits: Int) -> Result[Bytes, EncodeError] {
+  if let Ok(raw) = bytes.pack_signed(bits, 8, "little") {
+    Ok(raw)
+  } else {
+    Err(BadInstr(68))
+  }
 }
 
 pure encode_body(body: decode.FuncBody) -> Result[Bytes, EncodeError] {
@@ -340,15 +320,15 @@ pure encode_body(body: decode.FuncBody) -> Result[Bytes, EncodeError] {
         j = j + 1
       }
 
-      yield join([leb_u(count)?, val_type_byte(body.locals[i])?])
+      yield bytes.concat([leb_u(count)?, val_type_byte(body.locals[i])?])
       i = j
     }
   }
 
   let locals_part = vec_of(groups)?
   var instr_parts = [encode_instr(ins)? for ins in body.instrs]
-  let body_bytes = join([locals_part, @instr_parts])
-  join([leb_u(body_bytes.len())?, body_bytes])
+  let body_bytes = bytes.concat([locals_part, @instr_parts])
+  bytes.concat([leb_u(body_bytes.len())?, body_bytes])
 }
 
 pure encode_code(bodies: List[decode.FuncBody]) -> Result[Bytes, EncodeError] {
@@ -372,5 +352,5 @@ export pure encode(m: decode.WasmModule) -> Result[Bytes, EncodeError] {
     yield encode_code(m.bodies)? unless m.bodies.is_empty()
   }
 
-  Ok(join(parts))
+  Ok(bytes.concat(parts))
 }

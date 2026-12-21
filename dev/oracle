@@ -166,6 +166,8 @@ xwasm)
     cmp integers.wasm "$project/fixtures/integers.wasm"
     wasm-interp integers.wasm --run-all-exports > values
     awk 'NF != 3 || $2 != "=>" || $3 != "i32:1" {exit 1} END {if (NR != 17) exit 1}' values
+    wat2wasm "$project/reference/float_bits.wat" -o float_bits.wasm
+    cmp float_bits.wasm "$project/fixtures/float_bits.wasm"
     (cd "$project" && xsht test tests/integers_test.xsh)
     ;;
 xpg)
