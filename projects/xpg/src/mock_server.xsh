@@ -90,24 +90,12 @@ pure i16_bytes(value: Int) -> Result[Bytes, MockError] {
   }
 }
 
-pure signed32(value: Int) -> Int {
-  guard value >= 0 else {
-    return 4294967296 + value
+pure pack_signed(value: Int, width: Int) -> Result[Bytes, MockError] {
+  if let Ok(raw) = bytes.pack_signed(value, width, "big") {
+    Ok(raw)
+  } else {
+    fail .Protocol(f"signed field out of range for {width} bytes")
   }
-
-  value
-}
-
-pure signed16(value: Int) -> Int {
-  guard value >= 0 else {
-    return 65536 + value
-  }
-
-  value
-}
-
-pure i16_signed(value: Int) -> Result[Bytes, MockError] {
-  i16_bytes(signed16(value))
 }
 
 pure zero_byte() -> Result[Bytes, MockError] {
@@ -155,23 +143,12 @@ pure unpack_u16_at(data: Bytes, offset: Int) -> Result[Int, MockError] {
   fail .Protocol(f"could not unpack i16 at offset {offset}")
 }
 
-pure unpack_u32_at(data: Bytes, offset: Int) -> Result[Int, MockError] {
-  if offset < 0 or offset + 4 > data.len() {
+pure unpack_signed32_at(data: Bytes, offset: Int) -> Result[Int, MockError] {
+  if let Ok(v) = bytes.unpack_signed(data, offset, 4, "big") {
+    Ok(v)
+  } else {
     fail .Protocol(f"i32 read past end of {data.len()} bytes at offset {offset}")
   }
-
-  let result = bytes.unpack_be(data, 4, offset:)
-  if let Ok(v) = result {
-    return Ok(v)
-  }
-
-  fail .Protocol(f"could not unpack i32 at offset {offset}")
-}
-
-pure unpack_signed32_at(data: Bytes, offset: Int) -> Result[Int, MockError] {
-  let v = unpack_u32_at(data, offset)?
-  return Ok(v - 4294967296) when v >= 2147483648
-  Ok(v)
 }
 
 pure cstr_at(data: Bytes, offset: Int) -> Result[CstrResult, MockError] {
@@ -302,7 +279,7 @@ pure parameter_status_frame(name: Str, value: Str) -> Result[Bytes, MockError] {
 }
 
 pure backend_key_data_frame(pid: Int, key: Int) -> Result[Bytes, MockError] {
-  frame("K", bytes.concat([i32_bytes(signed32(pid))?, i32_bytes(signed32(key))?]))
+  frame("K", bytes.concat([pack_signed(pid, 4)?, pack_signed(key, 4)?]))
 }
 
 pure ready_frame(status: Str) -> Result[Bytes, MockError] {
@@ -329,8 +306,8 @@ pure row_description_frame(columns: List[ColumnDef]) -> Result[Bytes, MockError]
       yield i32_bytes(0)?
       yield i16_bytes(0)?
       yield i32_bytes(col.type_oid)?
-      yield i16_signed(col.type_size)?
-      yield i32_bytes(signed32(-1))?
+      yield pack_signed(col.type_size, 2)?
+      yield pack_signed(-1, 4)?
       yield i16_bytes(0)?
     }
   }
@@ -343,7 +320,7 @@ pure data_row_frame(row: ScriptRow) -> Result[Bytes, MockError] {
     yield i16_bytes(row.len())?
     for field in row {
       match field {
-        null => yield i32_bytes(signed32(-1))?
+        null => yield pack_signed(-1, 4)?
         value => {
           let text = value ?? ""
           let field_bytes = bytes.from_text(text)
