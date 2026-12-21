@@ -33,6 +33,11 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-18 | `xsht runtime-stats` reports `execution.live_bytes` that grow about 7.7 KB per item for a queue-fed `par-map`, while RssAnon stays flat. It reached 511 MB at 65,536 items with 2.6 MB RSS. A list-fed `par-map` and a plain loop report 0. Repro: [queue-fed par-map](#runtime-stats-live-bytes) | xmcp | tooling | medium | XSH-552 | filed in XSH TODO |
 | FB-19 | [`Float` has no `acos`, `asin` or `atan`; the `atan2` identity differs from libm `acos` by one ulp and flips one H3 resolution-0 cell](../projects/xgeo/FEEDBACK.md#f-01--float-has-no-acos-missing-primitive-low) | xgeo | missing primitive | low | [XSH #968](https://github.com/laputa-systems/xsh/pull/968) | fixed in XSH #968 (`e1b8d686`); awaiting a release, then replace the `atan2` identity and drop the excused row |
 | FB-15 | [Apparent 2 MiB startup RSS rise from `867789772` to `763c36a8`](#measuring-peak-rss) | all | measurement | closed | — | withdrawn: page-cache artifact |
+| FB-20 | [A call that misses the scalar call plan costs 10,000 to 17,000 instructions; a scalar-plan call costs 400](#call-and-construction-cost) | xmcp | performance | high | — | recorded, unfiled |
+| FB-21 | [Constructing a record costs 12,000 instructions for three fields, 19,000 for five, and 29,000 when two of the five take defaults](#call-and-construction-cost) | xmcp | performance | medium | — | recorded, unfiled |
+| FB-22 | [A `proc` called through a record field costs 1.9 times the same call by name](#call-and-construction-cost) | xmcp | performance | medium | — | recorded, unfiled |
+| FB-23 | [`if let w = a.b.c { return f(a, w) }` with an optional `proc` field `c` fails at run time with `compact.indexed-build` after `xsht check` passes](#optional-proc-field-in-a-nested-if-let) | xmcp | bug | medium | — | recorded, unfiled |
+| FB-24 | [`xsht profile` records nothing for code that a queue-fed `par-map` runs](#profiling-a-queue-fed-par-map) | xmcp | tooling | medium | — | recorded, unfiled |
 
 ## Release comparison on Linux arm64 musl
 
@@ -152,6 +157,108 @@ for r in queue |> par-map(jobs: 10) { |i| f"Hello, n{i}!" } {
 }
 print f"seen={seen}"
 ```
+
+## Call and construction cost
+
+XMCP's stdio server spends about 1.7 million user instructions per `tools/call`, and about 35 of the user-function calls and the record constructions in that path account for most of them. Profiling with `xsht profile` and ablation (see the next two sections) put the cost per operation below. Run `call-cost.xsh` and `callable-cost.xsh` as `perf stat -e instructions:u xsh FILE MODE 100000` minus the same run with count 0, divided by 100000. Linux x86_64, `6c3cd5e9` release and master `e1b8d6867`. The loop alone costs 949 instructions per iteration.
+
+| Mode | 6c3cd5e9 | master |
+|------|---------:|-------:|
+| `scalar`: `pure f(n: Int) -> Int` | 1,312 | 1,355 |
+| `mapped`: `pure f(m: Map[Any]) -> Int` | 9,998 | 11,094 |
+| `fallible`: `proc f(n: Int) -> Result[Int]`, called with `?` | 13,198 | 14,718 |
+| `held`: the same proc called through a local binding | 16,911 | 19,197 |
+| `record`: three fields | 12,345 | 14,029 |
+| `five`: five fields | 18,782 | 21,090 |
+| `five_defaulted`: five fields, three given, `d: Map[Any] = {}` and `e: Int = 0` defaulted | 29,430 | 34,059 |
+| `callable-cost.xsh named` | 15,859 | 18,303 |
+| `callable-cost.xsh field`: `let handler = tool.handler` then `handler(call)` | 29,730 | 37,090 |
+
+Any signature outside the scalar plan costs ten times the scalar call. A perf profile of the `mapped` loop shows memcpy, `FullFunctionView::header`, `LoweredValue` drop and clone, `resolve_active_call` and `finish_call_with_cleanup_contexts` as the largest self-time symbols. XMCP cut 24% of its per-call instructions (1,715,500 to 1,304,300) by calling fewer functions on the request path, not by doing less work. Proposed contract: a call and a record construction whose arguments are shared containers should cost within a small factor of a scalar call.
+
+```xsh
+## Cost of one call, by kind. Usage: call-cost.xsh MODE COUNT
+type Three = {a: Int, b: Str, c: Map[Any]}
+type Five = {a: Int, b: Str, c: Map[Any], d: Map[Any], e: Int}
+type FiveDefaulted = {a: Int, b: Str, c: Map[Any], d: Map[Any] = {}, e: Int = 0}
+pure scalar(n: Int) -> Int { n + 1 }
+pure mapped(m: Map[Any]) -> Int { 1 }
+proc fallible(n: Int) -> Result[Int] { Ok(n + 1) }
+proc task(n: Int) -> Result[Int] { Ok(n + 1) }
+
+proc main(...argv: List[Str]) [io, error] {
+  let mode = argv[0]
+  let count = argv[1].parse_int()?
+  let m: Map[Any] = {a: 1}
+  let held = task
+  var total = 0
+  if mode == "loop" { for index in range(count) { total += 1 } }
+  if mode == "scalar" { for index in range(count) { total += scalar(index) } }
+  if mode == "mapped" { for index in range(count) { total += mapped(m) } }
+  if mode == "fallible" { for index in range(count) { total += fallible(index)? } }
+  if mode == "held" { for index in range(count) { total += held(index)? } }
+  if mode == "record" { for index in range(count) { total += Three(a: index, b: "x", c: m).a } }
+  if mode == "five" { for index in range(count) { total += Five(a: index, b: "x", c: m, d: m, e: 1).a } }
+  if mode == "five_defaulted" { for index in range(count) { total += FiveDefaulted(a: index, b: "x", c: m).a } }
+  print f"{mode} {total}"
+}
+```
+
+```xsh
+## A proc called by name against the same proc called through a record field.
+## Usage: callable-cost.xsh MODE COUNT
+type Call = {method: Str, name: Str, args: Map[Any]}
+type Handler = proc(call: Call) [fs, net, process, env, time, error, io] -> Result[Map[Any], Error]
+type Tool = {name: Str, handler: Handler}
+
+proc greet(call: Call) -> Result[Map[Any], Error] {
+  Ok({text: call.name})
+}
+
+proc main(...argv: List[Str]) [fs, net, process, env, time, error, io] {
+  let mode = argv[0]
+  let count = argv[1].parse_int()?
+  let call = Call(method: "tools/call", name: "greet", args: {})
+  let tool = Tool(name: "greet", handler: greet)
+  var total = 0
+  if mode == "named" { for index in range(count) { total += greet(call)?.len() } }
+  if mode == "field" {
+    for index in range(count) {
+      let handler = tool.handler
+      total += handler(call)?.len()
+    }
+  }
+  print f"{mode} {total}"
+}
+```
+
+## Optional proc field in a nested if-let
+
+`xsht check` passes this script on `6c3cd5e9` and on master `e1b8d6867`. Running it fails with `compact.indexed-build: indexed IR could not encode \`full_ir_verification\`: ground producer parameter disagrees with its signature`. Binding the field first (`let found = registry.server.watch`, then `if let watch = found`) makes it run, and so does removing the `offered: Map[Any]` field. XMCP hit it in `mcp/dispatch.xsh` at `if let watch = registry.server.watch` and kept the two-step binding.
+
+```xsh
+type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Server = {watch: Watcher?}
+type Registry = {server: Server, offered: Map[Any]}
+
+proc listen(registry: Registry, watch: Watcher) -> Result[Int] { Ok(1) }
+
+proc route(registry: Registry) -> Result[Int] {
+  if let watch = registry.server.watch { return listen(registry, watch) }
+  Ok(0)
+}
+
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+
+proc main() [error] {
+  let registry = Registry(server: Server(watch: tick), offered: {})
+  print f"{route(registry)?}"
+}
+```
+
+## Profiling a queue-fed par-map
+
+`xsht profile --quiet fixtures/bench.xsh < requests.jsonl` on the XMCP stdio server reports only the main-thread loop (`serve`, `method:push`, `method:remove`). Every function that `perform` runs inside the queue-fed `par-map` is absent, although the profile header lists "fused par-map/reduce workers" as unobserved. A server whose work happens in a work list cannot be profiled by function. XMCP profiled a copy of its server that drains the queue sequentially instead.
 
 ## Producer review order
 
