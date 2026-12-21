@@ -62,8 +62,7 @@ Lane files are the named files in this project's `src/` (`src/frame.xsh`,
 - **Current-pin check:** `TcpConnection.recv` still documents only timeout
   failure and empty EOF, not the zero-timeout poll
   (`crates/xsh-registry/src/signature/docs.rs:3119-3121`). Native test
-  `bounded_loopback_poll_contract` and `probes/probe_poll_contract.xsh` pin the
-  empirical behavior.
+  `bounded_loopback_poll_contract` verifies idle timeouts and EOF.
 
 ## XNATS-3 — Explicit and implicit entry invocation (closed)
 
@@ -168,11 +167,9 @@ print ${main()?}
   - The language deliberately has no futures, async callbacks, channels or
     event loops (`docs/SPEC.md:5615-5618`, `docs/DESIGN.md:326-329`).
 - **Bounded diagnostic and regression coverage:**
-  `probes/probe_poll_contract.xsh` and `tests/concurrency_test.xsh` add a
-  self-contained loopback probe and native regressions that verify the
-  per-handle zero-timeout poll contract (`accept(timeout: 0)`, idle, buffered
-  and EOF `recv(timeout: 0)`) with bounded retries instead of wall-clock
-  assertions. `par_map_workers_accept_shared_listener` verifies one-evaluator
+  `tests/concurrency_test.xsh` checks typed timeouts on idle zero-timeout
+  accept and receive, then uses bounded blocking reads for data and EOF.
+  `par_map_workers_accept_shared_listener` verifies one-evaluator
   shared-listener accept fan-in and connection ownership, and
   `work_list_queue_dispatches_owner_pushes` verifies the owner-driven
   work-list queue. A native stalled-peer timing assertion was deliberately not

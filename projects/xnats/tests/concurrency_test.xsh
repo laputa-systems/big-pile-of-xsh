@@ -9,32 +9,11 @@ test bounded_loopback_poll_contract {
   test.error_kind(conn.recv(64, timeout: 0 * 1ms), "net-timeout")
 
   let _ = peer.send(b"R", timeout: 2 * 1s)?
-  var payload = null
-  var attempts = 0
-  while payload == null and attempts < 2000 {
-    if let Ok(bytes) = conn.recv(64, timeout: 0 * 1ms) {
-      payload = bytes
-    } else {
-      attempts += 1
-      time.sleep(1 * 1ms)
-    }
-  }
-
-  let got = payload ?? b""
-  if got != b"R" { test.fail("sent bytes never became readable") }
+  let payload = conn.recv(1, timeout: 2 * 1s)?
+  assert payload == b"R"
   let _ = peer.close()
-  var eof = false
-  var close_attempts = 0
-  while ! eof and close_attempts < 2000 {
-    if let Ok(bytes) = conn.recv(64, timeout: 0 * 1ms) {
-      eof = bytes.is_empty()
-    } else {
-      close_attempts += 1
-      time.sleep(1 * 1ms)
-    }
-  }
-
-  assert eof
+  let eof = conn.recv(1, timeout: 2 * 1s)?
+  assert eof.is_empty()
   let _ = conn.close()
   let _ = listener.close()
 }

@@ -49,8 +49,8 @@ xsht test
 - Owned `TcpConnection`s expose only per-handle zero-timeout probing: no
   multi-handle readiness/select, no raw fd, and a `send` timeout exposes no
   resumable progress. A stalled subscriber therefore stalls the single poll
-  loop until the two-second send timeout. `probes/probe_poll_contract.xsh`
-  records the loopback poll contract deterministically; see `FEEDBACK.md`
+  loop until the two-second send timeout. `tests/concurrency_test.xsh`
+  checks idle timeouts and EOF. See `FEEDBACK.md`
   XNATS-7 and `PARITY.md` next gate.
 - Use one entry point. An explicit call to `main()` can precede its implicit invocation.
 - `process.spawn_duplex` + `read_stdout_line` is a working way to start a

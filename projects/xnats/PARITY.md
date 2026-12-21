@@ -116,12 +116,9 @@ resumable buffering plus deterministic close/drop cleanup. The full contract
 is in `FEEDBACK.md` under XNATS-7; no speculative API or production
 architecture change is made in this slice.
 
-Deterministic native coverage added here is `tests/concurrency_test.xsh` and
-`probes/probe_poll_contract.xsh`: a bounded self-contained loopback probe of
-the per-handle zero-timeout poll contract, plus `par-map` shared-listener
-accept fan-in and owner-driven work-list queue regressions. They use bounded
-retry loops and identity/ordering assertions instead of wall-clock thresholds,
-so native CI does not depend on host socket-buffer sizes or scheduler timing.
+`tests/concurrency_test.xsh` checks idle zero-timeout accept and receive,
+then uses socket deadlines for data and EOF. It tests shared-listener
+accepts by bounded workers and owner-driven queue ordering.
 The existing Go blocked-reader check remains the observed stalled-peer
 evidence; a timing-based native stall test is intentionally omitted.
 
