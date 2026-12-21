@@ -10,7 +10,7 @@ test wabt_integer_boundaries { |ctx|
     assert encode.encode(m) == expected
     assert validate.validate_module(m) is Ok(_)
     if let Ok(instance) = interp.instantiate(m) {
-      assert m.exports.len() == 9
+      assert m.exports.len() == 18
       for entry in m.exports {
         let result = interp.call(instance, entry.name, [], 100)
         assert result.trap == null, entry.name
