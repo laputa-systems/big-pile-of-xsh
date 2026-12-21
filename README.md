@@ -48,6 +48,9 @@ to alternate the locked interpreter with another executable accepting
 the same script and arguments. Every trial checks the full output digest.
 Divide rows by elapsed seconds for throughput. CPU and peak RSS include
 startup and output. Short runs can fall below the timer resolution.
+`python3.14 dev/encode_reference.py xarrow 1` prints 64 independent wire rows.
+Bare invocation shows help and `--version` identifies the source by digest.
+
 The [NATS benchmark](projects/xnats/PARITY.md) measures an idle broker
 and verified message bursts. The codec benchmarks use `jaq` to report allocation counts
 and bytes by phase from a separate, output-checked `xsht runtime-stats`
