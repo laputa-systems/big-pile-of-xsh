@@ -117,7 +117,7 @@ is in `FEEDBACK.md` under XNATS-7; no speculative API or production
 architecture change is made in this slice.
 
 `tests/concurrency_test.xsh` checks idle zero-timeout accept and receive,
-then uses socket deadlines for data and EOF. It tests shared-listener
+then polls for data and EOF with a two-second deadline per event. It tests shared-listener
 accepts by bounded workers and owner-driven queue ordering.
 The existing Go blocked-reader check remains the observed stalled-peer
 evidence; a timing-based native stall test is intentionally omitted.

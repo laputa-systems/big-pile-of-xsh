@@ -9,11 +9,24 @@ test bounded_loopback_poll_contract {
   test.error_kind(conn.recv(64, timeout: 0 * 1ms), "net-timeout")
 
   let _ = peer.send(b"R", timeout: 2 * 1s)?
-  let payload = conn.recv(1, timeout: 2 * 1s)?
-  assert payload == b"R"
-  let _ = peer.close()
-  let eof = conn.recv(1, timeout: 2 * 1s)?
-  assert eof.is_empty()
+  for expected in [b"R", b""] {
+    let deadline = time.monotonic()? + 2000000000
+    loop {
+      let read = conn.recv(1, timeout: 0 * 1ms)
+      if let Ok(data) = read {
+        assert data == expected
+        break
+      }
+
+      test.error_kind(read, "net-timeout")
+      assert time.monotonic()? < deadline
+    }
+
+    if ! expected.is_empty() {
+      let _ = peer.close()
+    }
+  }
+
   let _ = conn.close()
   let _ = listener.close()
 }

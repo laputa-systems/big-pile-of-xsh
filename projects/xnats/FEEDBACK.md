@@ -168,7 +168,7 @@ print ${main()?}
     event loops (`docs/SPEC.md:5615-5618`, `docs/DESIGN.md:326-329`).
 - **Bounded diagnostic and regression coverage:**
   `tests/concurrency_test.xsh` checks typed timeouts on idle zero-timeout
-  accept and receive, then uses bounded blocking reads for data and EOF.
+  accept and receive, then polls for data and EOF. Only typed timeouts are retried.
   `par_map_workers_accept_shared_listener` verifies one-evaluator
   shared-listener accept fan-in and connection ownership, and
   `work_list_queue_dispatches_owner_pushes` verifies the owner-driven

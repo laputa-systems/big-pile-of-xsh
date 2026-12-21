@@ -49,8 +49,14 @@ port() { xsh "$root/dev/port.xsh"; }
 cd "$work"
 case "$lane" in
 xarrow|xgrpc|xpg)
+    generator=$root/dev/encode_reference.py
+    python3.14 "$generator" > bare
+    python3.14 "$generator" -h > help
+    cmp bare help
+    python3.14 "$generator" --version
+    if python3.14 "$generator" "$lane" 0 2> usage; then exit 1; else test "$?" -eq 2; fi
     for copies in 1 8 128; do
-        python3.14 "$root/dev/encode_reference.py" "$lane" "$copies" > "$work/expected"
+        python3.14 "$generator" "$lane" "$copies" > "$work/expected"
         (cd "$project" && xsh fixtures/encode.xsh "$copies") > "$work/actual"
         cmp "$work/expected" "$work/actual"
     done
