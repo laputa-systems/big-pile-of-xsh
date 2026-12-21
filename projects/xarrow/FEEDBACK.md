@@ -8,7 +8,7 @@ All findings below were reproduced against the pinned toolchain (`release-8a71ca
 - **Observed:** `bytes.pack_le(-1, 4)?` fails at runtime: `bytes-pack: value does not fit in requested width`. `bytes.unpack_le` of `ff` returns `255`, never `-1`, and there is no `signed:` named parameter (check error `unknown named parameter 'signed'`). All positive-width packing is unsigned-only; `pack_le(4294967295, 4)` works, `pack_le(-1, 4)` does not.
 - **Repro:** `let b = bytes.pack_le(-1, 4)?` (see probe `p24` in L0 notes; also `tests/t_codec.xsh::int32_out_of_range` for the boundary).
 - **Classification:** bug (missing signedness), severity: high for binary-format work.
-- **Workaround:** hand-rolled `floor_div`/`mod_floor` packing in `src/codec.xsh` (`pack_int32_le`/`pack_int64_le`); `bytes.unpack_le` is used only for unsigned framing fields.
+- **Resolved in 867789772** with `bytes.pack_signed` and `bytes.unpack_signed`. Removed the `floor_div` and `mod_floor` helpers.
 
 ## 2. No float packing API
 
@@ -16,7 +16,7 @@ All findings below were reproduced against the pinned toolchain (`release-8a71ca
 - **Observed:** only `bytes.unpack_float` exists. There is no way to serialize a `Float` without computing its IEEE-754 bit pattern by hand.
 - **Repro:** `bytes.pack_float(...)` → `unknown method/function` at check time; the only float→bytes path is `float_to_bits_i64` + `pack_int64_le` in `src/codec.xsh`.
 - **Classification:** feature gap, severity: high for binary formats.
-- **Workaround:** only the encoder still constructs the binary64 representation. The reader uses `bytes.unpack_float`. See the differential workload in `PARITY.md`. Remove the encoder when a qualified packing API covers the same vectors.
+- **Resolved in 867789772** with `bytes.pack_float`. The reader uses `bytes.unpack_float`.
 
 ## 3. No shift or bitwise operators on `Int`
 
@@ -24,7 +24,7 @@ All findings below were reproduced against the pinned toolchain (`release-8a71ca
 - **Observed:** `1 << 3` is a parse error (`expected expression`); `12 & 10` / `12 | 10` fail with `check.set-operator: '&' requires two sets, not Int`. Only `Int.bit_and` / `bit_or` / `clear_bits` exist, and they require non-negative operands (contract: "Both operands must be non-negative"), so sign handling and shifts must be emulated.
 - **Repro:** see L0 probes `p9`/`q6`.
 - **Classification:** feature gap, severity: medium (workaround exists via `* 256` / division loops, but every codec pays for it).
-- **Workaround:** byte extraction by `mod_floor`/`floor_div` over 256; `pow2` loop for bitmap masks.
+- **Current use** — bitmap decoding uses `bit_and` on nonnegative bytes.
 
 ## 4. `Int` arithmetic traps on overflow; `Int` is 64-bit signed only
 

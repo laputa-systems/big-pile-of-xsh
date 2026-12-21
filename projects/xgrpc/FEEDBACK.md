@@ -144,18 +144,16 @@ h2c prior knowledge), reusing fleet work.
 - **Classification:** language-design / API wart (silent width-8
   sign flip is a trap).
 
-## F-04 — No float→bits primitive
+## F-04 — Float packing (resolved in 867789772)
 
 - **Expected:** `bytes.pack_float(value, format, endian)` mirroring
   `bytes.unpack_float`.
 - **Observed:** `xsht api` lists only `unpack_float`; `Float` has
   `format_number` (converts by truncation, not bit-exact) and no
-  bit access. Floats must be packed by arithmetic decomposition
-  (sign via `1.0/value`, exponent via `log`/`floor`, mantissa via
-  scaling and `round`) — implemented in wire.xsh, verified
-  round-trip including subnormals, NaN and infinities.
-- **Classification:** missing-primitive. A generic float-pack would
-  serve every binary format lane.
+  bit access on the original release.
+- **Resolution** — [XSH #932](https://github.com/laputa-systems/xsh/pull/932)
+  replaces the arithmetic conversion. Compare tagged bytes with
+  `dev/check oracle-xgrpc` and the packed Go boundary vectors.
 
 ## F-05 — Reference acquisition (resolved for wire probes)
 

@@ -16,12 +16,9 @@ feedback index before filing.
   return `Err`; `bytes.unpack_be([255,255], 2)` returns `65535`
   (unsigned). Negative width (`-2`) also returns `Err` for
   unpack, so width sign is not a convention.
-- **Impact:** signed protocol fields (negative `DataRow` length
-  for NULL, negative `type_modifier` `-1`, `attr_num`) must be
-  hand-converted: `4294967296 + value` / `65536 + value` and
-  `>= 2147483648 -> value - 4294967296` on decode. Worked around
-  in `pg.xsh` (`signed32`/`be32_signed_at` style helpers) and
-  `mock_server.xsh` (`signed32`/`signed16`).
+- **Resolved in 867789772** — the client and mock use `bytes.pack_signed`
+  and `bytes.unpack_signed` for signed big-endian fields. Negative lengths
+  and type modifiers no longer require manual adjustment. OIDs stay unsigned.
 - **Repro:** `bytes.pack_be(-1, 2)` → Err; `bytes.unpack_be(b"\xff\xff", 2)` → 65535.
 - **Severity:** medium. Every binary protocol pays for this.
 

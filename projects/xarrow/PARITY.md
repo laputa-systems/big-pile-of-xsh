@@ -1,6 +1,6 @@
 # xarrow parity ledger (L1)
 
-Pins and hashes: `reference.lock.json`. Toolchain: pinned `release-8a71ca7db861e02176a6e5151621bd10395ed588` via `.tools/xsh` / `.tools/xsht` only. Normative: Apache Arrow `Columnar.rst` + `format/Schema.fbs` / `format/Message.fbs` / `format/File.fbs` at `76a9290ff3e602f9ce361ba6696f919a0b03583a`.
+Pins and hashes: `reference.lock.json`. Toolchain from the [root lock](../../sources.lock.json). Normative: Apache Arrow `Columnar.rst` + `format/Schema.fbs` / `format/Message.fbs` / `format/File.fbs` at `76a9290ff3e602f9ce361ba6696f919a0b03583a`.
 
 ## Denominator (frozen at L1)
 
@@ -40,7 +40,7 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 
 ## Deficiencies found
 
-See `FEEDBACK.md` (6 findings, all reproduced with minimal XSH probes). Most impactful for this lane: `bytes.pack_le`/`unpack_le` are unsigned-only (no signed overload), there is no float packing API, no shift/bitwise operators on `Int`, and no mutable `Bytes` — the codec therefore builds bytes from `List[Int]` via `bytes.from_ints` and packs IEEE-754 binary64 by hand.
+The [original findings](FEEDBACK.md) led to signed field and float conversions. The encoder and decoder now use XSH byte primitives. Bitmap decoding uses nonnegative masks.
 
 ## Binary64 decode comparison
 
@@ -82,6 +82,6 @@ Python `struct.pack("<qd", ...)`. The same inputs in `dev/check performance`
 exercise 64, 512 and 8,192 signed Int64 and Float64 pairs including signed zero,
 subnormals and finite extremes. Each run includes hex output. For a
 same-runner comparison use `xsh fixtures/encode.xsh 128` in each version
-of this lane and alternate versions over five pairs. The [generic packing
-candidate](https://github.com/laputa-systems/xsh/pull/932) reduced retired
+of this lane and alternate versions over five pairs. The [released packing
+primitives](https://github.com/laputa-systems/xsh/pull/932) reduced retired
 instructions on macOS arm64 while preserving the full output.

@@ -61,7 +61,7 @@ for copies in 1 26; do
     trials "$@"
 done
 script=fixtures/encode.xsh
-for lane in xarrow xgrpc xpg; do
+for lane in xarrow xgrpc xpg xwasm; do
     cd "$root/projects/$lane"
     for input in 1 8 128; do
         rows=$((input * 64))
@@ -75,6 +75,9 @@ for lane in xarrow xgrpc xpg; do
             xpg-1) digest=27c04127eebfe9bd5ac217d508098e440ac52fb96bf5ded81211c9e87a33add4 ;;
             xpg-8) digest=51ca0b54813be1a7f248537f7897042f80897c164c78b4466f225a3707fb536a ;;
             xpg-128) digest=ed45454864a0bab61874b7d999e00b8a2171f2be3b1f59e37cf2f2a8af970c39 ;;
+            xwasm-1) rows=$input; digest=a9dfc8cbe6773a26ff9eeac5a4a4af95987ff1f96f51806b4cac05ab9551b04c ;;
+            xwasm-8) rows=$input; digest=a8d0653e6794abf79cd9f2dfe52220af3c831ae712202fb0e8d384dae74c8b16 ;;
+            xwasm-128) rows=$input; digest=9283f7917a9da77d280d518a3de1e78716124eaec9c9b8915257fb91fb0dcc26 ;;
             *) exit 2 ;;
         esac
         trials "$@"

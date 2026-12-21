@@ -56,7 +56,7 @@ all patterns on the wire while keeping XSH arithmetic checked.
 `b[0] = 9` → `check.assign-target`. Byte access is only
 `Bytes.byte_at(i) -> Int?`, `Bytes.slice`, and whole-buffer
 `bytes.from_ints` / `bytes.pack_le` / `bytes.unpack_le` /
-`bytes.unpack_float`. There is no `bytes.pack_float` and no way to
+`bytes.unpack_float`. The current release adds `bytes.pack_float` but still has no way to
 write a single byte in place. The interpreter keeps memory as
 `List[Int]` and rebuilds it on store; the decoder reads bytes via
 `byte_at` + `?? -1`.
@@ -64,8 +64,8 @@ write a single byte in place. The interpreter keeps memory as
 ## F5 — No `f32` type; float arithmetic is host-`Float` only — feature
 
 No `f32` type, no `Float` remainder (`7.5 % 2.0` → type mismatch),
-no float→bits conversion. Float constants are stored as bit patterns
-(`bytes.unpack_le` / `bytes.pack_le`), but f32/f64 arithmetic,
+and originally no float packing. The encoder now preserves raw constant
+bits with unsigned 32-bit and signed 64-bit packing, but f32/f64 arithmetic,
 truncation and conversion opcodes cannot be executed faithfully, so
 the interpreter traps `Unsupported(opcode)` for them. This is the
 main L3 gap.

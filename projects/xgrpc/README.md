@@ -43,15 +43,10 @@ xsht test
 ## Design notes
 
 - **Unsigned 64-bit values are (hi, lo) pairs.** XSH `Int` is signed
-  64-bit with trapping overflow and no shift operators, so varint
-  accumulation and float packing are done with quotient/remainder
-  arithmetic on pairs. `bytes.pack_le`/`unpack_le` are unsigned-only
-  (widths 1/2/4) or signed (width 8) — the codec never relies on them
-  for 64-bit values.
-- **Float packing is arithmetic, not bit tricks.** `float_to_fixed64/32`
-  decompose sign/exponent/mantissa via `log`, `floor`, `round`, and
-  comparisons; NaN and infinities encode as canonical bit patterns.
-  This is the only float→bits path XSH offers (no `pack_float`).
+  64-bit with checked overflow. Each half holds one unsigned 32-bit word.
+- **Floating-point fields** use `bytes.pack_float` with little-endian
+  binary32 or binary64. The message encoder emits the packed field
+  directly. The fixed-word helpers remain available for bit inspection.
 - **Decode accepts equivalent encodings**: field order is free,
   packed and unpacked repeated fields decode identically, non-minimal
   varints are accepted, unknown fields are preserved verbatim.

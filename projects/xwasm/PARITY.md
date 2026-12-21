@@ -119,7 +119,7 @@ these exact binaries. These are the two official corpus cases compared.
 | Calls (nested, depth-capped) | yes | done (mechanism) | Call dispatch + depth cap 64; no multi-function fixture yet |
 | Traps: div-by-zero, fuel exhaustion, bad export | yes | done | `div_trap_zero`, `spin_fuel_exhausted`, `bad_export` |
 | Fuel (instruction) budget | yes | done | `spin_fuel_exhausted` (100 fuel) |
-| Float arithmetic (f32/f64 ops, trunc/convert) | L3 scoped | **explicitly unsupported** | Decoder accepts the opcodes; interpreter returns `Unsupported(opcode)` traps. f32/f64 arithmetic needs IEEE-754 handling XSH does not expose (no f32 type, no float→bits). See FEEDBACK.md. |
+| Float arithmetic (f32/f64 ops, trunc/convert) | L3 scoped | **explicitly unsupported** | Decoder accepts the opcodes; interpreter returns `Unsupported(opcode)` traps. Raw float constants now round-trip through the WABT `float_bits.wat` fixture, including negative NaN payloads. Arithmetic still requires guest rounding and trap semantics. See FEEDBACK.md. |
 | Tables, globals, memory.grow, SIMD, GC, reference types, multi-memory | no | excluded | Decoder rejects unknown sections; validator rejects global ops; interpreter traps `Unsupported`. Explicit dispositions, no silent success. |
 
 ## Denominator freeze
@@ -129,3 +129,14 @@ arithmetic, control flow, memory, calls, traps, bounded fuel. Excluded
 from the denominator: SIMD, GC, multi-memory, component model, WASI,
 float arithmetic execution, tables/globals. Newer stable features get
 explicit `Unsupported` diagnostics rather than silent acceptance.
+
+## Module encoding benchmark
+
+Run `xsh fixtures/encode.xsh 128` in this lane. The fixture decodes
+`fixtures/integers.wasm` once, encodes it repeatedly, checks each copy
+and prints hex. The external profile regenerates the module with WABT.
+For the pre-migration implementation copy only the benchmark script
+to this lane at `3f413dd` and use the same release on both sides.
+The measured reduction covers both the byte concatenation change and
+the fixed-width codec changes. The integer module contains no float
+constants. The separate `float_bits.wat` fixture checks those bytes.

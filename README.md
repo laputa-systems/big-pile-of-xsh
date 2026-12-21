@@ -43,7 +43,8 @@ profile runs on all three supported platforms.
 ## Performance
 
 Run `dev/check performance` for five trials at two sizes of H3
-decoding and three sizes of Arrow, Protobuf and PostgreSQL wire conversion. Use `dev/bench /absolute/path/to/runner`
+decoding and three sizes of Arrow, Protobuf and PostgreSQL wire conversion
+and Wasm module re-encoding. Use `dev/bench /absolute/path/to/runner`
 to alternate the locked interpreter with another executable accepting
 the same script and arguments. Every trial checks the full output digest.
 Divide rows by elapsed seconds for throughput. CPU and peak RSS include
@@ -57,6 +58,26 @@ and bytes by phase from a separate, output-checked `xsht runtime-stats`
 run on the pinned interpreter. Its timing is excluded. The optional
 runner and NATS benchmark report no allocation counts.
 
+### Effect of XSH #932
+
+The [qualified release](https://github.com/laputa-systems/xsh/releases/tag/release-86778977246051d75c35a54dab6cb31d05d2d0c3)
+replaces handwritten signed fields and floating-point encoders. The
+[paired measurements](https://github.com/laputa-systems/big-pile-of-xsh/commit/7e765b7)
+use that same runtime for both versions. The Wasm comparison also removes
+per-byte concatenation. All outputs matched Python or WABT.
+
+| Workload | Median CPU seconds, before → after | Execution bytes allocated, MB | Peak RSS, MB |
+|---|---:|---:|---:|
+| Arrow, 8,192 pairs | 0.81 → 0.02 | 96.2 → 26.9 | 22.9 → 22.2 |
+| Protobuf, 8,192 pairs | 0.27 → 0.15 | 532.7 → 326.5 | 24.6 → 24.2 |
+| PostgreSQL, 8,192 rows | 0.09 → 0.05 | 169.4 → 140.4 | 25.0 → 25.0 |
+| Wasm, 128 modules | 0.39 → 0.20 | 566.8 → 395.1 | 30.8 → 30.7 |
+
+Five alternating pairs on macOS arm64 include startup and output. Wasm
+ran on a busy host. Its paired CPU ratios ranged from 1.86 to 2.11.
+The timer reports hundredths of a second. Allocation traffic sums all
+requests during execution and can far exceed peak memory.
+
 ## Independent checks
 
 These are bounded comparisons. Each lane's parity ledger records its gaps.
@@ -65,10 +86,10 @@ Foreign tools stay outside the production import path.
 | Lane | Native tests | Comparison |
 |---|---:|---|
 | [xnats](projects/xnats/PARITY.md) | 54 | Pinned nats-server and nats.go, including delivery limits, queues, request/reply and a stalled subscriber |
-| [xarrow](projects/xarrow/PARITY.md) | 70 | Five primitive columns in both directions with PyArrow 26.0.1, including nullable sliced multi-batch streams |
+| [xarrow](projects/xarrow/PARITY.md) | 71 | Five primitive columns in both directions with PyArrow 26.0.1, including nullable sliced multi-batch streams |
 | [xgrpc](projects/xgrpc/PARITY.md) | 53 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries and descriptor metadata, no RPC transport |
-| [xpg](projects/xpg/PARITY.md) | 24 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of nullable bound parameters, multiple results and error recovery on 20devel |
-| [xwasm](projects/xwasm/PARITY.md) | 145 | Two official memory bounds, 68 WAT validation cases and select execution with pinned WABT |
+| [xpg](projects/xpg/PARITY.md) | 25 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of nullable bound parameters, multiple results and error recovery on 20devel |
+| [xwasm](projects/xwasm/PARITY.md) | 146 | Two official memory bounds, 68 WAT validation cases, 17 integer assertions and raw float constants with pinned WABT |
 | [xcrdt](projects/xcrdt/PARITY.md) | 28 | Six byte-identical scalar change pairs exported to Automerge, 16 Automerge 3.6.0 change fixtures, keyed conflicts, concurrent list inserts, dependencies, actor forks and replay |
 | [xical](projects/xical/PARITY.md) | 36 | Pinned libical, 11 serialized content lines, five malformed cases and 67 daily, weekly and monthly recurrence instants |
 | [xgeo](projects/xgeo/PARITY.md) | 16 | H3 C, 122 base cell centers, 3,968 IDs, 65,385 resolution-zero points and ten great-circle pairs |
