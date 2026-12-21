@@ -178,7 +178,7 @@ Foreign tools stay outside the production import path.
 | [xwasm](projects/xwasm/PARITY.md) | 146 | Two official memory bounds, 68 WAT validation cases, 17 integer assertions, nine word assertions and raw float constants with pinned WABT |
 | [xcrdt](projects/xcrdt/PARITY.md) | 28 | Six byte-identical scalar change pairs exported to Automerge, 16 Automerge 3.6.0 change fixtures, keyed conflicts, concurrent list inserts, dependencies, actor forks and replay |
 | [xical](projects/xical/PARITY.md) | 36 | Pinned libical, 11 serialized content lines, five malformed cases and 67 daily, weekly and monthly recurrence instants |
-| [xgeo](projects/xgeo/PARITY.md) | 22 | H3 C, 3,968 IDs, 65,385 resolution-zero points, 27,152 point-to-cell comparisons and 39,409 cell centers at resolutions 0-15 (one row excused for FB-19), ten great-circle pairs |
+| [xgeo](projects/xgeo/PARITY.md) | 22 | H3 C, 3,968 IDs, 65,385 resolution-zero points, 27,152 point-to-cell comparisons and 39,409 cell centers at resolutions 0-15, all matching, ten great-circle pairs |
 
 See the [feedback index](docs/feedback-index.md) for reproductions and
 producer priorities and its consumption log for the producer fixes in use.

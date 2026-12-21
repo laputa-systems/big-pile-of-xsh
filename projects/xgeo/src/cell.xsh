@@ -767,14 +767,7 @@ pure closest_face(p: Vec3) -> FaceIjkDistance {
 pure vec3_to_face_ijk(p: Vec3, res: Int) -> FaceIjk {
   let nearest = closest_face(p)
   let face = nearest.face
-  # H3 takes acos(1 - sqd / 2); Float has no acos (FB-19), so use the atan2 identity.
-  let cos_r = 1.0 - nearest.sqd * 0.5
-  var sin_r_sq = (1.0 - cos_r) * (1.0 + cos_r)
-  if sin_r_sq < 0.0 {
-    sin_r_sq = 0.0
-  }
-
-  var r = sin_r_sq.sqrt().atan2(cos_r)
+  var r = (1.0 - nearest.sqd * 0.5).acos()
   return FaceIjk(face:, c: hex2d_to_ijk(0.0, 0.0)) when r < EPSILON
 
   var theta = pos_angle_rads(FACE_AXIS_AZ[face] - pos_angle_rads(azimuth_rads(face_center(face), p)))
@@ -923,7 +916,7 @@ pure face_ijk_to_vec3(f: FaceIjk, res: Int) -> Vec3 {
     r = r * M_RSQRT7
   }
 
-  r = (r * RES0_U_GNOMONIC).atan2(1.0)
+  r = (r * RES0_U_GNOMONIC).atan()
   if res % 2 == 1 {
     theta = pos_angle_rads(theta + M_AP7_ROT_RADS)
   }

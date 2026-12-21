@@ -11,12 +11,6 @@
 #define PI 3.14159265358979323846
 #define MAX_ROW 512
 
-/* The one generated point whose resolution-0 cell differs from H3 because XSH
- * has no Float.acos (docs/feedback-index.md FB-19). It is excused only when
- * it mismatches, and reported separately. */
-#define FB19_LAT_DEG -9.3183519820071758
-#define FB19_LNG_DEG -137.90090803558115
-
 static uint64_t rng_state = 0x9e3779b97f4a7c15ULL;
 
 static double next_unit(void) {
@@ -202,7 +196,6 @@ static void fail_row(int line_no, const char *what) {
 static int check_encode(void) {
     char line[MAX_ROW];
     long rows = 0, matched[RESOLUTIONS] = {0}, mismatched[RESOLUTIONS] = {0};
-    long fb19 = 0;
     int line_no = 0;
     while (fgets(line, sizeof(line), stdin)) {
         line_no++;
@@ -226,9 +219,6 @@ static int check_encode(void) {
             if (latLngToCell(&g, res, &want) != E_SUCCESS) return 1;
             if (want == got)
                 matched[res]++;
-            else if (res == 0 && lat_deg == FB19_LAT_DEG &&
-                     lng_deg == FB19_LNG_DEG)
-                fb19++;
             else {
                 mismatched[res]++;
                 fprintf(stderr, "line %d res %d: want %" PRIx64 " got %" PRIx64 "\n",
@@ -249,7 +239,6 @@ static int check_encode(void) {
                matched[res], mismatched[res]);
         bad += mismatched[res];
     }
-    printf("known FB-19 acos ties %ld\n", fb19);
     return bad != 0;
 }
 
