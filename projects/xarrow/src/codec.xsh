@@ -80,31 +80,12 @@ export pure pack_int64_le(value: Int) -> Result[Bytes, Error] {
 
 ## Pack an unsigned 32-bit integer little-endian.
 export pure pack_u32_le(value: Int) -> Result[Bytes, Error] {
-  if value < 0 or value > 4294967295 {
-    return Err(error.failure("uint32 value out of range"))
-  }
-
-  var v = value
-  var i = 0
-  let out: List[Int] = collect {
-    while i < 4 {
-      yield mod_floor(v, 256)
-      v = floor_div(v, 256)
-      i = i + 1
-    }
-  }
-
-  bytes.from_ints(out)
+  bytes.pack_le(value, 4)
 }
 
 ## Pack an unsigned 16-bit integer little-endian.
 export pure pack_u16_le(value: Int) -> Result[Bytes, Error] {
-  return Err(error.failure("uint16 value out of range")) when value < 0 or value > 65535
-
-  var out = []
-  out += [mod_floor(value, 256)]
-  out += [floor_div(value, 256)]
-  bytes.from_ints(out)
+  bytes.pack_le(value, 2)
 }
 
 ## Pack a signed 16-bit integer little-endian.
@@ -121,26 +102,14 @@ export pure pack_i16_le(value: Int) -> Result[Bytes, Error] {
 
 ## Read a little-endian unsigned 32-bit integer at offset.
 export pure unpack_u32_le(data: Bytes, offset: Int) -> Result[Int, Error] {
-  if offset < 0 or offset + 4 > data.len() {
-    return Err(error.failure("uint32 read out of range"))
-  }
-
-  let b0 = byte_at(data, offset)?
-  let b1 = byte_at(data, offset + 1)?
-  let b2 = byte_at(data, offset + 2)?
-  let b3 = byte_at(data, offset + 3)?
-  Ok(b0 + b1 * 256 + b2 * 65536 + b3 * 16777216)
+  return Err(error.failure("uint32 read out of range")) when offset < 0 or offset > data.len() - 4
+  bytes.unpack_le(data, 4, offset:)
 }
 
 ## Read a little-endian unsigned 16-bit integer at offset.
 export pure unpack_u16_le(data: Bytes, offset: Int) -> Result[Int, Error] {
-  if offset < 0 or offset + 2 > data.len() {
-    return Err(error.failure("uint16 read out of range"))
-  }
-
-  let b0 = byte_at(data, offset)?
-  let b1 = byte_at(data, offset + 1)?
-  Ok(b0 + b1 * 256)
+  return Err(error.failure("uint16 read out of range")) when offset < 0 or offset > data.len() - 2
+  bytes.unpack_le(data, 2, offset:)
 }
 
 ## Read a little-endian signed 32-bit integer at offset.

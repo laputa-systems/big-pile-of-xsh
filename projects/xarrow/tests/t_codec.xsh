@@ -41,6 +41,16 @@ test u32_roundtrip {
   assert v == 4294967295
 }
 
+test unsigned_field_limits {
+  assert xcodec.pack_u16_le(65535)? == b"\xff\xff"
+  assert xcodec.pack_u16_le(65536) is Err(_)
+  assert xcodec.pack_u32_le(4294967296) is Err(_)
+  assert xcodec.pack_u32_le(-1) is Err(_)
+  assert xcodec.unpack_u16_le(b"\0\xff\xff", 1)? == 65535
+  assert xcodec.unpack_u16_le(b"\0\0", -1) is Err(_)
+  assert xcodec.unpack_u32_le(b"", 9223372036854775807) is Err(_)
+}
+
 test float64_known_vectors {
   let b15 = xcodec.pack_float64_le(1.5)?
   assert b15.hex() == "000000000000f83f"
