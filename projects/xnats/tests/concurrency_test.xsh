@@ -2,19 +2,13 @@
 
 test bounded_loopback_poll_contract {
   let listener = net.listen("127.0.0.1", 0)?
-  match listener.accept(timeout: 0 * 1ms) {
-    Ok(_) => test.fail("empty listener accepted a connection")
-    Err(_) => {}
-  }
+  test.error_kind(listener.accept(timeout: 0 * 1ms), "net-timeout")
 
   let peer = net.connect("127.0.0.1", listener.port)?
   let conn = listener.accept(timeout: 2 * 1s)?
-  match conn.recv(64, timeout: 0 * 1ms) {
-    Ok(_) => test.fail("idle connection returned bytes")
-    Err(_) => {}
-  }
+  test.error_kind(conn.recv(64, timeout: 0 * 1ms), "net-timeout")
 
-  let _ = peer.send(b"ready", timeout: 2 * 1s)?
+  let _ = peer.send(b"R", timeout: 2 * 1s)?
   var payload = null
   var attempts = 0
   while payload == null and attempts < 2000 {
@@ -27,7 +21,7 @@ test bounded_loopback_poll_contract {
   }
 
   let got = payload ?? b""
-  if got != b"ready" { test.fail("sent bytes never became readable") }
+  if got != b"R" { test.fail("sent bytes never became readable") }
   let _ = peer.close()
   var eof = false
   var close_attempts = 0
@@ -51,7 +45,7 @@ test par_map_workers_accept_shared_listener {
   let peers: List[TcpConnection] = collect {
     for i in [0, 1, 2] {
       let conn = net.connect("127.0.0.1", port)?
-      let _ = conn.send(bytes.from_text(f"c{i}"), timeout: 5 * 1s)?
+      let _ = conn.send(bytes.from_text(f"{i}"), timeout: 5 * 1s)?
       yield conn
     }
   }
@@ -68,7 +62,7 @@ test par_map_workers_accept_shared_listener {
     }
   }
   assert names.len() == 3
-  assert "c0" in names and "c1" in names and "c2" in names
+  assert "0" in names and "1" in names and "2" in names
   for peer in peers {
     let _ = peer.close()
   }

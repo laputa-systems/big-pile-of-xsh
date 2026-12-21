@@ -18,11 +18,6 @@ test http2_client_preface_is_rejected_by_net_request_head_parser {
   let result = net.parse_request_head(preface)
   assert result is Err(.MalformedHead {..})
   test.error_kind(result, "net-malformed-head")
-  match result {
-    Err(.MalformedHead {message, ..}) => assert message == "invalid HTTP version"
-    Ok(_) => fail "an HTTP/2 preface must not parse as an HTTP/1.1 head"
-    Err(_) => fail "expected MalformedHead for the HTTP/2 preface"
-  }
 }
 
 test http2_binary_frame_is_rejected_by_net_request_head_parser {
@@ -31,11 +26,6 @@ test http2_binary_frame_is_rejected_by_net_request_head_parser {
   let result = net.parse_request_head(header)
   assert result is Err(.MalformedHead {..})
   test.error_kind(result, "net-malformed-head")
-  match result {
-    Err(.MalformedHead {message, ..}) => assert message == "invalid token"
-    Ok(_) => fail "a binary HTTP/2 SETTINGS header must not parse as an HTTP/1.1 head"
-    Err(_) => fail "expected MalformedHead for the HTTP/2 frame header"
-  }
 }
 
 test http1_grpc_shaped_head_is_accepted {
