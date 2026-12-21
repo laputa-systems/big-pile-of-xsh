@@ -87,16 +87,18 @@ allocations and RSS do not depend on load. Rows below use input 128.
 The runtime series runs the `867789772` and `763c36a8` xsh on the same
 sources:
 
-| Workload | Execution allocations | Allocated MB | Retired instructions, M | Peak RSS, MB |
-|---|---:|---:|---:|---:|
-| Arrow | 368,882 → 352,498 | 26.9 → 26.2 | 440.7 → 438.3 | 21.2 → 24.1 |
-| Protobuf | 1,450,288 → 1,401,136 | 326.5 → 324.7 | 2,694.7 → 2,687.5 | 22.6 → 24.6 |
-| PostgreSQL | 636,250 → 636,250 | 140.4 → 140.4 | 910.6 → 910.6 | 23.4 → 25.8 |
-| Wasm | 1,422,397 → 1,365,565 | 394.9 → 393.1 | 3,366.4 → 3,363.4 | 27.0 → 29.6 |
+| Workload | Execution allocations | Allocated MB | Retired instructions, M |
+|---|---:|---:|---:|
+| Arrow | 368,882 → 352,498 | 26.9 → 26.2 | 440.7 → 438.3 |
+| Protobuf | 1,450,288 → 1,401,136 | 326.5 → 324.7 | 2,694.7 → 2,687.5 |
+| PostgreSQL | 636,250 → 636,250 | 140.4 → 140.4 | 910.6 → 910.6 |
+| Wasm | 1,422,397 → 1,365,565 | 394.9 → 393.1 | 3,366.4 → 3,363.4 |
 
 Concatenation removed 3 to 4% of allocations. Median CPU pair ratios
-stayed between 0.98 and 1.01. The RSS increase also appears without any
-encoder and is tracked as FB-15 in the feedback index.
+stayed between 0.98 and 1.01. Peak RSS is omitted. The new binary had just
+been extracted, so its file pages were all cached and the kernel mapped
+more of them, which added about 2 MB of file-backed RSS. Anonymous memory
+is unchanged. Read the binaries once before measuring RSS (FB-15).
 
 The consumer series runs the `763c36a8` xsh on the sources before and
 after the word migration. Protobuf allocated bytes fell from 324.7 to

@@ -28,7 +28,7 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-12 | `?`/`??` and error-family strictness friction; `with` requires `fs` effect | xnats, xpg, xwasm | tooling | low | — | recorded, unfiled |
 | FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | consumed in `7c95adff2` |
 | FB-14 | Only `recv` lacks explicit timeout-0 poll wording. `accept` and EOF are documented | xnats | docs | medium | — | recorded, unfiled |
-| FB-15 | [Startup peak RSS rose 2 MiB from `867789772` to `763c36a8`](#startup-memory-regression) | all | performance | medium | — | recorded, unfiled |
+| FB-15 | [Apparent 2 MiB startup RSS rise from `867789772` to `763c36a8`](#measuring-peak-rss) | all | measurement | closed | — | withdrawn: page-cache artifact |
 
 ## Release comparison on Linux arm64 musl
 
@@ -120,21 +120,22 @@ ZigZag values from the checked operations and matches all 4,096 Go
 decimal parsing. Public unsigned Protobuf values still use two words.
 Wasm memory still rebuilds an entire list on each store.
 
-## Startup memory regression
+## Measuring peak RSS
 
-On Threadripper (Alpine x86_64), `/usr/bin/time -f %M xsh empty.xsh`,
-where the script is `print("x")`, reports 12,584 KB with the
-`867789772` xsh and 14,672 KB with `763c36a8`, identical in three runs
-each. Every encoder workload shows the same 2.3 to 3.1 MB increase,
-including PostgreSQL, whose allocation counts did not change. The cause
-lies in the runtime between those releases, not in #944 or #945. No
-intermediate release exists.
+Peak RSS from `/usr/bin/time` includes the binary's file-backed pages.
+How many get mapped depends on how much of the file is in the page cache.
+A one-line script first measured 12,584 KB on `867789772` and 14,672 KB
+on a just-extracted `763c36a8`. After reading both files once, the same
+script measured 12,672 to 12,928 KB on the old binary and 12,380 to
+12,636 KB on the new one. A local release-equivalent build showed
+anonymous RSS of 2,192 KB on the old binary and 2,208 to 2,212 KB on the
+new one. Only file-backed RSS moved, with the cache state. Before
+comparing runtimes, read each binary once (`cat xsh > /dev/null`) or
+compare `RssAnon` from `/proc/self/status`. Do not measure on tmpfs.
 
 ## Producer review order
 
-1. Bisect FB-15 between `867789772` and `763c36a8` with the one-line
-   script above.
-2. Prioritize FB-1 through FB-5 together. On the original Darwin arm64 pair
+1. Prioritize FB-1 through FB-5 together. On the original Darwin arm64 pair
    run `xsht api method:Int.bit_and`, `xsht api api:bytes.pack_le`,
    `xsht api search:pack_float` and `xsht api method:Str.parse_uint`.
    Nonnegative masks work. The float lookup returns only unpacking.
@@ -170,4 +171,4 @@ intermediate release exists.
 | 2026-12-20 | `release-8a71ca7db861e02176a6e5151621bd10395ed588` (baseline) | all | baseline |
 | 2026-12-20 | [`7c95adff2`](https://github.com/laputa-systems/xsh/releases/tag/release-7c95adff24bae1f83d050945f2c0d57d4fd6b5cb) | FB-9, FB-11, FB-13 | The same three scripts changed from lowering, parser and inference errors to successful checks and execution on macOS arm64 and isolated Linux arm64 musl. Removed two Wasm index bindings. The Protobuf simplifications already worked on the original release. |
 | 2026-12-20 | [`867789772`](https://github.com/laputa-systems/xsh/releases/tag/release-86778977246051d75c35a54dab6cb31d05d2d0c3) | FB-2, FB-3 | Arrow and Protobuf use native float packing. Arrow and PostgreSQL use signed fields. Wasm preserves raw binary64 words, including negative NaN payloads. All 429 tests, 12 native checks, 17 qualification checks and the performance profile passed on macOS arm64. The isolated Linux arm64 run covered the native checks and tests. |
-| 2026-12-21 | [`763c36a8`](https://github.com/laputa-systems/xsh/releases/tag/release-763c36a8c006d6b7c52d57a63076a31ebd8ccd4c) | FB-1, FB-5 | Wasm and Protobuf use the checked word operations. On Threadripper Alpine x86_64 all 429 tests, 12 native checks, the WABT oracle and the Go word comparison passed. The Python and protoc reference profile still needs Linux inputs. Startup peak RSS rose 2 MiB (FB-15). |
+| 2026-12-21 | [`763c36a8`](https://github.com/laputa-systems/xsh/releases/tag/release-763c36a8c006d6b7c52d57a63076a31ebd8ccd4c) | FB-1, FB-5 | Wasm and Protobuf use the checked word operations. On Threadripper Alpine x86_64 all 429 tests, 12 native checks, the WABT oracle and the Go word comparison passed. The Python and protoc reference profile still needs Linux inputs. An apparent startup RSS rise was withdrawn as a page-cache artifact (FB-15). |
