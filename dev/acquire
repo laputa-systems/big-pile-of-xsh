@@ -25,7 +25,9 @@ pins=$(awk -F'"' -v target="$target" '
   $2 == "version" { version = $4 }
   $2 == "sha256" { sha = $4 }
   $2 == "url" { url = $4 }
+  $2 == "role" { role = $4 }
   $2 == "target" && ($4 == target || $4 == "portable") {
+    if (role != "tool") { name = sha = version = url = role = ""; next }
     sub(/-.*/, "", name)
     if (++seen[name] != 1 || length(sha) != 64 || !version || !url) exit 1
     if (name == "buildlib") name = "buildlib.zip"
@@ -34,7 +36,7 @@ pins=$(awk -F'"' -v target="$target" '
       pair = version
     } else exit 1
     rows = rows name " " sha " " url "\n"
-    sha = version = url = ""
+    sha = version = url = role = ""
   }
   END {
     if (!seen["xsh"] || !seen["xsht"] || !seen["buildlib"]) exit 1

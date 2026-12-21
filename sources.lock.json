@@ -63,6 +63,16 @@
       "size": 47347712,
       "role": "tool",
       "target": "x86_64-unknown-linux-musl"
+    },
+    {
+      "name": "xmcp",
+      "commit": "4ecb45c8f2d93a5b5454919548ef3895873f6ed6",
+      "xsh": "release-763c36a8c006d6b7c52d57a63076a31ebd8ccd4c",
+      "sha256": "e5e9b1097e1839b2ca4ff70aacdb76a641fd29382498b749ab90efd95d98f2a1",
+      "url": "https://codeload.github.com/laputa-systems/xmcp/tar.gz/4ecb45c8f2d93a5b5454919548ef3895873f6ed6",
+      "size": 110309,
+      "role": "benchmark-source",
+      "target": "portable"
     }
   ]
 }

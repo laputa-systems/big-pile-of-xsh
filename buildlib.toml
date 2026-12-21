@@ -184,10 +184,10 @@ level = "local"
 timeout = 600
 
 [profiles.performance]
-checks = ["runtime", "bench-codecs"]
+checks = ["runtime", "bench"]
 
-[checks.bench-codecs]
+[checks.bench]
 needs = ["runtime"]
 command = ["dev/bench"]
 level = "local"
-timeout = 300
+timeout = 600

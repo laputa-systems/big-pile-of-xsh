@@ -44,19 +44,57 @@ profile runs on all three supported platforms.
 
 Run `dev/check performance` for five trials at two sizes of H3
 decoding and three sizes of Arrow, Protobuf and PostgreSQL wire conversion
-and Wasm module re-encoding. Use `dev/bench /absolute/path/to/runner`
-to alternate the locked interpreter with another executable accepting
-the same script and arguments. Every trial checks the full output digest.
+and Wasm module re-encoding, plus the [XMCP workloads](#xmcp-workloads). Use
+`dev/bench /absolute/path/to/runner` to alternate the locked interpreter with
+another executable accepting the same script and arguments. `--only codecs` or
+`--only xmcp` before the runner selects one part. Every trial checks the full output digest.
 Divide rows by elapsed seconds for throughput. CPU and peak RSS include
 startup and output. Short runs can fall below the timer resolution.
 `python3.14 dev/encode_reference.py xarrow 1` prints 64 independent wire rows.
 Bare invocation shows help and `--version` identifies the source by digest.
+Where `perf` can count, each workload also reports retired user-space
+instructions per runner, including child processes.
 
 The [NATS benchmark](projects/xnats/PARITY.md) measures an idle broker
 and verified message bursts. The codec benchmarks use `jaq` to report allocation counts
 and bytes by phase from a separate, output-checked `xsht runtime-stats`
 run on the pinned interpreter. Its timing is excluded. The optional
 runner and NATS benchmark report no allocation counts.
+
+### XMCP workloads
+
+[XMCP](https://github.com/laputa-systems/xmcp) stays in its own repository.
+`sources.lock.json` pins commit `4ecb45c8` by archive SHA-256 and size, with the
+XSH release `763c36a8` its own lock must name. `dev/acquire-xmcp` downloads that
+archive once into `.work/xmcp`, then verifies and extracts it offline.
+`dev/bench` puts the tree on the module path and runs three scripts from
+[dev/xmcp](dev/xmcp):
+
+- `dispatch.xsh` decodes, dispatches and encodes `tools/call` requests in
+  process against a server with 1 or 31 tools, at 512 and 4,096 calls.
+- `stdio.xsh` is an XSH client that starts XMCP's own `fixtures/bench.xsh` and
+  makes 64 or 512 calls one at a time. CPU and instructions cover both
+  processes. `runtime-stats` reports the client and the server apart.
+
+The runner under test runs both ends and is passed as `BENCH_RUNNER`. Each
+trial's output, every reply or reply text, must match a digest that `awk`
+computes from the call count alone.
+
+Paired run on Threadripper (Alpine x86_64), five alternating pairs per
+workload, load average 6 to 8, so only counts and ratios above 10% are
+meaningful. The old runner is `86778977` and the new one `763c36a8`. Outputs
+matched on both. Allocations come from the pinned interpreter only.
+
+| Workload | Instructions, M, old → new | CPU pair ratio | Execution allocations | Allocated MB |
+|---|---:|---:|---:|---:|
+| dispatch, 1 tool, 4,096 calls | 4,701.5 → 4,707.1 | 1.00 | 2,396,751 | 322.5 |
+| dispatch, 31 tools, 4,096 calls | 4,800.5 → 4,806.3 | 1.00 | 2,410,276 | 323.5 |
+| stdio, 512 calls | 2,690.8 → 2,692.0 | 1.02 | 249,711 client, 173,981 server | 33.1 client, 22.8 server |
+
+Between sizes, one in-process call costs about 1.03 million instructions and
+580 allocations. A stdio call costs about 2.67 million across both processes.
+The two runtimes differ by under 0.2% in instructions, so #944 and #945 do not
+move these XMCP paths.
 
 ### Effect of XSH #932
 

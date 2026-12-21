@@ -1,0 +1,55 @@
+#!/bin/sh
+# Extract the XMCP source that sources.lock.json pins for the benchmarks, verify it,
+# and print the directory. The archive is kept in .work/xmcp and fetched once; later
+# runs verify and extract it offline. Usage: dev/acquire-xmcp [DIRECTORY]
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+root=${1:-"$here/.work/xmcp"}
+
+pins=$(awk -F'"' '
+  $2 == "name" { name = $4 }
+  name == "xmcp" && $2 == "commit" { commit = $4 }
+  name == "xmcp" && $2 == "xsh" { release = $4 }
+  name == "xmcp" && $2 == "sha256" { sha = $4 }
+  name == "xmcp" && $2 == "url" { url = $4 }
+  name == "xmcp" && $2 == "size" { size = $3; gsub(/[^0-9]/, "", size) }
+  END {
+    if (length(commit) != 40 || !release || length(sha) != 64 || !url || !size) exit 1
+    print commit, release, sha, size, url
+  }
+' "$here/sources.lock.json") || { echo "acquire-xmcp: invalid xmcp pin" >&2; exit 1; }
+read -r commit release sha256 size url <<EOF
+$pins
+EOF
+archive=$root/$commit.tgz
+partial=$root/.$commit.$$
+staging=$root/.$commit.$$.tree
+
+digest() {
+  result=$(sha256sum "$1") || return 1
+  printf '%s\n' "${result%% *}"
+}
+
+mkdir -p "$root"
+trap 'rm -rf "$partial" "$staging"' EXIT
+trap 'trap - INT; kill -s INT "$$"' INT
+trap 'trap - TERM; kill -s TERM "$$"' TERM
+trap 'trap - HUP; kill -s HUP "$$"' HUP
+kept=
+if [ -f "$archive" ]; then kept=$(digest "$archive"); fi
+if [ "$kept" != "$sha256" ]; then
+  curl --fail --silent --show-error --location --max-time 300 --retry 3 --output "$partial" "$url"
+  received=$(digest "$partial")
+  [ "$received" = "$sha256" ] || { echo "acquire-xmcp: $url does not match its pinned SHA-256" >&2; exit 1; }
+  mv "$partial" "$archive"
+fi
+bytes=$(wc -c < "$archive")
+[ "${bytes##* }" = "$size" ] || { echo "acquire-xmcp: $archive is not $size bytes" >&2; exit 1; }
+mkdir "$staging"
+tar -xzf "$archive" -C "$staging" --strip-components=1
+awk -F'"' -v release="$release" '$2 == "version" { seen = 1; if ($4 != release) bad = 1 } END { exit !seen || bad }' \
+  "$staging/sources.lock.json" || { echo "acquire-xmcp: $commit does not pin $release" >&2; exit 1; }
+directory=$root/$commit
+rm -rf "${directory:?}"
+mv "$staging" "$directory"
+printf '%s\n' "$directory"

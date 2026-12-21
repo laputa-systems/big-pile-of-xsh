@@ -1,8 +1,16 @@
 #!/bin/sh
 set -eu
-[ "$#" -le 1 ] || { echo 'usage: dev/bench [runner]' >&2; exit 2; }
+usage() { echo 'usage: dev/bench [--only codecs|xmcp] [runner]' >&2; exit 2; }
+only=all
+if [ "${1-}" = --only ]; then
+    [ "$#" -ge 2 ] || usage
+    case $2 in codecs | xmcp) only=$2 ;; *) usage ;; esac
+    shift 2
+fi
+[ "$#" -le 1 ] || usage
 root=$PWD
 bin=$(dev/acquire)
+xmcp=$(dev/acquire-xmcp)
 export PATH="$bin:$PATH" XSH_PREPARED_CACHE=off XSH_MODULE_PATH=''
 xsh dev/check-runtime.xsh
 mkdir -p .work/tmp
@@ -17,18 +25,28 @@ case $(uname -s) in
     *) exit 2 ;;
 esac
 /usr/bin/time "$stats" true 2>"$work/probe" || { cat "$work/probe" >&2; exit 1; }
-cd projects/xgeo
+perf=
+if command -v perf >/dev/null && perf stat -x, -e instructions:u -o "$work/probe" true 2>/dev/null; then perf=1; fi
 xsh --version
 uname -smr
 verify() {
     actual=$(sha256sum "$1")
     test "${actual%% *}" = "$2" || { echo "Unexpected digest $actual" >&2; exit 1; }
 }
-verify reference/ids.txt db577c75b729a5fe2728d873aecc1fac36820370290ba40a6eeb2fc1b5bd72e0
 measure() {
     echo "lane=$lane script=$script trial=$trial rows=$rows runner=$1"
-    /usr/bin/time "$stats" "$1" "$script" "$input" > "$work/output"
+    BENCH_RUNNER=$1 /usr/bin/time "$stats" "$1" "$script" ${tools:+"$tools"} "$input" > "$work/output"
     verify "$work/output" "$digest"
+}
+instructions() {
+    echo "lane=$lane script=$script diagnostic=instructions rows=$rows runner=$1"
+    BENCH_RUNNER=$1 perf stat -x, -e instructions:u -o "$work/perf" -- "$1" "$script" ${tools:+"$tools"} "$input" > "$work/output"
+    verify "$work/output" "$digest"
+    awk -F, '$3 ~ /^instructions/ { print "user_instructions=" $1 }' "$work/perf"
+}
+summarize() {
+    jaq -ce 'select(.tracking_active and .status == 0) |
+        {construction, controller, execution, workers}' "$1"
 }
 trials() {
     trial=1
@@ -38,48 +56,101 @@ trials() {
         if [ "$#" -eq 1 ] && [ $((trial % 2)) -eq 1 ]; then measure "$1"; fi
         trial=$((trial+1))
     done
+    if [ -n "$perf" ]; then
+        instructions "$bin/xsh"
+        if [ "$#" -eq 1 ]; then instructions "$1"; fi
+    fi
     echo "lane=$lane script=$script diagnostic=runtime-stats rows=$rows runner=$bin/xsht"
-    "$bin/xsht" runtime-stats --json "$work/stats.json" "$script" -- "$input" > "$work/output"
+    rm -f "$work/server.json"
+    BENCH_RUNNER=$bin/xsh BENCH_SERVER_STATS=$work/server.json "$bin/xsht" runtime-stats --json "$work/stats.json" "$script" -- ${tools:+"$tools"} "$input" > "$work/output"
     verify "$work/output" "$digest"
-    jaq -ce 'select(.tracking_active and .status == 0) |
-        {construction, controller, execution, workers}' "$work/stats.json"
+    summarize "$work/stats.json"
+    if [ -f "$work/server.json" ]; then
+        echo "lane=$lane script=$script diagnostic=runtime-stats-server rows=$rows runner=$bin/xsht"
+        summarize "$work/server.json"
+    fi
 }
-lane=xgeo
-script=reference/inspect.xsh
-input=$work/input
-for copies in 1 26; do
-    n=0
-    rows=$((3968 * copies))
-    while [ "$n" -lt "$copies" ]; do
-        cat reference/ids.txt
-        n=$((n+1))
-    done > "$work/input"
-    case "$copies" in
-        1) digest=2291845fa3e1120c460ce50954d8b35724a7976fe3aa7787e24f17602ba68fcd ;;
-        26) digest=849358d2aedc6ff77460e34857d38e671fb4379eabbc44806ba94c58d4c16c59 ;;
-    esac
-    trials "$@"
-done
-script=fixtures/encode.xsh
-for lane in xarrow xgrpc xpg xwasm; do
-    cd "$root/projects/$lane"
-    for input in 1 8 128; do
-        rows=$((input * 64))
-        case "$lane-$input" in
-            xarrow-1) digest=20a11d363fa314b69d335f36458ec9b77b4fb2c5bcb8445227ac4073bf742c85 ;;
-            xarrow-8) digest=ec1e0cc4a4717f31032ae3568bb2d704e148eee9d5f02de3b805955ad3997842 ;;
-            xarrow-128) digest=20d2e810019ecfc23de09d6e3854f030f78632990550d5ea4274178bd058b28b ;;
-            xgrpc-1) digest=a7e467a03571ee3a084d7570d42edb203095298dd88b4be39f42c9c06b6bd658 ;;
-            xgrpc-8) digest=f533da7f13b29a9fb10c1fbe9adffda9f9b60044b66b4387648fabe670b93185 ;;
-            xgrpc-128) digest=233c038fc450fdbe0f5a459d6fdfd0d947250246dca5ffa178ff20893d9439a4 ;;
-            xpg-1) digest=27c04127eebfe9bd5ac217d508098e440ac52fb96bf5ded81211c9e87a33add4 ;;
-            xpg-8) digest=51ca0b54813be1a7f248537f7897042f80897c164c78b4466f225a3707fb536a ;;
-            xpg-128) digest=ed45454864a0bab61874b7d999e00b8a2171f2be3b1f59e37cf2f2a8af970c39 ;;
-            xwasm-1) rows=$input; digest=a9dfc8cbe6773a26ff9eeac5a4a4af95987ff1f96f51806b4cac05ab9551b04c ;;
-            xwasm-8) rows=$input; digest=a8d0653e6794abf79cd9f2dfe52220af3c831ae712202fb0e8d384dae74c8b16 ;;
-            xwasm-128) rows=$input; digest=9283f7917a9da77d280d518a3de1e78716124eaec9c9b8915257fb91fb0dcc26 ;;
-            *) exit 2 ;;
+codecs() {
+    cd "$root/projects/xgeo"
+    verify reference/ids.txt db577c75b729a5fe2728d873aecc1fac36820370290ba40a6eeb2fc1b5bd72e0
+    lane=xgeo
+    script=reference/inspect.xsh
+    input=$work/input
+    for copies in 1 26; do
+        n=0
+        rows=$((3968 * copies))
+        while [ "$n" -lt "$copies" ]; do
+            cat reference/ids.txt
+            n=$((n+1))
+        done > "$work/input"
+        case "$copies" in
+            1) digest=2291845fa3e1120c460ce50954d8b35724a7976fe3aa7787e24f17602ba68fcd ;;
+            26) digest=849358d2aedc6ff77460e34857d38e671fb4379eabbc44806ba94c58d4c16c59 ;;
         esac
         trials "$@"
     done
-done
+    script=fixtures/encode.xsh
+    for lane in xarrow xgrpc xpg xwasm; do
+        cd "$root/projects/$lane"
+        for input in 1 8 128; do
+            rows=$((input * 64))
+            case "$lane-$input" in
+                xarrow-1) digest=20a11d363fa314b69d335f36458ec9b77b4fb2c5bcb8445227ac4073bf742c85 ;;
+                xarrow-8) digest=ec1e0cc4a4717f31032ae3568bb2d704e148eee9d5f02de3b805955ad3997842 ;;
+                xarrow-128) digest=20d2e810019ecfc23de09d6e3854f030f78632990550d5ea4274178bd058b28b ;;
+                xgrpc-1) digest=a7e467a03571ee3a084d7570d42edb203095298dd88b4be39f42c9c06b6bd658 ;;
+                xgrpc-8) digest=f533da7f13b29a9fb10c1fbe9adffda9f9b60044b66b4387648fabe670b93185 ;;
+                xgrpc-128) digest=233c038fc450fdbe0f5a459d6fdfd0d947250246dca5ffa178ff20893d9439a4 ;;
+                xpg-1) digest=27c04127eebfe9bd5ac217d508098e440ac52fb96bf5ded81211c9e87a33add4 ;;
+                xpg-8) digest=51ca0b54813be1a7f248537f7897042f80897c164c78b4466f225a3707fb536a ;;
+                xpg-128) digest=ed45454864a0bab61874b7d999e00b8a2171f2be3b1f59e37cf2f2a8af970c39 ;;
+                xwasm-1) rows=$input; digest=a9dfc8cbe6773a26ff9eeac5a4a4af95987ff1f96f51806b4cac05ab9551b04c ;;
+                xwasm-8) rows=$input; digest=a8d0653e6794abf79cd9f2dfe52220af3c831ae712202fb0e8d384dae74c8b16 ;;
+                xwasm-128) rows=$input; digest=9283f7917a9da77d280d518a3de1e78716124eaec9c9b8915257fb91fb0dcc26 ;;
+                *) exit 2 ;;
+            esac
+            trials "$@"
+        done
+    done
+}
+dispatch_replies() {
+    awk -v tools="$1" -v calls="$2" 'BEGIN {
+        for (i = 0; i < calls; i++) {
+            printf "{\"id\":%d,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"bench\",\"version\":\"1.0.0\"}},\"content\":[{\"text\":\"tool-%d greets n%d\",\"type\":\"text\"}],\"isError\":false,\"resultType\":\"complete\"}}\n", i, i % tools, i
+        }
+    }'
+}
+stdio_replies() {
+    awk -v calls="$1" 'BEGIN { for (i = 0; i < calls; i++) printf "Hello, n%d!\n", i }'
+}
+xmcp_workloads() {
+    export XSH_MODULE_PATH="$xmcp" XMCP_SOURCE="$xmcp"
+    echo "xmcp=$(basename "$xmcp")"
+    cd "$root"
+    script=$root/dev/xmcp/dispatch.xsh
+    for tools in 1 31; do
+        lane=xmcp-dispatch-$tools
+        for input in 512 4096; do
+            rows=$input
+            replies=$(dispatch_replies "$tools" "$input")
+            digest=$(printf '%s\n' "$replies" | sha256sum)
+            digest=${digest%% *}
+            trials "$@"
+        done
+    done
+    tools=
+    script=$root/dev/xmcp/stdio.xsh
+    lane='xmcp-stdio'
+    for input in 64 512; do
+        rows=$input
+        replies=$(stdio_replies "$input")
+        digest=$(printf '%s\n' "$replies" | sha256sum)
+        digest=${digest%% *}
+        trials "$@"
+    done
+}
+case $only in
+    all) codecs "$@"; xmcp_workloads "$@" ;;
+    codecs) codecs "$@" ;;
+    xmcp) xmcp_workloads "$@" ;;
+esac
