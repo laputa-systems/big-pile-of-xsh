@@ -1,5 +1,6 @@
 """Independent wire vectors for the codec benchmarks."""
 
+import argparse
 import struct
 import sys
 from collections.abc import Iterator
@@ -25,5 +26,11 @@ def rows(lane: str, copies: int) -> Iterator[str]:
 
 
 if __name__ == "__main__":
-    for row in rows(sys.argv[1], int(sys.argv[2])):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lane", choices=("xarrow", "xgrpc", "xpg"))
+    parser.add_argument("copies", type=int)
+    args = parser.parse_args()
+    if args.copies < 1:
+        parser.error("copies must be positive")
+    for row in rows(args.lane, args.copies):
         print(row)

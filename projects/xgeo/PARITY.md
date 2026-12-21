@@ -75,7 +75,8 @@ are bytes on Darwin and KiB on GNU time. A separate pinned `xsht runtime-stats` 
 
 To compare another **admitted** implementation, pass its absolute executable
 path as the only argument. It must accept `reference/inspect.xsh INPUT`
-from this lane directory and `fixtures/encode.xsh COPIES` from xarrow, and produce identical rows for both. Runs alternate
+from this lane directory and `fixtures/encode.xsh COPIES` from xarrow,
+xgrpc and xpg, and produce identical rows for all four workloads. Runs alternate
 order. Record the candidate digest and mode separately. No native compiler
 is assumed. Use the Buildlib `performance` profile for a pass/fail check,
 and the direct command for individual samples.
