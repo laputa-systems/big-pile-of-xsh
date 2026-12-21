@@ -1,4 +1,4 @@
-##! H3 cell index encoding, decoding and resolution-0 coordinate conversion.
+##! H3 cell index encoding, decoding and conversion between coordinates and cells at resolutions 0-15.
 
 # Modified from H3 faceijk.c, baseCells.c, coordijk.h, constants.h and vec3d.h.
 # Copyright 2016-2023, 2026 Uber Technologies, Inc. Apache-2.0, see LICENSE-H3 and NOTICE-H3.
@@ -16,6 +16,10 @@ const M_RSIN60 = 1.1547005383792515290182975610039149112953
 const M_SQRT3_2 = 0.8660254037844386467637231707529361834714
 const INV_RES0_U_GNOMONIC = 2.61803398874989588842
 const RES0_U_GNOMONIC = 0.38196601125010500003
+const M_SQRT7 = 2.6457513110645905905016157536392604257102
+const M_RSQRT7 = 0.37796447300922722721451653623418006081576
+const M_AP7_ROT_RADS = 0.333473172251832115336090755351601070065900389
+const MAX_RESOLUTION = 15
 
 # Icosahedron face centers and the class-II axis azimuth per face, derived from
 # the pinned H3 faceijk.c. The resolution-0 base cell lookup has three nine-entry
@@ -258,6 +262,167 @@ const BASE_CELL_HOME = [
   495,
 ]
 
+# Counterclockwise rotation count into the base cell's orientation, one entry per
+# FACE_IJK_BASE_CELLS entry, derived from the same faceIjkBaseCells table.
+const FACE_IJK_BASE_CELL_ROTS = [
+  [0, 0, 0, 0, 0, 3, 1, 3, 3],
+  [0, 5, 5, 0, 0, 0, 1, 0, 0],
+  [0, 5, 5, 1, 0, 5, 1, 0, 0],
+  [0, 0, 0, 0, 0, 3, 1, 3, 3],
+  [0, 5, 5, 0, 0, 0, 1, 0, 0],
+  [1, 5, 5, 1, 0, 5, 1, 0, 0],
+  [0, 0, 0, 0, 0, 3, 1, 3, 3],
+  [0, 5, 5, 0, 0, 0, 1, 0, 0],
+  [2, 5, 5, 1, 0, 5, 1, 0, 0],
+  [0, 0, 0, 0, 0, 3, 1, 3, 3],
+  [0, 5, 5, 0, 0, 0, 1, 0, 0],
+  [3, 5, 5, 1, 0, 5, 1, 0, 0],
+  [0, 0, 0, 0, 0, 3, 1, 3, 3],
+  [0, 5, 5, 0, 0, 0, 1, 0, 0],
+  [4, 5, 5, 1, 0, 5, 1, 0, 0],
+  [0, 0, 3, 0, 3, 3, 3, 3, 3],
+  [0, 0, 3, 3, 0, 0, 3, 0, 3],
+  [0, 3, 3, 3, 0, 0, 1, 3, 0],
+  [0, 0, 3, 0, 3, 3, 3, 3, 3],
+  [0, 0, 3, 3, 0, 0, 3, 0, 3],
+  [0, 3, 3, 3, 0, 0, 3, 3, 0],
+  [0, 0, 3, 0, 3, 3, 3, 3, 3],
+  [0, 0, 3, 3, 0, 0, 3, 0, 3],
+  [0, 3, 3, 3, 0, 0, 3, 3, 0],
+  [0, 0, 3, 0, 3, 3, 3, 3, 3],
+  [0, 0, 3, 3, 0, 0, 3, 0, 3],
+  [0, 3, 3, 3, 0, 0, 3, 3, 0],
+  [0, 0, 3, 0, 3, 3, 3, 3, 3],
+  [0, 0, 3, 3, 0, 0, 3, 0, 3],
+  [0, 3, 3, 3, 0, 0, 3, 3, 0],
+  [0, 0, 3, 0, 3, 3, 3, 3, 3],
+  [0, 3, 3, 0, 0, 0, 3, 0, 3],
+  [0, 3, 3, 3, 0, 3, 3, 0, 0],
+  [0, 0, 3, 0, 3, 3, 3, 3, 3],
+  [0, 3, 3, 0, 0, 0, 3, 0, 3],
+  [0, 3, 3, 3, 0, 3, 3, 0, 0],
+  [0, 0, 3, 0, 3, 3, 3, 3, 3],
+  [0, 3, 3, 0, 0, 0, 3, 0, 3],
+  [0, 3, 3, 3, 0, 3, 3, 0, 0],
+  [0, 0, 3, 0, 3, 3, 3, 3, 3],
+  [0, 3, 3, 0, 0, 0, 3, 0, 3],
+  [0, 3, 3, 3, 0, 3, 3, 0, 0],
+  [0, 0, 3, 0, 3, 3, 3, 3, 3],
+  [0, 3, 3, 0, 0, 0, 3, 0, 3],
+  [0, 3, 3, 3, 0, 3, 3, 0, 0],
+  [0, 0, 0, 0, 0, 3, 1, 3, 3],
+  [0, 0, 5, 1, 0, 0, 1, 0, 0],
+  [4, 5, 5, 1, 0, 0, 1, 1, 0],
+  [0, 0, 0, 0, 0, 3, 1, 3, 3],
+  [0, 0, 5, 1, 0, 0, 1, 0, 0],
+  [3, 5, 5, 1, 0, 0, 1, 1, 0],
+  [0, 0, 0, 0, 0, 3, 1, 3, 3],
+  [0, 0, 5, 1, 0, 0, 1, 0, 0],
+  [2, 5, 5, 1, 0, 0, 1, 1, 0],
+  [0, 0, 0, 0, 0, 3, 1, 3, 3],
+  [0, 0, 5, 1, 0, 0, 1, 0, 0],
+  [1, 5, 5, 1, 0, 0, 1, 1, 0],
+  [0, 0, 0, 0, 0, 3, 1, 3, 3],
+  [0, 0, 5, 1, 0, 0, 1, 0, 0],
+  [0, 5, 5, 1, 0, 0, 1, 1, 0],
+]
+
+# Neighbor face, translation (i, j, k) in units of the resolution-0 face width
+# and counterclockwise rotations for the ij, ki and jk quadrants of each face,
+# derived from the pinned H3 faceNeighbors table.
+const FACE_NEIGHBORS = [
+  [4, 2, 0, 2, 1],
+  [1, 2, 2, 0, 5],
+  [5, 0, 2, 2, 3],
+  [0, 2, 0, 2, 1],
+  [2, 2, 2, 0, 5],
+  [6, 0, 2, 2, 3],
+  [1, 2, 0, 2, 1],
+  [3, 2, 2, 0, 5],
+  [7, 0, 2, 2, 3],
+  [2, 2, 0, 2, 1],
+  [4, 2, 2, 0, 5],
+  [8, 0, 2, 2, 3],
+  [3, 2, 0, 2, 1],
+  [0, 2, 2, 0, 5],
+  [9, 0, 2, 2, 3],
+  [10, 2, 2, 0, 3],
+  [14, 2, 0, 2, 3],
+  [0, 0, 2, 2, 3],
+  [11, 2, 2, 0, 3],
+  [10, 2, 0, 2, 3],
+  [1, 0, 2, 2, 3],
+  [12, 2, 2, 0, 3],
+  [11, 2, 0, 2, 3],
+  [2, 0, 2, 2, 3],
+  [13, 2, 2, 0, 3],
+  [12, 2, 0, 2, 3],
+  [3, 0, 2, 2, 3],
+  [14, 2, 2, 0, 3],
+  [13, 2, 0, 2, 3],
+  [4, 0, 2, 2, 3],
+  [5, 2, 2, 0, 3],
+  [6, 2, 0, 2, 3],
+  [15, 0, 2, 2, 3],
+  [6, 2, 2, 0, 3],
+  [7, 2, 0, 2, 3],
+  [16, 0, 2, 2, 3],
+  [7, 2, 2, 0, 3],
+  [8, 2, 0, 2, 3],
+  [17, 0, 2, 2, 3],
+  [8, 2, 2, 0, 3],
+  [9, 2, 0, 2, 3],
+  [18, 0, 2, 2, 3],
+  [9, 2, 2, 0, 3],
+  [5, 2, 0, 2, 3],
+  [19, 0, 2, 2, 3],
+  [16, 2, 0, 2, 1],
+  [19, 2, 2, 0, 5],
+  [10, 0, 2, 2, 3],
+  [17, 2, 0, 2, 1],
+  [15, 2, 2, 0, 5],
+  [11, 0, 2, 2, 3],
+  [18, 2, 0, 2, 1],
+  [16, 2, 2, 0, 5],
+  [12, 0, 2, 2, 3],
+  [19, 2, 0, 2, 1],
+  [17, 2, 2, 0, 5],
+  [13, 0, 2, 2, 3],
+  [15, 2, 0, 2, 1],
+  [18, 2, 2, 0, 5],
+  [14, 0, 2, 2, 3],
+]
+
+# Pentagon base cell and its two clockwise-offset faces, derived from
+# baseCellData cwOffsetPent. The polar pentagons 4 and 117 have none.
+const PENTAGON_CW_OFFSETS = [
+  [14, 2, 6],
+  [24, 1, 5],
+  [38, 3, 7],
+  [49, 0, 9],
+  [58, 4, 8],
+  [63, 11, 15],
+  [72, 12, 16],
+  [83, 10, 19],
+  [97, 13, 17],
+  [107, 14, 18],
+]
+
+const DIGIT_ROTATE_CCW = [0, 5, 3, 1, 6, 4, 2]
+const DIGIT_ROTATE_CW = [0, 3, 6, 2, 5, 1, 4]
+
+type Ijk = {i: Int, j: Int, k: Int}
+
+type FaceIjk = {face: Int, c: Ijk}
+
+type Vec3 = {x: Float, y: Float, z: Float}
+
+type Basis = {north: Vec3, east: Vec3}
+
+type Overage = {fijk: FaceIjk, over: Bool}
+
+type FaceIjkDistance = {face: Int, sqd: Float}
+
 pure finite_float(value: Float) -> Bool {
   value.abs() <= 1.7976931348623157e308
 }
@@ -279,31 +444,102 @@ pure trunc_nonneg(value: Float) -> Int {
   value.floor() ?? 0
 }
 
-pure azimuth_rads(p1x: Float, p1y: Float, p1z: Float, px: Float, py: Float, pz: Float) -> Float {
-  var nx = -p1z * p1x
-  var ny = -p1z * p1y
-  var nz = 1.0 - p1z * p1z
-  let nn = (nx * nx + ny * ny + nz * nz).sqrt()
-  nx = nx / nn
-  ny = ny / nn
-  nz = nz / nn
-  let ex = ny * p1z - nz * p1y
-  let ey = nz * p1x - nx * p1z
-  let ez = nx * p1y - ny * p1x
-  let dot = px * p1x + py * p1y + pz * p1z
-  var qx = px - dot * p1x
-  var qy = py - dot * p1y
-  var qz = pz - dot * p1z
-  let qn = (qx * qx + qy * qy + qz * qz).sqrt()
-  qx = qx / qn
-  qy = qy / qn
-  qz = qz / qn
-  let east_dot = qx * ex + qy * ey + qz * ez
-  let north_dot = qx * nx + qy * ny + qz * nz
-  east_dot.atan2(north_dot)
+pure ijk_normalize(i0: Int, j0: Int, k0: Int) -> Ijk {
+  var i = i0
+  var j = j0
+  var k = k0
+  if i < 0 {
+    j -= i
+    k -= i
+    i = 0
+  }
+
+  if j < 0 {
+    i -= j
+    k -= j
+    j = 0
+  }
+
+  if k < 0 {
+    i -= k
+    j -= k
+    k = 0
+  }
+
+  var min = i
+  if j < min {
+    min = j
+  }
+
+  if k < min {
+    min = k
+  }
+
+  if min > 0 {
+    i -= min
+    j -= min
+    k -= min
+  }
+
+  Ijk(i:, j:, k:)
 }
 
-pure base_cell_from_hex2d(face: Int, vx: Float, vy: Float) -> Result[Int, CellError] {
+pure ijk_rotate_ccw(c: Ijk) -> Ijk {
+  ijk_normalize(c.i + c.k, c.i + c.j, c.j + c.k)
+}
+
+pure ijk_rotate_cw(c: Ijk) -> Ijk {
+  ijk_normalize(c.i + c.j, c.j + c.k, c.i + c.k)
+}
+
+pure down_ap7(c: Ijk) -> Ijk {
+  ijk_normalize(3 * c.i + c.j, 3 * c.j + c.k, c.i + 3 * c.k)
+}
+
+pure down_ap7r(c: Ijk) -> Ijk {
+  ijk_normalize(3 * c.i + c.k, c.i + 3 * c.j, c.j + 3 * c.k)
+}
+
+# H3 divides by seven in floating point and rounds half away from zero. A
+# multiple of one seventh is never within 1/14 of a half, so integer rounding
+# gives the same result.
+pure round_div7(n: Int) -> Int {
+  return (2 * n + 7) / 14 when n >= 0
+  -((7 - 2 * n) / 14)
+}
+
+pure up_ap7(c: Ijk) -> Ijk {
+  let i = c.i - c.k
+  let j = c.j - c.k
+  ijk_normalize(round_div7(3 * i - j), round_div7(i + 2 * j), 0)
+}
+
+pure up_ap7r(c: Ijk) -> Ijk {
+  let i = c.i - c.k
+  let j = c.j - c.k
+  ijk_normalize(round_div7(2 * i + j), round_div7(3 * j - i), 0)
+}
+
+pure ijk_neighbor(c: Ijk, digit: Int) -> Ijk {
+  return c when digit <= 0 or digit >= 7
+  ijk_normalize(c.i + digit / 4, c.j + digit / 2 % 2, c.k + digit % 2)
+}
+
+pure unit_ijk_to_digit(c: Ijk) -> Int {
+  return 7 when c.i > 1 or c.j > 1 or c.k > 1
+  c.i * 4 + c.j * 2 + c.k
+}
+
+pure pow7(n: Int) -> Int {
+  var value = 1
+  for _ in range(n) {
+    value *= 7
+  }
+
+  value
+}
+
+pure hex2d_to_ijk(vx: Float, vy: Float) -> Ijk {
   let a1 = vx.abs()
   let a2 = vy.abs()
   let x2 = a2 * M_RSIN60
@@ -375,46 +611,56 @@ pure base_cell_from_hex2d(face: Int, vx: Float, vy: Float) -> Result[Int, CellEr
     j = -1 * j
   }
 
-  var k = 0
-  if i < 0 {
-    j -= i
-    k -= i
-    i = 0
-  }
-
-  if j < 0 {
-    i -= j
-    k -= j
-    j = 0
-  }
-
-  if k < 0 {
-    i -= k
-    j -= k
-    k = 0
-  }
-
-  var min = i
-  if j < min {
-    min = j
-  }
-
-  if k < min {
-    min = k
-  }
-
-  if min > 0 {
-    i -= min
-    j -= min
-    k -= min
-  }
-
-  return Err(Invalid) when i < 0 or i > 2 or j < 0 or j > 2 or k < 0 or k > 2
-  Ok(FACE_IJK_BASE_CELLS[face * 3 + i][j * 3 + k])
+  ijk_normalize(i, j, 0)
 }
 
 pure pentagon_base(base: Int) -> Bool {
   base in [4, 14, 24, 38, 49, 58, 63, 72, 83, 97, 107, 117]
+}
+
+pure cw_offset_face(base: Int, face: Int) -> Bool {
+  for row in PENTAGON_CW_OFFSETS {
+    return row[1] == face or row[2] == face when row[0] == base
+  }
+
+  false
+}
+
+pure leading_digit(digits: List[Int]) -> Int {
+  for digit in digits {
+    return digit when digit != 0
+  }
+
+  0
+}
+
+pure rotate_digits(digits: List[Int], clockwise: Bool) -> List[Int] {
+  return [DIGIT_ROTATE_CW[digit] for digit in digits] when clockwise
+  [DIGIT_ROTATE_CCW[digit] for digit in digits]
+}
+
+# Rotate about a pentagon center, escaping the deleted leading-one subsequence
+# exactly as H3 does: the whole index is rotated again after the first nonzero
+# digit lands on the k axis, and the digits after it are rotated a second time.
+pure rotate_pentagon_digits(digits: List[Int], clockwise: Bool) -> List[Int] {
+  var h = digits
+  var found = false
+  for r in range(h.len()) {
+    if clockwise {
+      h[r] = DIGIT_ROTATE_CW[h[r]]
+    } else {
+      h[r] = DIGIT_ROTATE_CCW[h[r]]
+    }
+
+    if ! found and h[r] != 0 {
+      found = true
+      if leading_digit(h) == 1 {
+        h = rotate_digits(h, clockwise)
+      }
+    }
+  }
+
+  h
 }
 
 ## Encode an H3 cell, rejecting inconsistent resolutions and deleted pentagon paths.
@@ -462,79 +708,52 @@ export pure decode(id: Int) -> Result[Cell, CellError] {
   Ok(Cell(resolution:, base:, digits:))
 }
 
-pure vec3_to_lat_lng(x: Float, y: Float, z: Float) -> geo.LatLng {
-  geo.LatLng(lat: z.atan2((x * x + y * y).sqrt()), lng: y.atan2(x))
-}
-
-pure face_ijk_center(face: Int, i: Int, j: Int, k: Int) -> geo.LatLng {
-  let di = (i - k).float()
-  let dj = (j - k).float()
-  let vx = di - 0.5 * dj
-  let vy = dj * M_SQRT3_2
-  let center = FACE_CENTERS[face]
-  let r = (vx * vx + vy * vy).sqrt()
-  return vec3_to_lat_lng(center[0], center[1], center[2]) when r < EPSILON
-
-  let theta = vy.atan2(vx)
-  let gr = (r * RES0_U_GNOMONIC).atan2(1.0)
-  let azimuth = pos_angle_rads(FACE_AXIS_AZ[face] - theta)
-  let dot = center[2]
-  var nx = -dot * center[0]
-  var ny = -dot * center[1]
-  var nz = 1.0 - dot * center[2]
-  let nn = (nx * nx + ny * ny + nz * nz).sqrt()
-  nx = nx / nn
-  ny = ny / nn
-  nz = nz / nn
-  let ex = ny * center[2] - nz * center[1]
-  let ey = nz * center[0] - nx * center[2]
-  let ez = nx * center[1] - ny * center[0]
-  let ca = azimuth.cos()
-  let sa = azimuth.sin()
-  let dx = ca * nx + sa * ex
-  let dy = ca * ny + sa * ey
-  let dz = ca * nz + sa * ez
-  let cr = gr.cos()
-  let sr = gr.sin()
-  var x = cr * center[0] + sr * dx
-  var y = cr * center[1] + sr * dy
-  var z = cr * center[2] + sr * dz
+pure vec3_normalize(x: Float, y: Float, z: Float) -> Vec3 {
   let norm = (x * x + y * y + z * z).sqrt()
-  x = x / norm
-  y = y / norm
-  z = z / norm
-  vec3_to_lat_lng(x, y, z)
+  var s = 0.0
+  if norm > 0.0 {
+    s = 1.0 / norm
+  }
+
+  Vec3(x: x * s, y: y * s, z: z * s)
 }
 
-## Convert a valid resolution-0 H3 cell index to the coordinate at its center.
-export pure cell_to_lat_lng(id: Int) -> Result[geo.LatLng, CellError] {
-  let c = decode(id)?
-  return Err(UnsupportedResolution) when c.resolution != 0
-  let code = BASE_CELL_HOME[c.base]
-  let face = code / 27
-  let rem = code % 27
-  let i = rem / 9
-  let j = rem / 3 % 3
-  let k = rem % 3
-  Ok(face_ijk_center(face, i, j, k))
+pure tangent_basis(p: Vec3) -> Basis {
+  let north = vec3_normalize(-p.z * p.x, -p.z * p.y, 1.0 - p.z * p.z)
+  let east = Vec3(
+    x: north.y * p.z - north.z * p.y,
+    y: north.z * p.x - north.x * p.z,
+    z: north.x * p.y - north.y * p.x,
+  )
+  Basis(north:, east:)
 }
 
-## Convert a radian coordinate to its containing resolution-0 H3 cell index.
-export pure lat_lng_to_cell(g: geo.LatLng, resolution: Int) -> Result[Int, CellError] {
-  return Err(UnsupportedResolution) when resolution != 0
-  return Err(InvalidLatLng) when ! finite_float(g.lat) or ! finite_float(g.lng)
+pure face_center(face: Int) -> Vec3 {
+  let center = FACE_CENTERS[face]
+  Vec3(x: center[0], y: center[1], z: center[2])
+}
 
-  let cos_lat = g.lat.cos()
-  let px = g.lng.cos() * cos_lat
-  let py = g.lng.sin() * cos_lat
-  let pz = g.lat.sin()
+pure vec3_to_lat_lng(v: Vec3) -> geo.LatLng {
+  geo.LatLng(lat: v.z.atan2((v.x * v.x + v.y * v.y).sqrt()), lng: v.y.atan2(v.x))
+}
+
+pure azimuth_rads(p1: Vec3, p: Vec3) -> Float {
+  let basis = tangent_basis(p1)
+  let dot = p.x * p1.x + p.y * p1.y + p.z * p1.z
+  let q = vec3_normalize(p.x - dot * p1.x, p.y - dot * p1.y, p.z - dot * p1.z)
+  let east_dot = q.x * basis.east.x + q.y * basis.east.y + q.z * basis.east.z
+  let north_dot = q.x * basis.north.x + q.y * basis.north.y + q.z * basis.north.z
+  east_dot.atan2(north_dot)
+}
+
+pure closest_face(p: Vec3) -> FaceIjkDistance {
   var face = 0
   var sqd = 5.0
   for candidate in range(20) {
     let center = FACE_CENTERS[candidate]
-    let dx = px - center[0]
-    let dy = py - center[1]
-    let dz = pz - center[2]
+    let dx = p.x - center[0]
+    let dy = p.y - center[1]
+    let dz = p.z - center[2]
     let distance_sq = dx * dx + dy * dy + dz * dz
     if distance_sq < sqd {
       face = candidate
@@ -542,24 +761,198 @@ export pure lat_lng_to_cell(g: geo.LatLng, resolution: Int) -> Result[Int, CellE
     }
   }
 
-  let cos_r = 1.0 - sqd * 0.5
+  FaceIjkDistance(face:, sqd:)
+}
+
+pure vec3_to_face_ijk(p: Vec3, res: Int) -> FaceIjk {
+  let nearest = closest_face(p)
+  let face = nearest.face
+  # H3 takes acos(1 - sqd / 2); Float has no acos (FB-19), so use the atan2 identity.
+  let cos_r = 1.0 - nearest.sqd * 0.5
   var sin_r_sq = (1.0 - cos_r) * (1.0 + cos_r)
   if sin_r_sq < 0.0 {
     sin_r_sq = 0.0
   }
 
-  let r = sin_r_sq.sqrt().atan2(cos_r)
-  if r < EPSILON {
-    let base = FACE_IJK_BASE_CELLS[face * 3][0]
-    return encode(Cell(resolution: 0, base:, digits: []))
+  var r = sin_r_sq.sqrt().atan2(cos_r)
+  return FaceIjk(face:, c: hex2d_to_ijk(0.0, 0.0)) when r < EPSILON
+
+  var theta = pos_angle_rads(FACE_AXIS_AZ[face] - pos_angle_rads(azimuth_rads(face_center(face), p)))
+  if res % 2 == 1 {
+    theta = pos_angle_rads(theta - M_AP7_ROT_RADS)
   }
 
-  let center = FACE_CENTERS[face]
-  let azimuth = azimuth_rads(center[0], center[1], center[2], px, py, pz)
-  let theta = pos_angle_rads(FACE_AXIS_AZ[face] - pos_angle_rads(azimuth))
-  let radius = r.tan() * INV_RES0_U_GNOMONIC
-  let vx = radius * theta.cos()
-  let vy = radius * theta.sin()
-  let base = base_cell_from_hex2d(face, vx, vy)?
-  encode(Cell(resolution: 0, base:, digits: []))
+  r = r.tan() * INV_RES0_U_GNOMONIC
+  for _ in range(res) {
+    r = r * M_SQRT7
+  }
+
+  FaceIjk(face:, c: hex2d_to_ijk(r * theta.cos(), r * theta.sin()))
+}
+
+pure face_ijk_to_cell(f: FaceIjk, res: Int) -> Result[Cell, CellError] {
+  var cur = f.c
+  var digits = [0 for _ in range(res)]
+  for step in range(res) {
+    let r = res - 1 - step
+    let last = cur
+    var center = cur
+    if (r + 1) % 2 == 1 {
+      cur = up_ap7(cur)
+      center = down_ap7(cur)
+    } else {
+      cur = up_ap7r(cur)
+      center = down_ap7r(cur)
+    }
+
+    digits[r] = unit_ijk_to_digit(ijk_normalize(last.i - center.i, last.j - center.j, last.k - center.k))
+  }
+
+  return Err(Invalid) when cur.i > 2 or cur.j > 2 or cur.k > 2
+  let row = f.face * 3 + cur.i
+  let col = cur.j * 3 + cur.k
+  let base = FACE_IJK_BASE_CELLS[row][col]
+  let rotations = FACE_IJK_BASE_CELL_ROTS[row][col]
+  if pentagon_base(base) {
+    if leading_digit(digits) == 1 {
+      digits = rotate_digits(digits, cw_offset_face(base, f.face))
+    }
+
+    for _ in range(rotations) {
+      digits = rotate_pentagon_digits(digits, false)
+    }
+  } else {
+    for _ in range(rotations) {
+      digits = rotate_digits(digits, false)
+    }
+  }
+
+  Ok(Cell(resolution: res, base:, digits:))
+}
+
+pure adjust_overage(f: FaceIjk, res: Int, pent_leading4: Bool) -> Overage {
+  let max_dim = 2 * pow7(res / 2)
+  var ijk = f.c
+  return Overage(f, false) when ijk.i + ijk.j + ijk.k <= max_dim
+
+  var quadrant = 0
+  if ijk.k > 0 {
+    if ijk.j > 0 {
+      quadrant = 2
+    } else {
+      quadrant = 1
+      if pent_leading4 {
+        let rotated = ijk_rotate_cw(Ijk(i: ijk.i - max_dim, j: ijk.j, k: ijk.k))
+        ijk = Ijk(i: rotated.i + max_dim, j: rotated.j, k: rotated.k)
+      }
+    }
+  }
+
+  let orient = FACE_NEIGHBORS[f.face * 3 + quadrant]
+  for _ in range(orient[4]) {
+    ijk = ijk_rotate_ccw(ijk)
+  }
+
+  let scale = pow7(res / 2)
+  let moved = ijk_normalize(ijk.i + orient[1] * scale, ijk.j + orient[2] * scale, ijk.k + orient[3] * scale)
+  Overage(FaceIjk(orient[0], moved), true)
+}
+
+pure cell_to_face_ijk(c: Cell) -> FaceIjk {
+  let res = c.resolution
+  let pentagon = pentagon_base(c.base)
+  var digits = c.digits
+  if pentagon and leading_digit(digits) == 5 {
+    digits = rotate_digits(digits, true)
+  }
+
+  let home = BASE_CELL_HOME[c.base]
+  let face = home / 27
+  var cur = Ijk(i: home % 27 / 9, j: home / 3 % 3, k: home % 3)
+  var overage_possible = true
+  if ! pentagon and (res == 0 or (cur.i == 0 and cur.j == 0 and cur.k == 0)) {
+    overage_possible = false
+  }
+
+  for r in range(res) {
+    if (r + 1) % 2 == 1 {
+      cur = down_ap7(cur)
+    } else {
+      cur = down_ap7r(cur)
+    }
+
+    cur = ijk_neighbor(cur, digits[r])
+  }
+
+  return FaceIjk(face:, c: cur) when ! overage_possible
+  let original = cur
+  var adjusted_res = res
+  if res % 2 == 1 {
+    cur = down_ap7r(cur)
+    adjusted_res = res + 1
+  }
+
+  var result = adjust_overage(FaceIjk(face:, c: cur), adjusted_res, pentagon and leading_digit(digits) == 4)
+  if result.over {
+    if pentagon {
+      loop {
+        let next = adjust_overage(result.fijk, adjusted_res, false)
+        break when ! next.over
+        result = next
+      }
+    }
+
+    return FaceIjk(result.fijk.face, up_ap7r(result.fijk.c)) when adjusted_res != res
+    return result.fijk
+  }
+
+  return FaceIjk(face:, c: original) when adjusted_res != res
+  result.fijk
+}
+
+pure face_ijk_to_vec3(f: FaceIjk, res: Int) -> Vec3 {
+  let i = f.c.i - f.c.k
+  let j = f.c.j - f.c.k
+  let vx = i.float() - 0.5 * j.float()
+  let vy = j.float() * M_SQRT3_2
+  var r = (vx * vx + vy * vy).sqrt()
+  return face_center(f.face) when r < EPSILON
+
+  var theta = vy.atan2(vx)
+  for _ in range(res) {
+    r = r * M_RSQRT7
+  }
+
+  r = (r * RES0_U_GNOMONIC).atan2(1.0)
+  if res % 2 == 1 {
+    theta = pos_angle_rads(theta + M_AP7_ROT_RADS)
+  }
+
+  theta = pos_angle_rads(FACE_AXIS_AZ[f.face] - theta)
+  let center = face_center(f.face)
+  let basis = tangent_basis(center)
+  let ct = theta.cos()
+  let st = theta.sin()
+  let dx = ct * basis.north.x + st * basis.east.x
+  let dy = ct * basis.north.y + st * basis.east.y
+  let dz = ct * basis.north.z + st * basis.east.z
+  let cr = r.cos()
+  let sr = r.sin()
+  vec3_normalize(cr * center.x + sr * dx, cr * center.y + sr * dy, cr * center.z + sr * dz)
+}
+
+## Convert a valid H3 cell index at any resolution to the coordinate at its center.
+export pure cell_to_lat_lng(id: Int) -> Result[geo.LatLng, CellError] {
+  let c = decode(id)?
+  Ok(vec3_to_lat_lng(face_ijk_to_vec3(cell_to_face_ijk(c), c.resolution)))
+}
+
+## Convert a radian coordinate to its containing H3 cell index at a resolution from 0 through 15.
+export pure lat_lng_to_cell(g: geo.LatLng, resolution: Int) -> Result[Int, CellError] {
+  return Err(UnsupportedResolution) when resolution < 0 or resolution > MAX_RESOLUTION
+  return Err(InvalidLatLng) when ! finite_float(g.lat) or ! finite_float(g.lng)
+
+  let cos_lat = g.lat.cos()
+  let p = Vec3(x: g.lng.cos() * cos_lat, y: g.lng.sin() * cos_lat, z: g.lat.sin())
+  encode(face_ijk_to_cell(vec3_to_face_ijk(p, resolution), resolution)?)
 }

@@ -193,31 +193,15 @@ test resolution_zero_cell_centers_roundtrip_all_base_cells {
   }
 }
 
-test reject_cell_centers_outside_resolution_zero {
+test reject_invalid_cell_centers {
   for id in [0, -1, 599405990164561918, 599405996607012863, 580788430070349823, 581113885512171519] {
     assert cell.cell_to_lat_lng(id) is Err(.Invalid)
   }
-
-  for resolution in range(1, 16) {
-    let digits = collect {
-      for _ in range(resolution) {
-        yield 0
-      }
-    }
-    if let Ok(id) = cell.encode(cell.Cell(resolution:, base: 0, digits:)) {
-      assert cell.cell_to_lat_lng(id) is Err(.UnsupportedResolution)
-    } else {
-      assert false
-    }
-  }
-
-  assert cell.cell_to_lat_lng(599405990164561919) is Err(.UnsupportedResolution)
-  assert cell.cell_to_lat_lng(581109487465660415) is Err(.UnsupportedResolution)
 }
 
-test reject_unsupported_resolution {
+test reject_resolutions_outside_zero_to_fifteen {
   let g = geo.LatLng(lat: 0.0, lng: 0.0)
-  for resolution in [-1, 1, 2, 15, 16] {
+  for resolution in [-1, 16, 100] {
     assert cell.lat_lng_to_cell(g, resolution) is Err(.UnsupportedResolution)
   }
 

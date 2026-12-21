@@ -121,6 +121,15 @@ xgeo)
         (cd "$project" && xsh reference/geometry.xsh "$work/points") > actual
         cmp expected actual
     done
+    cc -std=c11 -Wall -Wextra -Werror -O3 -Ibuild/src/h3lib/include "$project/reference/resolutions.c" build/lib/libh3.a -lm -o resolutions
+    ./resolutions points > res-points
+    test "$(wc -l < res-points)" -eq 1697
+    (cd "$project" && xsh reference/resolutions.xsh encode "$work/res-points") > res-encoded
+    ./resolutions encode < res-encoded
+    ./resolutions cells < res-points > res-cells
+    test "$(wc -l < res-cells)" -eq 39409
+    (cd "$project" && xsh reference/resolutions.xsh centers "$work/res-cells") > res-centers
+    ./resolutions centers < res-centers
     ;;
 xical)
     fetch "$(pin .libical.archive)" source.tgz "$(pin .libical.sha256)"
