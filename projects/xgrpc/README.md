@@ -21,10 +21,12 @@ parsing or `.proto` parsing, no code generation, no RPC runtime yet — see
   oneof, source info and Editions are rejected explicitly.
 - `src/xgrpc/frame.xsh` — gRPC message framing (1-byte flag + 4-byte
   big-endian length) and HTTP/2 9-byte frame headers.
-- `tests/` — 46 tests: golden vectors from the Go protobuf oracle,
+- `tests/` — 51 tests: golden vectors from the Go protobuf oracle,
   descriptorpb FileDescriptorProto goldens, roundtrips, packed/unpacked
   equivalence, packed fixed-width goldens and malformed lengths, IEEE
-  binary32/binary64 boundary and rounding regressions, negative cases.
+  binary32/binary64 boundary and rounding regressions, negative cases, and
+  `tests/http2_exposure.xsh` (HTTP/1.1 head parser rejects the HTTP/2
+  client preface and a binary SETTINGS frame header; see FEEDBACK.md F-01).
 - `reference.lock.json` — pins and golden-oracle provenance.
 - `PARITY.md` — parity ledger. `FEEDBACK.md` — XSH deficiencies found.
 
@@ -66,5 +68,6 @@ FileDescriptorProto decoder + framing helpers.
 Deferred (explicitly unsupported, see PARITY.md): full descriptor/schema
 coverage (nested messages, enums, services, options, Editions), `.proto`
 parsing and code generation, maps, oneof, presence, well-known types,
-HTTP/2 transport, metadata/status/trailers, TLS, compression,
-deadlines/cancellation, and any RPC client/server.
+HTTP/2 transport (current XSH exposure audit in FEEDBACK.md F-01),
+metadata/status/trailers, TLS, compression, deadlines/cancellation, and any
+RPC client/server.

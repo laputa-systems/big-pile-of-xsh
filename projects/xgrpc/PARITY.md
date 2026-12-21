@@ -38,10 +38,25 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 |---|---|---|
 | gRPC length-prefixed message framing | done | tests/frame.xsh: grpc_message_framing_roundtrip, compressed/oversized rejection, partial-tail |
 | HTTP/2 frame header (9 bytes) | done | tests/frame.xsh: http2_frame_header_roundtrip |
-| HTTP/2 state machine, HPACK, flow control | deferred | No XSH HTTP/2 substrate exists (smolith h2 is Rust-only). See FEEDBACK.md F-01. |
-| Unary / streaming RPC client & server | deferred | Blocked on HTTP/2 substrate; codec + framing are the reusable parts |
-| Metadata, status, trailers, deadlines, cancellation | deferred | Need transport |
+| HTTP/2 client transport (internal one-shot only) | partial (blocker) | `xsh-net` builds an Auto client with TLS ALPN `h2,http/1.1` (`crates/xsh-net/Cargo.toml:17,25`; `crates/xsh-net/src/lib.rs:785-842`) used only by `net.start`, `net.request_many`, and `net.download_many`; `net.request`/`download`/`upload`/`open` force HTTP/1.1 (`src/runtime/eval/lowered_run/module_net.rs:167-172,395-397`; `crates/xsh-net/src/runtime.rs:282-293,334-336`; `response_stream.rs:147-158`). No public protocol/h2c selection. See FEEDBACK.md F-01. |
+| Multiplexed HTTP/2 streams / HPACK | deferred (blocker) | No public stream or HPACK API; `xsht api module:net` has 16 functions, and `xsht api search:http2`, `search:h2`, `search:hpack`, `search:multiplex` are missing. `HttpStream` has only `read`/`close`; `NetJob` only `wait`/`cancel`. |
+| HTTP/2 flow control | deferred (blocker) | No per-stream/connection window or backpressure API; only `max_body_bytes` and a 256 KiB response buffer (`crates/xsh-net/src/response_stream.rs:15,129-138`). Smolith's `laputa-h2-futures-lite` exposes `FlowControl`/`SendStream` capacity but is not reachable from XSH. |
+| HTTP/2 trailers | deferred (blocker) | Response loops keep only `Frame::into_data()` (`crates/xsh-net/src/lib.rs:1140-1161`); `NetResponse` (`:739-754`) and the XSH response record (`src/modules/net.rs:388-406`) have no trailers field, and `ResponseStream` returns only body bytes/end. gRPC status/message trailers cannot be read. |
+| HTTP/2 server (TLS ALPN/h2c) | deferred (blocker) | Only raw TCP plus HTTP/1.1 `net.parse_request_head` (`crates/xsh-net/src/request_head.rs:1-57`); server TLS configures no ALPN (`crates/xsh-net/src/tls_server.rs:21-52`). Probe `tests/http2_exposure.xsh` shows the RFC 9113 client preface and a binary SETTINGS header are rejected as `MalformedHead` (`invalid HTTP version`, `invalid token`). |
+| HTTP/2 cancellation / reset | partial (blocker) | `NetJob.cancel` cancels the whole job; no stream-id, RST_STREAM reason, or deadline mapping. Backend test `tests/xsh/stdlib/net.xsh:873-913` covers sibling-safe cancellation; smolith `SendStream::send_reset`/`poll_reset` and trailer accessors (`src/share.rs:376,392,438,448`) are not exposed. |
+| Unary / streaming RPC client & server | deferred | Blocked on HTTP/2 stream/trailer/server API; codec + framing are the reusable parts |
+| Metadata, status, trailers, deadlines, cancellation | deferred | Need transport stream/trailer/cancel API |
 | TLS, compression (gzip) | deferred | Need transport; no custom crypto planned |
+
+Placement contract (FEEDBACK.md F-01): HTTP/2 framing, HPACK, multiplexed
+streams, flow control, trailers, per-stream cancellation and client/server
+negotiation belong in the generic XSH `net` transport, reusing smolith's
+`laputa-h2-futures-lite`/h12tiny substrate. xgrpc owns only gRPC message
+framing, header/trailer status mapping, stream loops and deadline -> cancel
+mapping. The audit compared XSH `origin/master`
+`23549eaf87f398df9a298ec649d8a96bcfa37cc7` with the pinned
+`7c95adff24bae1f83d050945f2c0d57d4fd6b5cb`; the cited net paths are identical
+between them.
 
 ## Golden evidence
 
@@ -84,6 +99,8 @@ remain distinct from omission. Syntax uses Empty, Proto2 and Proto3.
 
 ## Test counts
 
-- `.tools/xsht check projects/xgrpc` — clean (8 files).
-- `.tools/xsht test` (from `projects/xgrpc`) — **48 passed, 0 failed**:
-  17 wire, 17 message, 6 frame, 8 descriptor.
+- `.tools/xsht check projects/xgrpc` — clean (9 files).
+- `.tools/xsht test` (from `projects/xgrpc`) — **51 passed, 0 failed**:
+  17 wire, 17 message, 6 frame, 8 descriptor, 3 http2_exposure
+  (`tests/http2_exposure.xsh`: HTTP/2 preface and SETTINGS frame rejected by
+  the HTTP/1.1 head parser, HTTP/1.1 gRPC-shaped head accepted).
