@@ -30,6 +30,7 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-14 | Only `recv` lacks explicit timeout-0 poll wording. `accept` and EOF are documented | xnats | docs | medium | — | recorded, unfiled |
 | FB-16 | `proc main()` without parameters, given script arguments, reports `runtime.compact-unsupported-main` instead of an arity error. Repro: `xsh r.xsh -- x` exits 3 | xmcp | diagnostics | low | — | recorded, unfiled |
 | FB-17 | Concatenating a list of records that hold a `proc` field passes `xsht check` but fails at run time with `compact.indexed-build` (`ExprBinary`, `List[Record]`). The [repro](https://github.com/laputa-systems/xmcp/pull/8) has five lines on `763c36a8` | xmcp | bug | medium | — | recorded, unfiled |
+| FB-18 | `xsht runtime-stats` reports `execution.live_bytes` that grow about 7.7 KB per item for a queue-fed `par-map`, while RssAnon stays flat. It reached 511 MB at 65,536 items with 2.6 MB RSS. A list-fed `par-map` and a plain loop report 0. Repro: [queue-fed par-map](#runtime-stats-live-bytes) | xmcp | tooling | medium | — | recorded, unfiled |
 | FB-15 | [Apparent 2 MiB startup RSS rise from `867789772` to `763c36a8`](#measuring-peak-rss) | all | measurement | closed | — | withdrawn: page-cache artifact |
 
 ## Release comparison on Linux arm64 musl
@@ -134,6 +135,22 @@ anonymous RSS of 2,192 KB on the old binary and 2,208 to 2,212 KB on the
 new one. Only file-backed RSS moved, with the cache state. Before
 comparing runtimes, read each binary once (`cat xsh > /dev/null`) or
 compare `RssAnon` from `/proc/self/status`. Do not measure on tmpfs.
+
+## Runtime stats live bytes
+
+On `763c36a8` (Linux x86_64), run `xsht runtime-stats --json s.json q.xsh -- 16384` on the script below. `execution.live_bytes` reports 126 MB. Plain `xsh` keeps RssAnon at 2.6 MB. Replacing the queue with a list of the same items reports 0.
+
+```
+let calls = args[0] as Int
+var seen = 0
+let first: List[Int] = [0]
+let queue = first.to_queue()
+for r in queue |> par-map(jobs: 10) { |i| f"Hello, n{i}!" } {
+  seen += 1
+  if seen < calls { queue.push(seen) }
+}
+print f"seen={seen}"
+```
 
 ## Producer review order
 
