@@ -15,8 +15,8 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | # | Deficiency | Lanes | Class | Severity | Producer issue | Status |
 |---|------------|-------|-------|----------|---------------|--------|
 | FB-1 | No shift/bitwise operators on `Int`; `bit_and`/`bit_or` reject negatives | xarrow, xgrpc, xpg, xwasm | missing primitive | high | [XSH #945](https://github.com/laputa-systems/xsh/pull/945) | Wasm and Protobuf candidates tested |
-| FB-2 | Integer pack rejects negatives. Unpack uses signed interpretation only at width 8 | xarrow, xgrpc, xpg, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | candidate tested downstream |
-| FB-3 | No float pack / float→bits primitive (`unpack_float` only) | xarrow, xgrpc, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | candidate tested downstream |
+| FB-2 | Integer pack rejects negatives. Unpack uses signed interpretation only at width 8 | xarrow, xgrpc, xpg, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | consumed in `867789772` |
+| FB-3 | No float pack / float→bits primitive (`unpack_float` only) | xarrow, xgrpc, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | consumed in `867789772` |
 | FB-4 | `UInt` exists. Full unsigned 64-bit wire range exceeds the `Int` result of `parse_uint` | xarrow, xgrpc, xwasm | semantic limitation | medium | — | recorded, unfiled |
 | FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | [XSH #944](https://github.com/laputa-systems/xsh/pull/944) | concat copies reduced, mutable storage still open |
 | FB-6 | [Shared listeners work, but socket waits lack multiplexing and resumable writes](../projects/xnats/FEEDBACK.md) | xnats | missing primitive | high | — | recorded, unfiled |
@@ -124,7 +124,10 @@ Wasm memory still rebuilds an entire list on each store.
 
 ## Producer review order
 
-1. Qualify the signed and float conversions from #932 on the next release.
+1. Qualify #944 and #945 together. Reapply the word operations to the
+   updated Wasm and Protobuf codecs and rerun the paired benchmarks.
+   [The #932 measurements](../README.md#effect-of-xsh-932) use the same
+   `867789772` runtime on both sides.
 2. Prioritize FB-1 through FB-5 together. On the original Darwin arm64 pair
    run `xsht api method:Int.bit_and`, `xsht api api:bytes.pack_le`,
    `xsht api search:pack_float` and `xsht api method:Str.parse_uint`.
@@ -160,3 +163,4 @@ Wasm memory still rebuilds an entire list on each store.
 |------|---------|------------------|--------|
 | 2026-12-20 | `release-8a71ca7db861e02176a6e5151621bd10395ed588` (baseline) | all | baseline |
 | 2026-12-20 | [`7c95adff2`](https://github.com/laputa-systems/xsh/releases/tag/release-7c95adff24bae1f83d050945f2c0d57d4fd6b5cb) | FB-9, FB-11, FB-13 | The same three scripts changed from lowering, parser and inference errors to successful checks and execution on macOS arm64 and isolated Linux arm64 musl. Removed two Wasm index bindings. The Protobuf simplifications already worked on the original release. |
+| 2026-12-20 | [`867789772`](https://github.com/laputa-systems/xsh/releases/tag/release-86778977246051d75c35a54dab6cb31d05d2d0c3) | FB-2, FB-3 | Arrow and Protobuf use native float packing. Arrow and PostgreSQL use signed fields. Wasm preserves raw binary64 words, including negative NaN payloads. All 429 tests, 12 native checks, 17 qualification checks and the performance profile passed on macOS arm64. The isolated Linux arm64 run covered the native checks and tests. |
