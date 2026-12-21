@@ -1,0 +1,13 @@
+(module
+  (func (export "max_div_one") (result i32)
+    i64.const -1 i64.const 1 i64.div_u i64.const -1 i64.eq)
+  (func (export "max_div_three") (result i32)
+    i64.const -1 i64.const 3 i64.div_u i64.const 6148914691236517205 i64.eq)
+  (func (export "max_rem_high") (result i32)
+    i64.const -1 i64.const -9223372036854775808 i64.rem_u i64.const 9223372036854775807 i64.eq)
+  (func (export "double_remainder") (result i32)
+    i64.const -3 i64.const 9223372036854775807 i64.rem_u i64.const 9223372036854775806 i64.eq)
+  (func (export "min_rem_minus_one") (result i32)
+    i64.const -9223372036854775808 i64.const -1 i64.rem_s i64.eqz)
+  (func (export "nine_byte_negative") (result i32)
+    i64.const -4611686018427387904 i64.const 2 i64.div_s i64.const -2305843009213693952 i64.eq))

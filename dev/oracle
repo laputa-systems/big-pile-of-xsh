@@ -156,6 +156,11 @@ xwasm)
     wasm-interp choose.wasm --run-all-exports > values
     printf 'zero() => i64:18446744069414584318\none() => i64:4294967297\n' > expected
     cmp expected values
+    wat2wasm "$project/reference/integers.wat" -o integers.wasm
+    cmp integers.wasm "$project/fixtures/integers.wasm"
+    wasm-interp integers.wasm --run-all-exports > values
+    awk 'NF != 3 || $2 != "=>" || $3 != "i32:1" {exit 1} END {if (NR != 6) exit 1}' values
+    (cd "$project" && xsht test tests/integers_test.xsh)
     ;;
 xpg)
     source_tree postgres/postgres "$(pin '.references[2].commit')" "$(pin '.references[2].archive_sha256')"

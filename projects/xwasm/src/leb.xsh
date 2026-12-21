@@ -54,31 +54,25 @@ export pure decode_s(data: Bytes, pos: Int) -> Result[LebRead, LebError] {
   var result: Int = 0
   var shift: Int = 0
   var i: Int = pos
-  var last: Int = 0
   loop {
     let b = byte_at(data, i)?
-    last = b
     i = i + 1
-    let payload = b.bit_and(127)
-    if shift > 56 {
-      guard payload == 0 else {
+    if shift == 63 {
+      guard b == 0 or b == 127 else {
         return Err(Overflow(shift))
       }
-    } else {
-      result = result + payload * pow2(shift)
+      let high = if b == 127 { -9223372036854775807 - 1 } else { 0 }
+      return Ok({value: result + high, next: i})
     }
 
+    if b < 128 {
+      let signed = if b >= 64 { b - 128 } else { b }
+      return Ok({value: result + signed * pow2(shift), next: i})
+    }
+
+    result = result + b.bit_and(127) * pow2(shift)
     shift = shift + 7
-    break when b.bit_and(128) == 0
-
-    return Err(Overflow(shift)) when shift > 63
   }
-
-  if shift < 64 and last.bit_and(64) != 0 {
-    result = result - pow2(shift)
-  }
-
-  Ok({value: result, next: i})
 }
 
 ## Encodes `value` as unsigned LEB128. `value` must be in

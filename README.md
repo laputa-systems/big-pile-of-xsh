@@ -65,7 +65,7 @@ Foreign tools stay outside the production import path.
 | [xarrow](projects/xarrow/PARITY.md) | 70 | Five primitive columns in both directions with PyArrow 26.0.1, including nullable sliced multi-batch streams |
 | [xgrpc](projects/xgrpc/PARITY.md) | 52 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries and descriptor metadata, no RPC transport |
 | [xpg](projects/xpg/PARITY.md) | 24 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of nullable bound parameters, multiple results and error recovery on 20devel |
-| [xwasm](projects/xwasm/PARITY.md) | 143 | Two official memory bounds, 68 WAT validation cases and select execution with pinned WABT |
+| [xwasm](projects/xwasm/PARITY.md) | 145 | Two official memory bounds, 68 WAT validation cases and select execution with pinned WABT |
 | [xcrdt](projects/xcrdt/PARITY.md) | 28 | Six byte-identical scalar change pairs exported to Automerge, 16 Automerge 3.6.0 change fixtures, keyed conflicts, concurrent list inserts, dependencies, actor forks and replay |
 | [xical](projects/xical/PARITY.md) | 36 | Pinned libical, 11 serialized content lines, five malformed cases and 67 daily, weekly and monthly recurrence instants |
 | [xgeo](projects/xgeo/PARITY.md) | 16 | H3 C, 122 base cell centers, 3,968 IDs, 65,385 resolution-zero points and ten great-circle pairs |

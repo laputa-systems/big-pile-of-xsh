@@ -64,3 +64,10 @@ test leb_encode_roundtrip {
     assert false
   }
 }
+
+test signed_tenth_byte_must_extend_bit_63 {
+  for last in [1, 63, 64, 126, 128, 255] {
+    let data = bytes.from_ints([128, 128, 128, 128, 128, 128, 128, 128, 128, last])?
+    assert leb.decode_s(data, 0) == Err(leb.Overflow(63))
+  }
+}

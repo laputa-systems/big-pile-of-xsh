@@ -289,44 +289,38 @@ pure div_s64(a: Int, b: Int) -> Result[Int, Trap] {
   }
 }
 
-# Unsigned division for 64-bit patterns (restoring division).
-pure udiv(a: Int, b: Int) -> Int {
-  var rem: Int = 0
-  var q: Int = 0
-  var i: Int = 63
-  while i >= 0 {
-    rem = rem * 2 + bit_at(a, i)
-    if unsigned_cmp_ge(rem, b) {
-      rem = unsigned_sub(rem, b)
-      q = q + pow2(i)
-    }
+type Division = {quotient: Int, remainder: Int}
 
-    i = i - 1
+pure divide_unsigned(a: Int, b: Int) -> Result[Division, Trap] {
+  return Err(IntegerDivideByZero) when b == 0
+
+  return Ok({quotient: a, remainder: 0}) when b == 1
+
+  if b < 0 {
+    return Ok({quotient: 1, remainder: a - b}) when a < 0 and a >= b
+
+    return Ok({quotient: 0, remainder: a})
   }
 
-  q
-}
+  return Ok({quotient: a / b, remainder: a % b}) when a >= 0
 
-# Unsigned >= for 64-bit patterns stored as signed Int.
-pure unsigned_cmp_ge(a: Int, b: Int) -> Bool {
-  if a >= 0 and b >= 0 { a >= b } else if a < 0 and b < 0 { a >= b } else if a < 0 and b >= 0 { true } else { false }
-}
-
-# Unsigned subtraction for 64-bit patterns (wraps).
-pure unsigned_sub(a: Int, b: Int) -> Int {
-  a - b
-}
-
-pure div_u64(a: Int, b: Int) -> Result[Int, Trap] {
-  if b == 0 { Err(IntegerDivideByZero) } else { Ok(udiv(a, b)) }
-}
-
-pure rem_u64(a: Int, b: Int) -> Result[Int, Trap] {
-  if b == 0 { Err(IntegerDivideByZero) } else { Ok(unsigned_sub(a, udiv(a, b) * b)) }
+  # Divide the upper 63 bits first. Compare against b - r before doubling r
+  # because the intermediate unsigned remainder can exceed the signed limit.
+  let low = a - (-9223372036854775807 - 1)
+  let half = 4611686018427387904 + low / 2
+  let q = half / b * 2
+  let r = half % b
+  let tail = r + low % 2
+  let gap = b - r
+  if tail >= gap {
+    Ok({quotient: q + 1, remainder: tail - gap})
+  } else {
+    Ok({quotient: q, remainder: r + tail})
+  }
 }
 
 pure rem_s64(a: Int, b: Int) -> Result[Int, Trap] {
-  if b == 0 { Err(IntegerDivideByZero) } else { Ok(a % b) }
+  if b == 0 { Err(IntegerDivideByZero) } else if b == -1 { Ok(0) } else { Ok(a % b) }
 }
 
 # Unsigned greater-than for 64-bit patterns stored as signed Int.
@@ -1010,8 +1004,8 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       }
       decode.I64DivU => {
         let p = pop2(stack)
-        match div_u64(p.a, p.b) {
-          Ok(v) => stack = push_val(p.stack, I64(v))
+        match divide_unsigned(p.a, p.b) {
+          Ok(v) => stack = push_val(p.stack, I64(v.quotient))
           Err(t) => return trap_result(t)
         }
       }
@@ -1024,8 +1018,8 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       }
       decode.I64RemU => {
         let p = pop2(stack)
-        match rem_u64(p.a, p.b) {
-          Ok(v) => stack = push_val(p.stack, I64(v))
+        match divide_unsigned(p.a, p.b) {
+          Ok(v) => stack = push_val(p.stack, I64(v.remainder))
           Err(t) => return trap_result(t)
         }
       }

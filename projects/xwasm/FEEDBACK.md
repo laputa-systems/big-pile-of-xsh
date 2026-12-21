@@ -33,8 +33,8 @@ test t { |ctx|
 `9223372036854775807 + 1` traps `integer-overflow` at runtime (it does
 not wrap). This is a deliberate XSH safety property, not a bug, but it
 forces every Wasm wrapping operation to be explicit: the interpreter
-wraps into 32/64-bit ranges before each `+`/`-`/`*` (see
-`interp.xsh::wrap_i32`, `shl32`, …). Also, integer literals outside
+wraps i32 results explicitly. Checked i64 add, subtract and multiply can
+still overflow. Also, integer literals outside
 the signed 64-bit range are rejected at check time, including
 `-9223372036854775808` written as a literal (write it as
 `-9223372036854775807 - 1`).
@@ -44,8 +44,10 @@ the signed 64-bit range are rejected at check time, including
 `let u: UInt = 18446744073709551615` → `check.int-literal`: "integer
 literal is outside the 64-bit signed range". Unsigned 64-bit values are
 therefore stored as signed bit patterns and compared via sign-bit
-case analysis (`unsigned_cmp_ge`, `ugt`, `udiv`). A checked `UInt`
-literal (or a `u64` type) would remove this workaround.
+case analysis (`ugt`). For high-bit dividends and positive divisors above
+one, `divide_unsigned` divides the upper 63 bits, then incorporates the
+low bit without forming an overflowing double remainder. This preserves
+all patterns on the wire while keeping XSH arithmetic checked.
 
 ## F4 — `Bytes` has no index or mutation access — feature
 
