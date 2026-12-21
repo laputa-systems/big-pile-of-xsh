@@ -46,3 +46,13 @@ test extended_message_encoding {
   assert pg.execute_message(-1) is Err(_)
   assert pg.execute_message(2147483648) is Err(_)
 }
+
+test signed_and_unsigned_fields {
+  let raw = bytes.from_ints([0, 255, 255, 255, 255])?
+  assert pg.be16_at(raw, 1)? == 65535
+  assert pg.be16_signed_at(raw, 1)? == -1
+  assert pg.be32_at(raw, 1)? == 4294967295
+  assert pg.be32_signed_at(raw, 1)? == -1
+  assert pg.be16_signed_at(raw, -1) is Err(_)
+  assert pg.be32_signed_at(raw, 2) is Err(_)
+}

@@ -1,27 +1,6 @@
 ##! Low-level little-endian integer and IEEE-754 binary64 codecs for xarrow.
 use bytes
 
-## Floor division (round toward negative infinity).
-export pure floor_div(a: Int, b: Int) -> Int {
-  let q = a / b
-  let r = a % b
-  if r != 0 and (r < 0) != (b < 0) {
-    q - 1
-  } else {
-    q
-  }
-}
-
-## Remainder of floor division; result has the sign of the divisor.
-export pure mod_floor(a: Int, b: Int) -> Int {
-  let r = a % b
-  if r != 0 and (r < 0) != (b < 0) {
-    r + b
-  } else {
-    r
-  }
-}
-
 ## Integer power of two.
 export pure pow2(n: Int) -> Int {
   var result = 1
@@ -46,36 +25,12 @@ export pure byte_at(data: Bytes, index: Int) -> Result[Int, Error] {
 
 ## Pack a signed 32-bit integer little-endian.
 export pure pack_int32_le(value: Int) -> Result[Bytes, Error] {
-  if value < -2147483648 or value > 2147483647 {
-    return Err(error.failure("int32 value out of range"))
-  }
-
-  var v = value
-  var i = 0
-  let out: List[Int] = collect {
-    while i < 4 {
-      yield mod_floor(v, 256)
-      v = floor_div(v, 256)
-      i = i + 1
-    }
-  }
-
-  bytes.from_ints(out)
+  bytes.pack_signed(value, 4, "little")
 }
 
 ## Pack a signed 64-bit integer little-endian.
 export pure pack_int64_le(value: Int) -> Result[Bytes, Error] {
-  var v = value
-  var i = 0
-  let out: List[Int] = collect {
-    while i < 8 {
-      yield mod_floor(v, 256)
-      v = floor_div(v, 256)
-      i = i + 1
-    }
-  }
-
-  bytes.from_ints(out)
+  bytes.pack_signed(value, 8, "little")
 }
 
 ## Pack an unsigned 32-bit integer little-endian.
@@ -90,14 +45,7 @@ export pure pack_u16_le(value: Int) -> Result[Bytes, Error] {
 
 ## Pack a signed 16-bit integer little-endian.
 export pure pack_i16_le(value: Int) -> Result[Bytes, Error] {
-  if value < -32768 or value > 32767 {
-    return Err(error.failure("int16 value out of range"))
-  }
-
-  var out = []
-  out += [mod_floor(value, 256)]
-  out += [mod_floor(floor_div(value, 256), 256)]
-  bytes.from_ints(out)
+  bytes.pack_signed(value, 2, "little")
 }
 
 ## Read a little-endian unsigned 32-bit integer at offset.
@@ -114,121 +62,22 @@ export pure unpack_u16_le(data: Bytes, offset: Int) -> Result[Int, Error] {
 
 ## Read a little-endian signed 32-bit integer at offset.
 export pure unpack_int32_le(data: Bytes, offset: Int) -> Result[Int, Error] {
-  if offset < 0 or offset + 4 > data.len() {
-    return Err(error.failure("int32 read out of range"))
-  }
-
-  let b0 = byte_at(data, offset)?
-  let b1 = byte_at(data, offset + 1)?
-  let b2 = byte_at(data, offset + 2)?
-  let b3 = byte_at(data, offset + 3)?
-  if b3 >= 128 {
-    Ok(b0 + b1 * 256 + b2 * 65536 + (b3 - 256) * 16777216)
-  } else {
-    Ok(b0 + b1 * 256 + b2 * 65536 + b3 * 16777216)
-  }
+  bytes.unpack_signed(data, offset, 4, "little")
 }
 
 ## Read a little-endian signed 64-bit integer at offset.
 export pure unpack_int64_le(data: Bytes, offset: Int) -> Result[Int, Error] {
-  if offset < 0 or offset + 8 > data.len() {
-    return Err(error.failure("int64 read out of range"))
-  }
-
-  var low = 0
-  var place = 1
-  var i = 0
-  while i < 7 {
-    low = low + byte_at(data, offset + i)? * place
-    place = place * 256
-    i = i + 1
-  }
-
-  let top = byte_at(data, offset + 7)?
-  if top >= 128 {
-    Ok(low + (top - 256) * 72057594037927936)
-  } else {
-    Ok(low + top * 72057594037927936)
-  }
+  bytes.unpack_signed(data, offset, 8, "little")
 }
 
 ## Read a little-endian signed 16-bit integer at offset.
 export pure unpack_i16_le(data: Bytes, offset: Int) -> Result[Int, Error] {
-  if offset < 0 or offset + 2 > data.len() {
-    return Err(error.failure("int16 read out of range"))
-  }
-
-  let b0 = byte_at(data, offset)?
-  let b1 = byte_at(data, offset + 1)?
-  if b1 >= 128 {
-    Ok(b0 + (b1 - 256) * 256)
-  } else {
-    Ok(b0 + b1 * 256)
-  }
+  bytes.unpack_signed(data, offset, 2, "little")
 }
 
 ## Convert a Float to its IEEE-754 binary64 bit pattern as a signed Int.
 export pure float_to_bits_i64(value: Float) -> Result[Int, Error] {
-  guard value == value else {
-    return Ok(9221120237041090560)
-  }
-
-  return Ok(9218868437227405312) when value > 1.7976931348623157e308
-
-  return Ok(-4503599627370496) when value < -1.7976931348623157e308
-
-  var sign = 0
-  if value == 0.0 {
-    if 1.0 / value < 0.0 {
-      sign = 1
-    }
-
-    return Ok(-9223372036854775807 - 1) when sign == 1
-
-    return Ok(0)
-  }
-
-  if value < 0.0 {
-    sign = 1
-  }
-
-  let a = value.abs()
-  var mant = a
-  var e = 0
-  while mant >= 2.0 {
-    mant = mant / 2.0
-    e = e + 1
-  }
-
-  while mant < 1.0 {
-    mant = mant * 2.0
-    e = e - 1
-  }
-
-  var exp_field = 0
-  var frac = 0.0
-  if e >= -1022 {
-    exp_field = e + 1023
-    frac = (mant - 1.0) * 4503599627370496.0
-  } else {
-    exp_field = 0
-    var scale = 1.0
-    var k = 0
-    while k < 1074 + e {
-      scale = scale * 2.0
-      k = k + 1
-    }
-
-    frac = mant * scale
-  }
-
-  let frac_int = frac.floor()?
-  let rest = exp_field * 4503599627370496 + frac_int
-  if sign == 1 {
-    Ok(rest - 9223372036854775807 - 1)
-  } else {
-    Ok(rest)
-  }
+  unpack_int64_le(pack_float64_le(value)?, 0)
 }
 
 ## Convert an IEEE-754 binary64 bit pattern (signed Int) back to a Float.
@@ -238,8 +87,7 @@ export pure bits_to_float_i64(bits: Int) -> Result[Float, Error] {
 
 ## Pack a Float as little-endian binary64 bytes.
 export pure pack_float64_le(value: Float) -> Result[Bytes, Error] {
-  let bits = float_to_bits_i64(value)?
-  pack_int64_le(bits)
+  bytes.pack_float(value, "binary64", "little")
 }
 
 ## Read a little-endian binary64 Float at offset.
@@ -287,7 +135,7 @@ export pure decode_validity_bitmap(data: Bytes, length: Int) -> Result[List[Bool
       let byte = byte_at(data, i / 8)?
       let bit = i % 8
       let mask = pow2(bit)
-      yield mod_floor(byte, mask * 2) >= mask
+      yield byte.bit_and(mask) != 0
       i = i + 1
     }
   }

@@ -168,12 +168,11 @@ export pure i32_bytes(value: Int) -> Result[Bytes, PgError] {
 
 ## Signed Int32 wire bytes (two's complement), for -1 NULL lengths.
 export pure i32_signed_bytes(value: Int) -> Result[Bytes, PgError] {
-  if value < -2147483648 or value > 2147483647 {
+  if let Ok(v) = bytes.pack_signed(value, 4, "big") {
+    Ok(v)
+  } else {
     fail .Protocol(f"signed i32 value out of range: {value}")
   }
-
-  return i32_bytes(value + 4294967296) when value < 0
-  i32_bytes(value)
 }
 
 ## i16_bytes (public).
@@ -217,18 +216,20 @@ export pure be16_at(data: Bytes, offset: Int) -> Result[Int, PgError] {
 
 ## be32_signed_at (public).
 export pure be32_signed_at(data: Bytes, offset: Int) -> Result[Int, PgError] {
-  let v = be32_at(data, offset)?
-  return Ok(v - 4294967296) when v >= 2147483648
-
-  v
+  if let Ok(v) = bytes.unpack_signed(data, offset, 4, "big") {
+    Ok(v)
+  } else {
+    fail .Protocol(f"i32 read past end of {data.len()} bytes at offset {offset}")
+  }
 }
 
 ## be16_signed_at (public).
 export pure be16_signed_at(data: Bytes, offset: Int) -> Result[Int, PgError] {
-  let v = be16_at(data, offset)?
-  return Ok(v - 65536) when v >= 32768
-
-  v
+  if let Ok(v) = bytes.unpack_signed(data, offset, 2, "big") {
+    Ok(v)
+  } else {
+    fail .Protocol(f"i16 read past end of {data.len()} bytes at offset {offset}")
+  }
 }
 
 ## cstr_at (public).

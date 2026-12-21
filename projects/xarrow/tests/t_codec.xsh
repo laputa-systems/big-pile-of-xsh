@@ -117,13 +117,11 @@ test validity_truncated {
   assert r is Err(_)
 }
 
-test floor_div_mod {
-  assert xcodec.floor_div(-5, 256) == -1
-  assert xcodec.mod_floor(-5, 256) == 251
-  assert xcodec.floor_div(5, 256) == 0
-  assert xcodec.mod_floor(5, 256) == 5
-  assert xcodec.floor_div(-256, 256) == -1
-  assert xcodec.mod_floor(-256, 256) == 0
+test signed_bytes_across_negative_boundaries {
+  assert xcodec.pack_int32_le(-5)?.hex() == "fbffffff"
+  assert xcodec.pack_int32_le(5)?.hex() == "05000000"
+  assert xcodec.pack_int32_le(-256)?.hex() == "00ffffff"
+  assert xcodec.pack_int32_le(-257)?.hex() == "fffeffff"
 }
 
 test pack_u16_i16 {
@@ -182,4 +180,10 @@ test nullable_int32_sum {
   let schema = types.make_schema([types.make_field("v", .Int32, true)])
   assert schema.fields[0].nullable
   assert types.sum_int32([2147483647, null, 1])? == 2147483648
+}
+
+test float64_signed_bits {
+  assert xcodec.float_to_bits_i64(-0.0)? == -9223372036854775807 - 1
+  assert xcodec.float_to_bits_i64(0.0 / 0.0)? == 9221120237041090560
+  assert xcodec.float_to_bits_i64(-1.0 / 0.0)? == -4503599627370496
 }

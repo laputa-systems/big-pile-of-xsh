@@ -117,8 +117,8 @@ export pure encode_scalar(field: FieldDesc, value: Value) -> Result[Bytes, Messa
     Fixed64 => encode_fixed64(field, value)
     Sfixed32 => encode_sfixed32(field, value)
     Sfixed64 => encode_sfixed64(field, value)
-    F32 => encode_float(field, value)
-    F64 => encode_double(field, value)
+    F32 => encode_real(field, value)
+    F64 => encode_real(field, value)
     Boolean => encode_bool(field, value)
     StrKind => encode_string(field, value)
     BytesKind => encode_bytes(field, value)
@@ -288,19 +288,13 @@ pure encode_sfixed64(field: FieldDesc, value: Value) -> Result[Bytes, MessageErr
   }
 }
 
-pure encode_float(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
+pure encode_real(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
   if let Real(f) = value {
-    let bits = lift_wire(wire.float_to_fixed32(f))?
-    lift_wire(wire.encode_fixed32(field.number, bits))
-  } else {
-    Err(.TypeMismatch(field: field.name))
-  }
-}
-
-pure encode_double(field: FieldDesc, value: Value) -> Result[Bytes, MessageError] {
-  if let Real(f) = value {
-    let pair = lift_wire(wire.float_to_fixed64(f))?
-    lift_wire(wire.encode_fixed64(field.number, pair.hi, pair.lo))
+    if field.kind == F32 {
+      lift_wire(wire.encode_float32(field.number, f))
+    } else {
+      lift_wire(wire.encode_float64(field.number, f))
+    }
   } else {
     Err(.TypeMismatch(field: field.name))
   }
