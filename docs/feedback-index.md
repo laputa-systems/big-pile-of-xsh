@@ -28,6 +28,7 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-12 | `?`/`??` and error-family strictness friction; `with` requires `fs` effect | xnats, xpg, xwasm | tooling | low | — | recorded, unfiled |
 | FB-13 | [Result error conversion fails generic inference](../projects/xgrpc/FEEDBACK.md#f-08--inference-for-a-result-error-conversion) | xgrpc | inference | medium | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | consumed in `7c95adff2` |
 | FB-14 | Only `recv` lacks explicit timeout-0 poll wording. `accept` and EOF are documented | xnats | docs | medium | — | recorded, unfiled |
+| FB-16 | `proc main()` without parameters, given script arguments, reports `runtime.compact-unsupported-main` instead of an arity error. Repro: `xsh r.xsh -- x` exits 3 | xmcp | diagnostics | low | — | recorded, unfiled |
 | FB-15 | [Apparent 2 MiB startup RSS rise from `867789772` to `763c36a8`](#measuring-peak-rss) | all | measurement | closed | — | withdrawn: page-cache artifact |
 
 ## Release comparison on Linux arm64 musl

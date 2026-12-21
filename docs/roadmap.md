@@ -177,6 +177,17 @@ Golden [H3](https://github.com/uber/h3) at observed tip `c9ab993df3ce1b138801043
 - X4: add XMCP workloads to this repository's comparative performance suite. Pin them by immutable XMCP commit and XSH release, never a branch.
 - Use the [producer feedback loop](#producer-feedback-loop-the-primary-acceptance-measure) and the [feedback index](feedback-index.md) for any XSH deficiency it finds.
 
+**Progress (2026-12-21):** [XMCP #7](https://github.com/laputa-systems/xmcp/pull/7), merged at `b3199126`, pins `763c36a8`. It replaces the locked stdio write loop with `unix.write_all_fd`. The per-call crash-isolation worker, typed queue bindings and marker-file cancellation stay because XSH still needs them. Native tests (54), both SDK interop directions, conformance, JSON Schema and offline packaging passed on Linux x86-64 and natively on Linux arm64. macOS arm64 passed in hosted CI only.
+
+The busy-host stdio baseline used paired ratios over 15 rounds. Against the old pin, serial throughput rose from 2,038 to 2,696 calls per second, and CPU per call fell from 738 to 628 µs. Context switches per call rose from 2.56 to 5.90. The official TypeScript SDK served 11,300 calls per second at 128 µs CPU per call. Over HTTP, XMCP matched the SDK serially and handled 2.6 times its throughput at 32 concurrent calls. The SDK used 189 MiB of memory, against 34 MiB for XMCP.
+
+Profiled costs, largest first:
+1. The per-call worker: removing it cut CPU by 33%. This is generic XSH par-map stage cost (XSH-192).
+2. Interpreted input schema validation: 56% of in-process answer time.
+3. Boxed-value call overhead (XSH-191).
+4. Dynamic JSON decoding.
+5. Main-loop wakeups.
+
 Non-goals: no agent framework or middleware, no real credentials (OAuth and schema qualification use synthetic credentials only) and no consumer migration to XMCP without owner authorization.
 
 ## Review checkpoint and steering (2026-12-20)
