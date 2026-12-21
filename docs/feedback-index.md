@@ -19,8 +19,8 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-3 | No float pack / float→bits primitive (`unpack_float` only) | xarrow, xgrpc, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | candidate tested downstream |
 | FB-4 | `UInt` exists. Full unsigned 64-bit wire range exceeds the `Int` result of `parse_uint` | xarrow, xgrpc, xwasm | semantic limitation | medium | — | recorded, unfiled |
 | FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | — | recorded, unfiled |
-| FB-6 | No task/channel/shared-mutable-state primitive (`par-map` only, captured writes rejected) | xnats | missing primitive | high | — | recorded, unfiled |
-| FB-7 | No HTTP/2 substrate in XSH (`net` is HTTP/1.1 + raw TCP) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
+| FB-6 | [Shared listeners work, but socket waits lack multiplexing and resumable writes](../projects/xnats/FEEDBACK.md) | xnats | missing primitive | high | — | recorded, unfiled |
+| FB-7 | [Internal HTTP/2 client negotiation lacks public streams, trailers and server support](../projects/xgrpc/FEEDBACK.md) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
 | FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | consumed in `7c95adff2` |
 | FB-10 | Explicit call plus implicit invocation of main, top level runs once | xnats | usage | closed | — | withdrawn after control run |
@@ -117,8 +117,9 @@ now covers both signs of binary32 overflow.
    Arrow columns, Protobuf field vectors and Wasm linear memory as
    correctness workloads before comparing implementations. H3 cell IDs
    fit signed Int. Its digit loop exercises shifts, not the u64 ceiling.
-3. Keep FB-6 and FB-7 separate from numeric work. Review the NATS broker
-   ownership model and existing HTTP/2 producer before requesting APIs.
+3. Keep FB-6 and FB-7 separate from numeric work. Require bounded queues, cancellation and
+   per-connection write progress for xnats. Verify gRPC trailers and
+   independent stream cancellation over one connection before claiming RPC.
    For FB-8, `xsht api search:tls` lists server acceptance and HTTP
    facilities. The raw client upgrade and PBKDF2 probes remain unresolved.
    Review the tooling and docs for FB-12 and FB-14.

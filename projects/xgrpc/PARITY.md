@@ -42,7 +42,7 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 | Multiplexed HTTP/2 streams / HPACK | deferred (blocker) | No public stream or HPACK API; `xsht api module:net` has 16 functions, and `xsht api search:http2`, `search:h2`, `search:hpack`, `search:multiplex` are missing. `HttpStream` has only `read`/`close`; `NetJob` only `wait`/`cancel`. |
 | HTTP/2 flow control | deferred (blocker) | No per-stream/connection window or backpressure API; only `max_body_bytes` and a 256 KiB response buffer (`crates/xsh-net/src/response_stream.rs:15,129-138`). Smolith's `laputa-h2-futures-lite` exposes `FlowControl`/`SendStream` capacity but is not reachable from XSH. |
 | HTTP/2 trailers | deferred (blocker) | Response loops keep only `Frame::into_data()` (`crates/xsh-net/src/lib.rs:1140-1161`); `NetResponse` (`:739-754`) and the XSH response record (`src/modules/net.rs:388-406`) have no trailers field, and `ResponseStream` returns only body bytes/end. gRPC status/message trailers cannot be read. |
-| HTTP/2 server (TLS ALPN/h2c) | deferred (blocker) | Only raw TCP plus HTTP/1.1 `net.parse_request_head` (`crates/xsh-net/src/request_head.rs:1-57`); server TLS configures no ALPN (`crates/xsh-net/src/tls_server.rs:21-52`). Probe `tests/http2_exposure.xsh` shows the RFC 9113 client preface and a binary SETTINGS header are rejected as `MalformedHead` (`invalid HTTP version`, `invalid token`). |
+| HTTP/2 server (TLS ALPN/h2c) | deferred (blocker) | Only raw TCP plus HTTP/1.1 `net.parse_request_head` (`crates/xsh-net/src/request_head.rs:1-57`); server TLS configures no ALPN (`crates/xsh-net/src/tls_server.rs:21-52`). Probe `tests/http2_exposure.xsh` shows the RFC 9113 client preface and a binary SETTINGS header are rejected as `MalformedHead`. |
 | HTTP/2 cancellation / reset | partial (blocker) | `NetJob.cancel` cancels the whole job; no stream-id, RST_STREAM reason, or deadline mapping. Backend test `tests/xsh/stdlib/net.xsh:873-913` covers sibling-safe cancellation; smolith `SendStream::send_reset`/`poll_reset` and trailer accessors (`src/share.rs:376,392,438,448`) are not exposed. |
 | Unary / streaming RPC client & server | deferred | Blocked on HTTP/2 stream/trailer/server API; codec + framing are the reusable parts |
 | Metadata, status, trailers, deadlines, cancellation | deferred | Need transport stream/trailer/cancel API |
@@ -99,8 +99,8 @@ remain distinct from omission. Syntax uses Empty, Proto2 and Proto3.
 
 ## Test counts
 
-- `.tools/xsht check projects/xgrpc` — clean (9 files).
-- `.tools/xsht test` (from `projects/xgrpc`) — **51 passed, 0 failed**:
-  17 wire, 17 message, 6 frame, 8 descriptor, 3 http2_exposure
+- `.tools/xsht check projects/xgrpc` — clean.
+- `.tools/xsht test` (from `projects/xgrpc`) — **52 passed, 0 failed**:
+  18 wire, 17 message, 6 frame, 8 descriptor, 3 http2_exposure
   (`tests/http2_exposure.xsh`: HTTP/2 preface and SETTINGS frame rejected by
   the HTTP/1.1 head parser, HTTP/1.1 gRPC-shaped head accepted).

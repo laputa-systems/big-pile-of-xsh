@@ -21,7 +21,7 @@ parsing or `.proto` parsing, no code generation, no RPC runtime yet — see
   oneof, source info and Editions are rejected explicitly.
 - `src/xgrpc/frame.xsh` — gRPC message framing (1-byte flag + 4-byte
   big-endian length) and HTTP/2 9-byte frame headers.
-- `tests/` — 51 tests: golden vectors from the Go protobuf oracle,
+- `tests/` — 52 tests: golden vectors from the Go protobuf oracle,
   descriptorpb FileDescriptorProto goldens, roundtrips, packed/unpacked
   equivalence, packed fixed-width goldens and malformed lengths, IEEE
   binary32/binary64 boundary and rounding regressions, negative cases, and
