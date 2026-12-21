@@ -100,7 +100,7 @@ remain distinct from omission. Syntax uses Empty, Proto2 and Proto3.
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean.
-- `.tools/xsht test` (from `projects/xgrpc`) — **52 passed, 0 failed**:
-  18 wire, 17 message, 6 frame, 8 descriptor, 3 http2_exposure
+- `.tools/xsht test` (from `projects/xgrpc`) — **53 passed, 0 failed**:
+  19 wire, 17 message, 6 frame, 8 descriptor, 3 http2_exposure
   (`tests/http2_exposure.xsh`: HTTP/2 preface and SETTINGS frame rejected by
   the HTTP/1.1 head parser, HTTP/1.1 gRPC-shaped head accepted).

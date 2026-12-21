@@ -181,3 +181,14 @@ test int64_negative_high_word {
   assert wire.encode_int64_field(1, -4294967297)?.hex() == "08ffffffffefffffffff01"
   assert wire.encode_int64_field(1, -9223372036854775807 - 1)?.hex() == "0880808080808080808001"
 }
+
+test full_width_values_and_tags_match_go {
+  let max = 4294967295
+  assert wire.encode_uint64_field(1, 1, 0)?.hex() == "088080808010"
+  assert wire.encode_uint64_field(1, 2147483648, 0)?.hex() == "0880808080808080808001"
+  assert wire.encode_uint64_field(1, max, max)?.hex() == "08ffffffffffffffffff01"
+  let oversized = bytes.from_ints([128, 128, 128, 128, 128, 1, 1])?
+  assert wire.decode_field(oversized) is Err(.BadFieldNumber {..})
+  assert wire.zigzag32(0, -1) is Err(.Overflow)
+  assert wire.varint_to_int32(0, -1) is Err(.Overflow)
+}

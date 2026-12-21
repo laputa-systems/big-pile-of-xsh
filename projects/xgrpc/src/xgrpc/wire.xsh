@@ -110,8 +110,8 @@ export pure encode_varint_field(number: Int, hi: Int, lo: Int) -> Result[Bytes, 
 ## pure (see module docs).
 export pure decode_field(data: Bytes) -> Result[DecodedField, WireError] {
   let tag = decode_varint(data)?
-  let number = tag_value_div8(tag)
-  let wire = tag_value_mod8(tag)
+  let number = tag.hi * 536870912 + tag.lo / 8
+  let wire = tag.lo % 8
   fail .BadFieldNumber(number:) when number < 1 or number > 536870911
   fail .BadWireType(wire:) when wire != 0 and wire != 1 and wire != 2 and wire != 5
   let head = tag.size
@@ -202,17 +202,9 @@ export pure fixed64_to_float(hi: Int, lo: Int) -> Result[Float, WireError] {
   }
 }
 
-pure tag_value_div8(tag: VarintResult) -> Int {
-  tag.hi / 8 + tag.hi % 8 * 536870912 + tag.lo / 8
-}
-
-pure tag_value_mod8(tag: VarintResult) -> Int {
-  tag.lo % 8
-}
-
-## pure (see module docs).
+## Decode a ZigZag value that fits one unsigned 32-bit word.
 export pure zigzag32(hi: Int, lo: Int) -> Result[Int, WireError] {
-  fail .Overflow() when hi != 0 or lo > 4294967295
+  fail .Overflow() when hi != 0 or lo < 0 or lo > 4294967295
   if lo % 2 == 0 { Ok(lo / 2) } else { Ok(-(lo / 2) - 1) }
 }
 
@@ -258,7 +250,7 @@ export pure zigzag64_encode(value: Int) -> Result[ZigzagPair, WireError] {
 
 ## Interpret a varint pair as a signed 32-bit integer (two's complement).
 export pure varint_to_int32(hi: Int, lo: Int) -> Result[Int, WireError] {
-  fail .Overflow() when lo > 4294967295 or (hi != 0 and hi != 4294967295)
+  fail .Overflow() when lo < 0 or lo > 4294967295 or (hi != 0 and hi != 4294967295)
   if lo >= 2147483648 { Ok(lo - 4294967296) } else { Ok(lo) }
 }
 
