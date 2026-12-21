@@ -14,11 +14,11 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 
 | # | Deficiency | Lanes | Class | Severity | Producer issue | Status |
 |---|------------|-------|-------|----------|---------------|--------|
-| FB-1 | No shift/bitwise operators on `Int`; `bit_and`/`bit_or` reject negatives | xarrow, xgrpc, xpg, xwasm | missing primitive | high | — | recorded, unfiled |
+| FB-1 | No shift/bitwise operators on `Int`; `bit_and`/`bit_or` reject negatives | xarrow, xgrpc, xpg, xwasm | missing primitive | high | [XSH #945](https://github.com/laputa-systems/xsh/pull/945) | Wasm and Protobuf candidates tested |
 | FB-2 | Integer pack rejects negatives. Unpack uses signed interpretation only at width 8 | xarrow, xgrpc, xpg, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | candidate tested downstream |
 | FB-3 | No float pack / float→bits primitive (`unpack_float` only) | xarrow, xgrpc, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | candidate tested downstream |
 | FB-4 | `UInt` exists. Full unsigned 64-bit wire range exceeds the `Int` result of `parse_uint` | xarrow, xgrpc, xwasm | semantic limitation | medium | — | recorded, unfiled |
-| FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | — | recorded, unfiled |
+| FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | [XSH #944](https://github.com/laputa-systems/xsh/pull/944) | concat copies reduced, mutable storage still open |
 | FB-6 | [Shared listeners work, but socket waits lack multiplexing and resumable writes](../projects/xnats/FEEDBACK.md) | xnats | missing primitive | high | — | recorded, unfiled |
 | FB-7 | [Internal HTTP/2 client negotiation lacks public streams, trailers and server support](../projects/xgrpc/FEEDBACK.md) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
@@ -102,6 +102,25 @@ FB-3 candidate against the two wire libraries exposed the same wrong
 decimal constant in both the native Protobuf test and its encoder.
 The [packed Go golden](../projects/xgrpc/dev/oracle/float_boundary_test.go)
 now covers both signs of binary32 overflow.
+
+## Full-width words and byte buffers
+
+The approved FB-1 extension separates 64-bit word operations from the
+nonnegative mask methods. [Producer revision 96e924f47](https://github.com/laputa-systems/xsh/commit/96e924f47319571d83fd081ec0fa0a1ee4ef29ab)
+rejects shift counts outside 0 through 63. The [Wasm candidate](https://github.com/laputa-systems/big-pile-of-xsh/commit/f3189de4bf60064968f8ac7b6a5a1a08b520df2e)
+masks counts at the guest width, handles high-bit memory words and checks
+18 results against WABT. The [Protobuf candidate](https://github.com/laputa-systems/big-pile-of-xsh/commit/673e535d1dcb340a25d88a8a41962b68b0df1d4d)
+matches all 4,096 Go rows from `fixtures/words.xsh` with lower allocation
+traffic and a slightly higher tracked peak. These branches require a
+qualified release before integration. Neither changes the range of `UInt`
+or decimal parsing. Public unsigned Protobuf values still use two words.
+
+[Producer #944](https://github.com/laputa-systems/xsh/pull/944) merged at
+`f24862524`. Borrowing slices until the result is allocated removes
+per-chunk copies. The verification builds showed fewer allocations for
+Arrow, Protobuf and PostgreSQL Bind. Repeat `xsht runtime-stats` with
+`fixtures/encode.xsh 128` in the two encoder lanes after release.
+Wasm memory still rebuilds an entire list on each store.
 
 ## Producer review order
 
