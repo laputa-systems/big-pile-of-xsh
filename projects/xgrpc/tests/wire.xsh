@@ -141,6 +141,10 @@ test float32_boundaries_and_rounding_match_go_oracle {
 }
 
 test float_special_bit_patterns {
+  let payload64 = wire.fixed64_to_float(4294443008, 1)?
+  let payload32 = wire.fixed32_to_float(4290772993)?
+  assert wire.encode_float64(1, payload64)?.hex() == "09000000000000f87f"
+  assert wire.encode_float32(2, payload32)?.hex() == "150000c07f"
   let nan64 = wire.float_to_fixed64(0.0 / 0.0)?
   assert nan64.hi == 2146959360 and nan64.lo == 0
   let inf64 = wire.float_to_fixed64(1.0 / 0.0)?
