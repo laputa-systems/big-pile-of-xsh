@@ -31,6 +31,7 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-16 | `proc main()` without parameters, given script arguments, reports `runtime.compact-unsupported-main` instead of an arity error. Repro: `xsh r.xsh -- x` exits 3 | xmcp | diagnostics | low | — | recorded, unfiled |
 | FB-17 | Concatenating a list of records that hold a `proc` field passes `xsht check` but fails at run time with `compact.indexed-build` (`ExprBinary`, `List[Record]`). The [repro](https://github.com/laputa-systems/xmcp/pull/8) has five lines on `763c36a8` | xmcp | bug | medium | XSH-551 | fixed in XSH #958 (`6560c7dd`); awaiting a release |
 | FB-18 | `xsht runtime-stats` reports `execution.live_bytes` that grow about 7.7 KB per item for a queue-fed `par-map`, while RssAnon stays flat. It reached 511 MB at 65,536 items with 2.6 MB RSS. A list-fed `par-map` and a plain loop report 0. Repro: [queue-fed par-map](#runtime-stats-live-bytes) | xmcp | tooling | medium | XSH-552 | filed in XSH TODO |
+| FB-19 | [`Float` has no `acos`, `asin` or `atan`; the `atan2` identity differs from libm `acos` by one ulp and flips one H3 resolution-0 cell](../projects/xgeo/FEEDBACK.md#f-01--float-has-no-acos-missing-primitive-low) | xgeo | missing primitive | low | — | recorded, unfiled |
 | FB-15 | [Apparent 2 MiB startup RSS rise from `867789772` to `763c36a8`](#measuring-peak-rss) | all | measurement | closed | — | withdrawn: page-cache artifact |
 
 ## Release comparison on Linux arm64 musl
