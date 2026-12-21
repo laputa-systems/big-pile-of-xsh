@@ -73,6 +73,39 @@ per-byte concatenation. All outputs matched Python or WABT.
 | PostgreSQL, 8,192 rows | 0.09 → 0.05 | 169.4 → 140.4 | 25.0 → 25.0 |
 | Wasm, 128 modules | 0.39 → 0.20 | 566.8 → 395.1 | 30.8 → 30.7 |
 
+### Effect of XSH #944 and #945
+
+Release `763c36a8` borrows byte chunks during concatenation (#944) and
+adds checked word operations (#945). Two paired series on Threadripper
+(Alpine x86_64) separate the runtime from the consumer change. Each ran
+`fixtures/encode.xsh` at inputs 1, 8 and 128 in five alternating pairs
+under `perf stat`, with matching output checked on every pair, plus one
+`/usr/bin/time` run and one `xsht runtime-stats` run per side. The host
+was busy, so CPU time decides only effects above 10%. Instructions,
+allocations and RSS do not depend on load. Rows below use input 128.
+
+The runtime series runs the `867789772` and `763c36a8` xsh on the same
+sources:
+
+| Workload | Execution allocations | Allocated MB | Retired instructions, M | Peak RSS, MB |
+|---|---:|---:|---:|---:|
+| Arrow | 368,882 → 352,498 | 26.9 → 26.2 | 440.7 → 438.3 | 21.2 → 24.1 |
+| Protobuf | 1,450,288 → 1,401,136 | 326.5 → 324.7 | 2,694.7 → 2,687.5 | 22.6 → 24.6 |
+| PostgreSQL | 636,250 → 636,250 | 140.4 → 140.4 | 910.6 → 910.6 | 23.4 → 25.8 |
+| Wasm | 1,422,397 → 1,365,565 | 394.9 → 393.1 | 3,366.4 → 3,363.4 | 27.0 → 29.6 |
+
+Concatenation removed 3 to 4% of allocations. Median CPU pair ratios
+stayed between 0.98 and 1.01. The RSS increase also appears without any
+encoder and is tracked as FB-15 in the feedback index.
+
+The consumer series runs the `763c36a8` xsh on the sources before and
+after the word migration. Protobuf allocated bytes fell from 324.7 to
+295.9 MB while allocations rose from 1,401,136 to 1,417,529, retired
+instructions from 2,687.5 to 2,718.0 million and the tracked peak from
+488.5 to 489.6 KB. Its median CPU pair ratio was 1.02. The Wasm benchmark
+module has no word instructions and did not change. Arrow and PostgreSQL
+sources did not change.
+
 Five alternating pairs on macOS arm64 include startup and output. Wasm
 ran on a busy host. Its paired CPU ratios ranged from 1.86 to 2.11.
 The timer reports hundredths of a second. Allocation traffic sums all
@@ -89,13 +122,13 @@ Foreign tools stay outside the production import path.
 | [xarrow](projects/xarrow/PARITY.md) | 71 | Five primitive columns in both directions with PyArrow 26.0.1, including nullable sliced multi-batch streams |
 | [xgrpc](projects/xgrpc/PARITY.md) | 53 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries and descriptor metadata, no RPC transport |
 | [xpg](projects/xpg/PARITY.md) | 25 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of nullable bound parameters, multiple results and error recovery on 20devel |
-| [xwasm](projects/xwasm/PARITY.md) | 146 | Two official memory bounds, 68 WAT validation cases, 17 integer assertions and raw float constants with pinned WABT |
+| [xwasm](projects/xwasm/PARITY.md) | 146 | Two official memory bounds, 68 WAT validation cases, 17 integer assertions, nine word assertions and raw float constants with pinned WABT |
 | [xcrdt](projects/xcrdt/PARITY.md) | 28 | Six byte-identical scalar change pairs exported to Automerge, 16 Automerge 3.6.0 change fixtures, keyed conflicts, concurrent list inserts, dependencies, actor forks and replay |
 | [xical](projects/xical/PARITY.md) | 36 | Pinned libical, 11 serialized content lines, five malformed cases and 67 daily, weekly and monthly recurrence instants |
 | [xgeo](projects/xgeo/PARITY.md) | 16 | H3 C, 122 base cell centers, 3,968 IDs, 65,385 resolution-zero points and ten great-circle pairs |
 
 See the [feedback index](docs/feedback-index.md) for reproductions and
-producer priorities. No upstream fix has been consumed.
+producer priorities and its consumption log for the producer fixes in use.
 
 ## License and provenance
 

@@ -63,215 +63,31 @@ export type Frame = {
   skipped: Bool,
 }
 
-# 2^n for 0 <= n <= 62.
-pure pow2(n: Int) -> Int {
-  var r: Int = 1
-  var i: Int = 0
-  while i < n {
-    return -9223372036854775807 - 1 when i == 62
-
-    r = r * 2
-    i = i + 1
-  }
-
-  r
-}
-
-# Unsigned value modulo 2^bits, as a non-negative Int.
-pure unsigned_mod(v: Int, bits: Int) -> Int {
-  let m = pow2(bits)
-  (v % m + m) % m
-}
-
-# The bit at position `i` (0 = least significant) of `v`.
-pure bit_at(v: Int, i: Int) -> Int {
-  var r: Int = v
-  var k: Int = 0
-  while k < i {
-    r = r / 2
-    k = k + 1
-  }
-
-  if r % 2 != 0 { 1 } else { 0 }
-}
-
-# Builds a 64-bit pattern from its bits.
-pure bits_from(bits: List[Int]) -> Int {
-  var r: Int = 0
-  var i: Int = 0
-  while i < bits.len() {
-    if bits[i] == 1 {
-      r = r + pow2(i)
-    }
-
-    i = i + 1
-  }
-
-  r
-}
-
-pure and_bits(a: Int, b: Int) -> Int {
-  var i: Int = 0
-  let bits = collect {
-    while i < 64 {
-      yield if bit_at(a, i) == 1 and bit_at(b, i) == 1 { 1 } else { 0 }
-      i = i + 1
-    }
-  }
-
-  bits_from(bits)
-}
-
-pure or_bits(a: Int, b: Int) -> Int {
-  var i: Int = 0
-  let bits = collect {
-    while i < 64 {
-      yield if bit_at(a, i) == 1 or bit_at(b, i) == 1 { 1 } else { 0 }
-      i = i + 1
-    }
-  }
-
-  bits_from(bits)
-}
-
-pure xor_bits(a: Int, b: Int) -> Int {
-  var i: Int = 0
-  let bits = collect {
-    while i < 64 {
-      yield if bit_at(a, i) != bit_at(b, i) { 1 } else { 0 }
-      i = i + 1
-    }
-  }
-
-  bits_from(bits)
-}
-
-# Converts a sign-extended 32-bit pattern to its 64-bit unsigned form.
 pure u32(v: Int) -> Int {
-  if v >= 0 { v } else { v + 4294967296 }
+  v.word_and(4294967295)
 }
 
-# Converts an arbitrary value to its canonical signed 32-bit form.
-pure s32(v: Int) -> Int {
-  let u = unsigned_mod(v, 32)
-  if u >= 2147483648 { u - 4294967296 } else { u }
-}
-
-# Wraps a value to a signed 32-bit value (low 32 bits).
-pure wrap_i32(v: Int) -> Int {
-  s32(v)
-}
-
-# Sign-extends an n-bit value (n = 8, 16, or 32) to 64 bits.
 pure sign_extend(v: Int, bits: Int) -> Int {
-  let u = unsigned_mod(v, bits)
-  if u >= pow2(bits - 1) { u - pow2(bits) } else { u }
+  let shift = 64 - bits
+  v.word_shl(shift).word_sar(shift)
 }
 
-# Shifts a 32-bit value left by `n` (mask 31), wrapping to 32 bits.
-pure shl32(v: Int, n: Int) -> Int {
-  let shift = unsigned_mod(n, 32)
-  var r: Int = v
-  var i: Int = 0
-  while i < shift {
-    r = r * 2
-    i = i + 1
-  }
-
-  wrap_i32(r)
+pure s32(v: Int) -> Int {
+  sign_extend(v, 32)
 }
 
-# Shifts a signed 32-bit value right arithmetically.
-pure shr_s32(v: Int, n: Int) -> Int {
-  let shift = unsigned_mod(n, 32)
-  if shift == 0 {
-    s32(v)
-  } else {
-    var r: Int = v
-    var i: Int = 0
-    while i < shift {
-      r = r / 2
-      if r < 0 { r = r - 1 }
-      i = i + 1
-    }
-
-    s32(r)
-  }
-}
-
-# Shifts a 32-bit value right logically.
-pure shr_u32(v: Int, n: Int) -> Int {
-  let shift = unsigned_mod(n, 32)
-  var r: Int = u32(v)
-  var i: Int = 0
-  while i < shift {
-    r = r / 2
-    i = i + 1
-  }
-
-  s32(r)
-}
-
-# Shifts a 64-bit value left by `n` (mask 63).
-pure shl64(v: Int, n: Int) -> Int {
-  let shift = unsigned_mod(n, 64)
-  var r: Int = v
-  var i: Int = 0
-  while i < shift {
-    r = r * 2
-    i = i + 1
-  }
-
-  r
-}
-
-# Shifts a signed 64-bit value right arithmetically.
-pure shr_s64(v: Int, n: Int) -> Int {
-  let shift = unsigned_mod(n, 64)
-  if shift == 0 {
-    v
-  } else {
-    var r: Int = v
-    var i: Int = 0
-    while i < shift {
-      r = r / 2
-      if r < 0 { r = r - 1 }
-      i = i + 1
-    }
-
-    r
-  }
-}
-
-# Shifts a 64-bit value right logically (unsigned).
-pure shr_u64(v: Int, n: Int) -> Int {
-  let shift = unsigned_mod(n, 64)
-  var r: Int = v
-  var i: Int = 0
-  while i < shift {
-    r = r / 2
-    if r < 0 { r = r + 4611686018427387904 }
-    i = i + 1
-  }
-
-  r
-}
-
-# Wasm arithmetic wraps modulo 2^64. Signed low halves keep all partial
-# products representable. Subtracting the low half directly from INT_MAX
-# could overflow, so compute its carry from the remainder.
+# Signed low halves keep the partial products of a wrapping multiply representable.
 type Halves = {hi: Int, lo: Int}
 
 pure halves(value: Int) -> Halves {
   let lo = s32(value)
-  let hi = value / 4294967296 + (value % 4294967296 - lo) / 4294967296
+  let hi = value.word_sar(32) + (if lo < 0 { 1 } else { 0 })
   {hi: hi, lo: lo}
 }
 
 pure combine(hi: Int, lo: Int) -> Int {
-  let low = s32(lo) |> u32(_)
-  let carry = (lo - low) / 4294967296
-  s32(hi + carry) * 4294967296 + low
+  let high = hi + lo.word_sar(32)
+  high.word_shl(32).word_or(u32(lo))
 }
 
 pure multiply64(a: Int, b: Int) -> Int {
@@ -287,7 +103,7 @@ pure div_s32(a: Int, b: Int) -> Result[Int, Trap] {
   } else if a == -2147483648 and b == -1 {
     Err(IntegerOverflow)
   } else {
-    Ok(wrap_i32(a / b))
+    Ok(s32(a / b))
   }
 }
 
@@ -296,7 +112,7 @@ pure div_u32(a: Int, b: Int) -> Result[Int, Trap] {
 }
 
 pure rem_s32(a: Int, b: Int) -> Result[Int, Trap] {
-  if b == 0 { Err(IntegerDivideByZero) } else { Ok(wrap_i32(a % b)) }
+  if b == 0 { Err(IntegerDivideByZero) } else { Ok(s32(a % b)) }
 }
 
 pure rem_u32(a: Int, b: Int) -> Result[Int, Trap] {
@@ -330,11 +146,10 @@ pure divide_unsigned(a: Int, b: Int) -> Result[Division, Trap] {
 
   # Divide the upper 63 bits first. Compare against b - r before doubling r
   # because the intermediate unsigned remainder can exceed the signed limit.
-  let low = a - (-9223372036854775807 - 1)
-  let half = 4611686018427387904 + low / 2
+  let half = a.word_shr(1)
   let q = half / b * 2
   let r = half % b
-  let tail = r + low % 2
+  let tail = r + a.word_and(1)
   let gap = b - r
   if tail >= gap {
     Ok({quotient: q + 1, remainder: tail - gap})
@@ -901,15 +716,15 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       }
       decode.I32Add => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I32(wrap_i32(p.a + p.b)))
+        stack = push_val(p.stack, I32(s32(p.a + p.b)))
       }
       decode.I32Sub => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I32(wrap_i32(p.a - p.b)))
+        stack = push_val(p.stack, I32(s32(p.a - p.b)))
       }
       decode.I32Mul => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I32(wrap_i32(p.a * p.b)))
+        stack = push_val(p.stack, I32(s32(p.a * p.b)))
       }
       decode.I32DivS => {
         let p = pop2(stack)
@@ -941,27 +756,27 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       }
       decode.I32And => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I32(wrap_i32(and_bits(u32(p.a), u32(p.b)))))
+        stack = push_val(p.stack, I32(s32(p.a.word_and(p.b))))
       }
       decode.I32Or => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I32(wrap_i32(or_bits(u32(p.a), u32(p.b)))))
+        stack = push_val(p.stack, I32(s32(p.a.word_or(p.b))))
       }
       decode.I32Xor => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I32(wrap_i32(xor_bits(u32(p.a), u32(p.b)))))
+        stack = push_val(p.stack, I32(s32(p.a.word_xor(p.b))))
       }
       decode.I32Shl => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I32(shl32(p.a, p.b)))
+        stack = push_val(p.stack, I32(s32(p.a.word_shl(p.b.word_and(31)))))
       }
       decode.I32ShrS => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I32(shr_s32(p.a, p.b)))
+        stack = push_val(p.stack, I32(s32(p.a.word_sar(p.b.word_and(31)))))
       }
       decode.I32ShrU => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I32(shr_u32(p.a, p.b)))
+        stack = push_val(p.stack, I32(s32(u32(p.a).word_shr(p.b.word_and(31)))))
       }
       decode.I32Eq => {
         let p = pop2(stack)
@@ -1053,27 +868,27 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       }
       decode.I64And => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I64(and_bits(p.a, p.b)))
+        stack = push_val(p.stack, I64(p.a.word_and(p.b)))
       }
       decode.I64Or => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I64(or_bits(p.a, p.b)))
+        stack = push_val(p.stack, I64(p.a.word_or(p.b)))
       }
       decode.I64Xor => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I64(xor_bits(p.a, p.b)))
+        stack = push_val(p.stack, I64(p.a.word_xor(p.b)))
       }
       decode.I64Shl => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I64(shl64(p.a, p.b)))
+        stack = push_val(p.stack, I64(p.a.word_shl(p.b.word_and(63))))
       }
       decode.I64ShrS => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I64(shr_s64(p.a, p.b)))
+        stack = push_val(p.stack, I64(p.a.word_sar(p.b.word_and(63))))
       }
       decode.I64ShrU => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I64(shr_u64(p.a, p.b)))
+        stack = push_val(p.stack, I64(p.a.word_shr(p.b.word_and(63))))
       }
       decode.I64Eq => {
         let p = pop2(stack)
@@ -1137,7 +952,7 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       decode.F64Neg => return trap_result(Unsupported(167))
       decode.I32WrapI64 => {
         let p = pop_val(stack)
-        stack = push_val(p.stack, I32(wrap_i32(p.value)))
+        stack = push_val(p.stack, I32(s32(p.value)))
       }
       decode.I32TruncF32S => return trap_result(Unsupported(168))
       decode.I32TruncF32U => return trap_result(Unsupported(169))
@@ -1167,7 +982,7 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       decode.F64PromoteF32 => return trap_result(Unsupported(187))
       decode.I32ReinterpretF32 => {
         let p = pop_val(stack)
-        stack = push_val(p.stack, I32(wrap_i32(p.value)))
+        stack = push_val(p.stack, I32(s32(p.value)))
       }
       decode.F32ReinterpretI32 => {
         let p = pop_val(stack)
@@ -1214,9 +1029,9 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
 # Reconstructs a typed value from a bit pattern.
 pure stack_value(bits: Int, t: decode.ValType) -> Value {
   match t {
-    decode.I32 => I32(wrap_i32(bits))
+    decode.I32 => I32(s32(bits))
     decode.I64 => I64(bits)
-    decode.F32 => F32(unsigned_mod(bits, 32))
+    decode.F32 => F32(u32(bits))
     decode.F64 => F64(bits)
     else => I32(0)
   }
@@ -1312,18 +1127,18 @@ pure mem_load(memory: List[Int], stack: List[Value], arg: decode.MemArg, mode: I
   var value: Int = 0
   var k: Int = 0
   while k < size {
-    value = value + memory[addr + k] * pow2(8 * k)
+    value = value.word_or(memory[addr + k].word_shl(8 * k))
     k = k + 1
   }
 
   let result: Value = if mode == 0 {
-    I32(wrap_i32(value))
+    I32(s32(value))
   } else if mode == 1 {
-    I32(wrap_i32(value))
+    I32(s32(value))
   } else if mode == 2 {
     I32(sign_extend(value, 8))
   } else if mode == 3 {
-    I32(wrap_i32(value))
+    I32(s32(value))
   } else if mode == 4 {
     I32(sign_extend(value, 16))
   } else if mode == 5 {
@@ -1341,7 +1156,7 @@ pure mem_load(memory: List[Int], stack: List[Value], arg: decode.MemArg, mode: I
   } else if mode == 11 {
     I64(sign_extend(value, 32))
   } else if mode == 12 {
-    F32(unsigned_mod(value, 32))
+    F32(u32(value))
   } else {
     F64(value)
   }
@@ -1364,20 +1179,6 @@ pure store_size(mode: Int) -> Int {
   }
 }
 
-# Extracts byte `shift/8` from the unsigned view of `v`.
-pure byte_at_shifted(v: Int, shift: Int) -> Int {
-  var r: Int = v
-  var i: Int = 0
-  while i < shift {
-    r = r / 2
-    if r < 0 { r = r + 4611686018427387904 }
-    i = i + 1
-  }
-
-  let u = unsigned_mod(r, 256)
-  u
-}
-
 pure mem_store(memory: List[Int], stack: List[Value], arg: decode.MemArg, mode: Int) -> MemResult {
   let val_popped = pop_val(stack)
   let addr_popped = pop_val(val_popped.stack)
@@ -1392,7 +1193,7 @@ pure mem_store(memory: List[Int], stack: List[Value], arg: decode.MemArg, mode: 
     while k < memory.len() {
       if k >= addr and k < addr + size {
         let shift = 8 * (k - addr)
-        yield byte_at_shifted(val_popped.value, shift)
+        yield val_popped.value.word_shr(shift).word_and(255)
       } else {
         yield memory[k]
       }

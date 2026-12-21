@@ -34,26 +34,17 @@ export type DecodedField = {field: Field, size: Int}
 ## Decode one varint from `data`, returning the unsigned 64-bit bit
 ## pattern as an (hi, lo) pair and the byte count consumed.
 export pure decode_varint(data: Bytes) -> Result[VarintResult, WireError] {
-  var value_hi = 0
-  var value_lo = 0
-  var place_hi = 0
-  var place_lo = 1
+  var value = 0
   var index = 0
   while index < data.len() {
-    fail .TooLong() when index == 10
     let byte = data.byte_at(index) ?? 0
     fail .TooLong() when index == 9 and byte > 1
-    let term_hi = place_hi * (byte % 128) + place_lo * (byte % 128) / 4294967296
-    let term_lo = place_lo * (byte % 128) % 4294967296
-    let total_lo = value_lo + term_lo
-    let carry = total_lo / 4294967296
-    value_hi = value_hi + term_hi + carry
-    value_lo = total_lo % 4294967296
+    value = value.word_or(byte.bit_and(127).word_shl(index * 7))
     index += 1
-    return Ok(VarintResult(hi: value_hi, lo: value_lo, size: index)) when byte < 128
-    let scaled = place_lo * 128
-    place_hi = place_hi * 128 + scaled / 4294967296
-    place_lo = scaled % 4294967296
+    if byte < 128 {
+      let bits = int64_bits(value)
+      return Ok(VarintResult(...bits, size: index))
+    }
   }
 
   Err(.Truncated())
@@ -70,18 +61,13 @@ pure byte_or_fail(result: Result[Bytes, Error]) -> Result[Bytes, WireError] {
 ## pure (see module docs).
 ## Encode an unsigned 64-bit bit pattern as a minimal varint.
 export pure encode_varint(hi: Int, lo: Int) -> Result[Bytes, WireError] {
-  fail .Overflow() when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
-  var h = hi
-  var l = lo
+  var value = varint_to_int64(hi, lo)?
   let out: List[Int] = collect {
     loop {
-      let digit = l % 128
-      let next_hi = h / 128
-      let next_lo = h % 128 * 33554432 + l / 128
-      yield if next_hi == 0 and next_lo == 0 { digit } else { digit + 128 }
-      h = next_hi
-      l = next_lo
-      break when h == 0 and l == 0
+      let digit = value.word_and(127)
+      value = value.word_shr(7)
+      yield if value == 0 { digit } else { digit + 128 }
+      break when value == 0
     }
   }
 
@@ -221,31 +207,13 @@ export pure zigzag32_encode(value: Int) -> Result[ZigzagPair, WireError] {
 ## Zigzag-decode a varint pair as a signed 64-bit integer.
 export pure zigzag64(hi: Int, lo: Int) -> Result[Int, WireError] {
   fail .Overflow() when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
-  let half_hi = hi / 2
-  let half_lo = hi % 2 * 2147483648 + lo / 2
-  return Ok(half_hi * 4294967296 + half_lo) when lo % 2 == 0
-
-  -(half_hi * 4294967296 + half_lo) - 1
+  let half = hi.word_shl(31).word_or(lo.word_shr(1))
+  Ok(half.word_xor(-(lo % 2)))
 }
 
 ## Zigzag-encode a signed 64-bit integer as a varint pair.
 export pure zigzag64_encode(value: Int) -> Result[ZigzagPair, WireError] {
-  if value >= 0 {
-    let q = value / 4294967296
-    let r = value % 4294967296
-    Ok(ZigzagPair(hi: q * 2 + r * 2 / 4294967296, lo: r * 2 % 4294967296))
-  } else {
-    let mag = -(value + 1)
-    let q = mag / 4294967296
-    let r = mag % 4294967296
-    let doubled_hi = q * 2 + r * 2 / 4294967296
-    let doubled_lo = r * 2 % 4294967296
-    if doubled_lo == 4294967295 {
-      Ok(ZigzagPair(hi: doubled_hi + 1, lo: 0))
-    } else {
-      Ok(ZigzagPair(hi: doubled_hi, lo: doubled_lo + 1))
-    }
-  }
+  Ok(int64_bits(value.word_shl(1).word_xor(value.word_sar(63))))
 }
 
 ## Interpret a varint pair as a signed 32-bit integer (two's complement).
@@ -258,12 +226,7 @@ export pure varint_to_int32(hi: Int, lo: Int) -> Result[Int, WireError] {
 ## Interpret a varint pair as a signed 64-bit integer (two's complement).
 export pure varint_to_int64(hi: Int, lo: Int) -> Result[Int, WireError] {
   fail .Overflow() when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
-  if hi >= 2147483648 {
-    let k = 4294967296 - hi
-    if k == 2147483648 { Ok(-9223372036854775807 - 1 + lo) } else { Ok(lo - k * 4294967296) }
-  } else {
-    Ok(hi * 4294967296 + lo)
-  }
+  Ok(hi.word_shl(32).word_or(lo))
 }
 
 ## Encode a signed 32-bit integer as a varint field (sign-extended).
@@ -278,12 +241,7 @@ export pure encode_int32_field(number: Int, value: Int) -> Result[Bytes, WireErr
 
 ## Split a signed integer into unsigned high and low two's-complement words.
 export pure int64_bits(value: Int) -> ZigzagPair {
-  if value < 0 {
-    let inverted = -1 - value
-    ZigzagPair(hi: 4294967295 - inverted / 4294967296, lo: 4294967295 - inverted % 4294967296)
-  } else {
-    ZigzagPair(hi: value / 4294967296, lo: value % 4294967296)
-  }
+  ZigzagPair(hi: value.word_shr(32), lo: value.word_and(4294967295))
 }
 
 ## Encode an int64 field as a two's-complement varint.
