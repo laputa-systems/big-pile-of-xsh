@@ -13,8 +13,7 @@ that history is retained where it matters. Deduplicated against the probe files
 in `probes/`. Classifications: bug / perf / feature / tooling. No upstream
 issue was filed from this lane; these are local findings pending producer triage.
 
-XSH source paths below (`crates/...`, `src/modules/...`, `src/runtime/...`,
-`docs/...`) are relative to the XSH checkout at `origin/master` `23549eaf`.
+XSH sources below link to the XSH repository at `origin/master` `23549eaf`.
 Lane files are the named files in this project's `src/` (`src/frame.xsh`,
 `src/broker.xsh`, `src/server.xsh`, `src/client.xsh`, `src/client_demo.xsh`),
 `tests/` and `probes/`.
@@ -40,13 +39,13 @@ Lane files are the named files in this project's `src/` (`src/frame.xsh`,
   `23549eaf` (45 modules, 1,102 queryable items; no channel/select/future
   names). Two narrower mechanisms exist: `List.to_queue()`/`Stream.push` is an
   owner-pushed, unbounded stream work list for one `for` loop over one `par-map`
-  stage (`docs/SPEC.md:6091-6131`, `src/runtime/eval/lowered_run/indexed_run/work_list.rs:54-71`,
-  `src/runtime/value.rs:1557-1588`); a `par-map` callback cannot push to it
+  stage ([docs/SPEC.md:6091-6131](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/docs/SPEC.md#L6091-L6131), [src/runtime/eval/lowered_run/indexed_run/work_list.rs:54-71](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/runtime/eval/lowered_run/indexed_run/work_list.rs#L54-L71),
+  [src/runtime/value.rs:1557-1588](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/runtime/value.rs#L1557-L1588)); a `par-map` callback cannot push to it
   (`par-map-captured-write`), and a push has no capacity or WouldBlock result.
   `TcpListener.accept` lets `par-map` workers share one listener, but each
   accepted `TcpConnection` is owned by one worker only
-  (`crates/xsh-registry/src/signature/docs.rs:3109-3113`,
-  `src/modules/net_socket.rs:22-26,59-91`). Neither provides a shared
+  ([crates/xsh-registry/src/signature/docs.rs:3109-3113](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-registry/src/signature/docs.rs#L3109-L3113),
+  [src/modules/net_socket.rs:22-26,59-91](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/modules/net_socket.rs#L22-L26)). Neither provides a shared
   subscription registry or socket event loop; see XNATS-7 for the I/O-specific
   gap and the minimal generic producer contract.
 
@@ -61,7 +60,7 @@ Lane files are the named files in this project's `src/` (`src/frame.xsh`,
 - **Workaround:** Verified empirically; recorded in probes.
 - **Current-pin check:** `TcpConnection.recv` still documents only timeout
   failure and empty EOF, not the zero-timeout poll
-  (`crates/xsh-registry/src/signature/docs.rs:3119-3121`). Native test
+  ([crates/xsh-registry/src/signature/docs.rs:3119-3121](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-registry/src/signature/docs.rs#L3119-L3121)). Native test
   `bounded_loopback_poll_contract` verifies idle timeouts and EOF.
 
 ## XNATS-3 — Explicit and implicit entry invocation (closed)
@@ -111,21 +110,21 @@ print ${main()?}
   boundary.
 - **Observed (pin `7c95adff` and local `origin/master` `23549eaf`):**
   - `TcpConnection` exposes only `close`, `recv`, `send`, `shutdown` and
-    `tls_accept` (`crates/xsh-registry/src/signature/methods.rs:1552-1590`).
+    `tls_accept` ([crates/xsh-registry/src/signature/methods.rs:1552-1590](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-registry/src/signature/methods.rs#L1552-L1590)).
     The implementation is already nonblocking per call, with the evaluator
     owning waits, deadlines, signals and cancellation
-    (`src/modules/net_socket.rs:1-2`,
-    `src/runtime/eval/lowered_run/module_net_socket.rs:459-483`), but each
+    ([src/modules/net_socket.rs:1-2](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/modules/net_socket.rs#L1-L2),
+    [src/runtime/eval/lowered_run/module_net_socket.rs:459-483](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/runtime/eval/lowered_run/module_net_socket.rs#L459-L483)), but each
     call waits on exactly one socket (`attempt_connection` -> `wait_ready`
-    poll on one fd, `src/runtime/eval/lowered_run/module_net_socket.rs:535-550`,
-    `src/modules/net_socket.rs:312-329`). A zero timeout is therefore only a per-handle
+    poll on one fd, [src/runtime/eval/lowered_run/module_net_socket.rs:535-550](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/runtime/eval/lowered_run/module_net_socket.rs#L535-L550),
+    [src/modules/net_socket.rs:312-329](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/modules/net_socket.rs#L312-L329)). A zero timeout is therefore only a per-handle
     non-blocking probe; there is no multi-handle readiness, select, or fd
     accessor on `TcpConnection`.
   - `send` waits for all bytes with a timeout. On timeout the failure message
     says `sent N of M bytes` but exposes no progress value or remaining
     buffer; docs state some bytes may have been sent
-    (`src/runtime/eval/lowered_run/module_net_socket.rs:260-278`,
-    `crates/xsh-registry/src/signature/docs.rs:3124-3127`). A caller cannot
+    ([src/runtime/eval/lowered_run/module_net_socket.rs:260-278](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/runtime/eval/lowered_run/module_net_socket.rs#L260-L278),
+    [crates/xsh-registry/src/signature/docs.rs:3124-3127](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-registry/src/signature/docs.rs#L3124-L3127)). A caller cannot
     resume the remainder and can only close the connection.
   - The xnats broker is one evaluator. `poll_conns` calls `recv(..., timeout:
     0)` on each connection (`src/server.xsh:164-250`), while `deliver` walks
@@ -138,34 +137,34 @@ print ${main()?}
 - **Existing usable facilities and limits:**
   - Zero-timeout `accept` and `recv` work as non-blocking probes, and
     `TcpListener.accept` supports `par-map` workers sharing one listener
-    (`crates/xsh-registry/src/signature/docs.rs:3109-3113`,
-    `src/modules/net_socket.rs:22-26,59-91`). That scales the accept
+    ([crates/xsh-registry/src/signature/docs.rs:3109-3113](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-registry/src/signature/docs.rs#L3109-L3113),
+    [src/modules/net_socket.rs:22-26,59-91](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/modules/net_socket.rs#L22-L26)). That scales the accept
     side, but a worker that owns a connection still waits on that connection's
     `send`/`recv`; handles cannot cross workers.
   - `par-map` work-list queues give bounded worker count, completion-ordered
     body delivery, and stop running items on cancel or failure
-    (`docs/SPEC.md:6015-6058,6091-6131`). The queue itself is an unbounded
-    `VecDeque` (`src/runtime/value.rs:1557-1588`), owner-push only, and worker
+    ([docs/SPEC.md:6015-6058,6091-6131](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/docs/SPEC.md#L6015-L6058)). The queue itself is an unbounded
+    `VecDeque` ([src/runtime/value.rs:1557-1588](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/runtime/value.rs#L1557-L1588)), owner-push only, and worker
     pushes are rejected
-    (`src/runtime/eval/lowered_run/indexed_run/work_list.rs:54-71`); it is a
+    ([src/runtime/eval/lowered_run/indexed_run/work_list.rs:54-71](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/runtime/eval/lowered_run/indexed_run/work_list.rs#L54-L71)); it is a
     task dispatcher, not a bounded multi-producer channel or event loop.
   - `unix.poll_fd`/`unix.poll_fds` are real level-triggered readiness waits
     for raw descriptor numbers with signal and timeout handling and no idle
-    timer (`crates/xsh-registry/src/signature/modules.rs:3548-3557`,
-    `crates/xsh-registry/src/signature/docs.rs:1780-1787`,
-    `src/modules/unix/poll.rs:13,55-75`). They are
+    timer ([crates/xsh-registry/src/signature/modules.rs:3548-3557](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-registry/src/signature/modules.rs#L3548-L3557),
+    [crates/xsh-registry/src/signature/docs.rs:1780-1787](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-registry/src/signature/docs.rs#L1780-L1787),
+    [src/modules/unix/poll.rs:13,55-75](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/modules/unix/poll.rs#L13)). They are
     OS-specific, require an `Int` fd, cap out at 64 descriptors, and
     `TcpConnection` exposes no fd; they are not a portable lane dependency.
   - The HTTP `net` runtime already uses an evaluator-owned `async_executor`
     driver with bounded active/pending transport slots, `NetJob` wait/cancel
     consumption, and `receive_any`
-    (`crates/xsh-net/src/runtime.rs:25-31,198-223`,
-    `crates/xsh-registry/src/signature/docs.rs:633-637,3079-3082,3144-3147`).
+    ([crates/xsh-net/src/runtime.rs:25-31,198-223](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/runtime.rs#L25-L31),
+    [crates/xsh-registry/src/signature/docs.rs:633-637,3079-3082,3144-3147](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-registry/src/signature/docs.rs#L633-L637)).
     It is a useful implementation model for ownership, cancellation and
     backpressure, but it is HTTP-only and its transport work never runs XSH
     code.
   - The language deliberately has no futures, async callbacks, channels or
-    event loops (`docs/SPEC.md:5615-5618`, `docs/DESIGN.md:326-329`).
+    event loops ([docs/SPEC.md:5615-5618](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/docs/SPEC.md#L5615-L5618), `docs/DESIGN.md:326-329`).
 - **Bounded diagnostic and regression coverage:**
   `tests/concurrency_test.xsh` checks typed timeouts on idle zero-timeout
   accept and receive, then polls for data and EOF. Only typed timeouts are retried.

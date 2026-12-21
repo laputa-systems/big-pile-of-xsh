@@ -12,13 +12,9 @@ Audited 2026-12-20 against the pinned XSH toolchain
 `release-7c95adff24bae1f83d050945f2c0d57d4fd6b5cb` (XSH commit
 `7c95adff24bae1f83d050945f2c0d57d4fd6b5cb`) and read-only current XSH
 `origin/master` `23549eaf87f398df9a298ec649d8a96bcfa37cc7` (41 commits
-further; the net paths cited below are identical: `git diff --stat
-7c95adff2..origin/master -- Cargo.toml Cargo.lock crates/xsh-net
-src/modules/net.rs src/modules/net_socket.rs
-src/runtime/eval/lowered_run/module_net.rs
-src/runtime/eval/lowered_run/module_net_socket.rs
-src/runtime/eval/modules/net.rs tests/runtime/modules.rs
-tests/xsh/stdlib/net.xsh` is empty). Fleet substrate pinned by
+further; `git diff --stat 7c95adff2..origin/master` over the net crate, the net
+modules and their tests is empty, so the XSH sources linked below at `23549eaf`
+are the same at both revisions). Fleet substrate pinned by
 `reference.lock.json`: smolith `60f80b3713eb87c95a245cc0d66624c5681aa875`.
 
 - **Expected:** a generic, public XSH HTTP/2 transport that gRPC can
@@ -27,30 +23,30 @@ handled by the transport, response trailers delivered, per-stream
 cancellation, and both client and server handshakes (TLS ALPN `h2` and
 h2c prior knowledge), reusing fleet work.
 - **Observed — internal substrate exists, public API missing:**
-  - `crates/xsh-net/Cargo.toml:17` depends on `h12tiny-client` with
+  - [crates/xsh-net/Cargo.toml:17](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/Cargo.toml#L17) depends on `h12tiny-client` with
     `http1,http2,tls`; `:25` depends on `hyper` with
-    `client,http1,http2` (no server feature). `crates/xsh-net/src/lib.rs:785-842`
+    `client,http1,http2` (no server feature). [crates/xsh-net/src/lib.rs:785-842](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/lib.rs#L785-L842)
     builds `h1_client` and `auto_client`; only the Auto client sets ALPN
     `["h2","http/1.1"]` (`:825`). Rust test fixtures use the fleet
     crate as a server: root `Cargo.toml:136` puts
     `laputa-h2-futures-lite` in `[dev-dependencies]`, and
-    `tests/runtime/modules.rs:2321,2421` call `h2::server::handshake`;
-    `crates/xsh-net/Cargo.toml` does not depend on it.
+    [tests/runtime/modules.rs:2321,2421](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/tests/runtime/modules.rs#L2321) call `h2::server::handshake`;
+    [crates/xsh-net/Cargo.toml](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/Cargo.toml) does not depend on it.
   - **Public surface:** `xsht api module:net` lists 16 functions, none
     HTTP/2-specific. `xsht api search:http2`, `search:h2`,
     `search:hpack`, and `search:multiplex` report `status: missing`.
     `HttpStream` exposes only `read`/`close`; `NetJob` only
     `wait`/`cancel`.
   - **Single-request paths force HTTP/1.1:** `net.request`
-    (`src/runtime/eval/lowered_run/module_net.rs:167-172`), `net.download`
-    (`:395-397`), `net.upload` (`crates/xsh-net/src/runtime.rs:334-336`,
+    ([src/runtime/eval/lowered_run/module_net.rs:167-172](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/runtime/eval/lowered_run/module_net.rs#L167-L172)), `net.download`
+    (`:395-397`), `net.upload` ([crates/xsh-net/src/runtime.rs:334-336](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/runtime.rs#L334-L336),
     `lib.rs:1582-1589`), and `net.open`
-    (`src/runtime/eval/lowered_run/module_net_socket.rs:193-194` ->
+    ([src/runtime/eval/lowered_run/module_net_socket.rs:193-194](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/runtime/eval/lowered_run/module_net_socket.rs#L193-L194) ->
     `runtime.rs:282-293`, `NetProtocol::Http1`;
     `response_stream.rs:147-158` runs `agent.h1_client`). `net.open` caps
     live responses at 16 (`runtime.rs:29-30,284-288`). Only `net.start`
     (`lowered_run/module_net.rs:110-115`), `net.request_many`
-    (`src/runtime/eval/modules/net.rs:201-206`), and `net.download_many`
+    ([src/runtime/eval/modules/net.rs:201-206](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/runtime/eval/modules/net.rs#L201-L206)), and `net.download_many`
     (`:295-300`) pass `NetProtocol::Auto`; each still returns one complete
     response, with no public stream handle, request-body streaming, or
     protocol/h2c selection.
@@ -61,25 +57,25 @@ h2c prior knowledge), reusing fleet work.
     `SendStream::reserve_capacity`/`poll_capacity`
     (`src/share.rs:216,306,333,562`). XSH's only response backpressure is
     `max_body_bytes` plus a 256 KiB buffer
-    (`crates/xsh-net/src/response_stream.rs:15,129-138`); no window updates
+    ([crates/xsh-net/src/response_stream.rs:15,129-138](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/response_stream.rs#L15)); no window updates
     or per-stream capacity are visible to XSH.
-  - **Trailers are dropped:** `crates/xsh-net/src/lib.rs:1140-1161` reads
+  - **Trailers are dropped:** [crates/xsh-net/src/lib.rs:1140-1161](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/lib.rs#L1140-L1161) reads
     only `Frame::into_data()` in the response loop; `response_headers`
     (`:1121-1130`) maps only the initial header block. `NetResponse`
-    (`:739-754`) and the XSH response record (`src/modules/net.rs:388-406`)
+    (`:739-754`) and the XSH response record ([src/modules/net.rs:388-406](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/modules/net.rs#L388-L406))
     have `headers` but no `trailers`; `ResponseStream`
     (`response_stream.rs:67-89`) returns only body bytes/end. gRPC's
     `grpc-status`/`grpc-message` trailers therefore cannot be observed.
   - **Cancellation:** `NetJob.cancel` consumes the whole job; there is no
     stream-id, RST_STREAM reason, or deadline-to-cancel API. Backend tests
-    `tests/xsh/stdlib/net.xsh:873-913` show cancellation keeps sibling h2
+    [tests/xsh/stdlib/net.xsh:873-913](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/tests/xsh/stdlib/net.xsh#L873-L913) show cancellation keeps sibling h2
     requests and the pool healthy, but the transport's
     `SendStream::send_reset`, `poll_reset`, and `trailers`/`poll_trailers`
     (smolith `src/share.rs:376,392,438,448`) are not reachable from XSH.
   - **Server side:** `net.listen`/`net.connect` are raw TCP; the only
     server HTTP parser is `net.parse_request_head`, a pure HTTP/1.1
-    `httparse` wrapper (`crates/xsh-net/src/request_head.rs:1-57`, exposed
-    at `src/modules/net.rs:180-190`). Server TLS credentials
+    `httparse` wrapper ([crates/xsh-net/src/request_head.rs:1-57](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/request_head.rs#L1-L57), exposed
+    at [src/modules/net.rs:180-190](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/modules/net.rs#L180-L190)). Server TLS credentials
     (`tls_server.rs:21-52`) configure no ALPN. The probe
     `tests/http2_exposure.xsh` sends the fixed 24-byte RFC 9113 section 3.5
     client preface and a binary SETTINGS frame header through
@@ -106,8 +102,8 @@ h2c prior knowledge), reusing fleet work.
 - **Testability:** current probe/regressions are
   `tests/http2_exposure.xsh` (run by `xsht test`). Future transport fixtures
   can mirror the local HTTPS HTTP/2 harness at
-  `tests/runtime/modules.rs:801-1005` plus the XSH contract cases at
-  `tests/xsh/stdlib/net.xsh:825-935`: assert preface acceptance, multiple
+  [tests/runtime/modules.rs:801-1005](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/tests/runtime/modules.rs#L801-L1005) plus the XSH contract cases at
+  [tests/xsh/stdlib/net.xsh:825-935](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/tests/xsh/stdlib/net.xsh#L825-L935): assert preface acceptance, multiple
   concurrent streams on one connection, trailer delivery after DATA,
   flow-control backpressure with bounded buffers, sibling-safe per-stream
   cancel/reset, and server-side h2c/ALPN.
