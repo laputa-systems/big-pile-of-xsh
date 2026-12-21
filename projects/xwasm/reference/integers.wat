@@ -10,4 +10,7 @@
   (func (export "min_rem_minus_one") (result i32)
     i64.const -9223372036854775808 i64.const -1 i64.rem_s i64.eqz)
   (func (export "nine_byte_negative") (result i32)
-    i64.const -4611686018427387904 i64.const 2 i64.div_s i64.const -2305843009213693952 i64.eq))
+    i64.const -4611686018427387904 i64.const 2 i64.div_s i64.const -2305843009213693952 i64.eq)
+  (func (export "zero") (result i32) i32.const 0 i32.eqz)
+  (func (export "equal") (result i32) i32.const 42 i32.const 42 i32.eq)
+  (func (export "different") (result i32) i32.const 0 i32.const 42 i32.ne))

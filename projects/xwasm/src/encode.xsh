@@ -221,8 +221,8 @@ pure encode_instr(ins: decode.Instr) -> Result[Bytes, EncodeError] {
     decode.I32Shl => byte_vec([116])?
     decode.I32ShrS => byte_vec([117])?
     decode.I32ShrU => byte_vec([118])?
-    decode.I32Eq => byte_vec([69])?
-    decode.I32Ne => byte_vec([70])?
+    decode.I32Eq => byte_vec([70])?
+    decode.I32Ne => byte_vec([71])?
     decode.I32LtS => byte_vec([72])?
     decode.I32LtU => byte_vec([73])?
     decode.I32GtS => byte_vec([74])?
@@ -231,7 +231,7 @@ pure encode_instr(ins: decode.Instr) -> Result[Bytes, EncodeError] {
     decode.I32LeU => byte_vec([77])?
     decode.I32GeS => byte_vec([78])?
     decode.I32GeU => byte_vec([79])?
-    decode.I32Eqz => byte_vec([71])?
+    decode.I32Eqz => byte_vec([69])?
     decode.I64Add => byte_vec([124])?
     decode.I64Sub => byte_vec([125])?
     decode.I64Mul => byte_vec([126])?

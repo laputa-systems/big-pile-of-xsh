@@ -592,11 +592,11 @@ pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
     mem_instr(data, pos, I64Store16({align: 0, offset: 0}))
   } else if op == 62 {
     mem_instr(data, pos, I64Store32({align: 0, offset: 0}))
-  } else if op == 71 {
-    Ok({instr: I32Eqz, next: pos + 1})
   } else if op == 69 {
-    Ok({instr: I32Eq, next: pos + 1})
+    Ok({instr: I32Eqz, next: pos + 1})
   } else if op == 70 {
+    Ok({instr: I32Eq, next: pos + 1})
+  } else if op == 71 {
     Ok({instr: I32Ne, next: pos + 1})
   } else if op == 72 {
     Ok({instr: I32LtS, next: pos + 1})
