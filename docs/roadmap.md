@@ -188,6 +188,8 @@ Profiled costs, largest first:
 4. Dynamic JSON decoding.
 5. Main-loop wakeups.
 
+[XMCP #8](https://github.com/laputa-systems/xmcp/pull/8), merged at `4ecb45c8`, made five changes: it compiles input schemas at registration, computes capabilities and server identity once, indexes tools and types the queue items. Over stdio, user instructions per call fell from 2,578,000 to 1,804,000. In paired busy-host runs, serial throughput rose from 2,647 to 3,630 calls per second (×1.32), and CPU per call fell from 618 to 418 µs. The TypeScript SDK managed 11,459 calls per second at 143 µs. The XSH work list and the per-call worker account for about 740,000 instructions in the loop.
+
 Non-goals: no agent framework or middleware, no real credentials (OAuth and schema qualification use synthetic credentials only) and no consumer migration to XMCP without owner authorization.
 
 ## Review checkpoint and steering (2026-12-20)
