@@ -48,6 +48,15 @@ source_tree() {
 port() { xsh "$root/dev/port.xsh"; }
 cd "$work"
 case "$lane" in
+xarrow|xgrpc|xpg)
+    for copies in 1 8 128; do
+        python3.14 "$root/dev/encode_reference.py" "$lane" "$copies" > "$work/expected"
+        (cd "$project" && xsh fixtures/encode.xsh "$copies") > "$work/actual"
+        cmp "$work/expected" "$work/actual"
+    done
+    ;;
+esac
+case "$lane" in
 xnats)
     binary=${NATS_SERVER:-$(go env GOPATH)/bin/nats-server}
     verify "$binary" "$(pin '.references[0].observed_binary_sha256')"
@@ -71,11 +80,6 @@ xarrow)
     wheel=$work/${url##*/}
     fetch "$url" "$wheel" "$(pin '.independent_verification.pyarrow.sha256')"
     cd "$project"
-    for copies in 1 8 128; do
-        python3 fixtures/encode_reference.py "$copies" > "$work/expected"
-        xsh fixtures/encode.xsh "$copies" > "$work/actual"
-        cmp "$work/expected" "$work/actual"
-    done
     python3 fixtures/verify.py fixtures/expected_stream.hex
     uv run --no-project --python 3.14.11 --with "$wheel" python fixtures/interop.py
     ;;

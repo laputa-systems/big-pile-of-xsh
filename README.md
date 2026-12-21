@@ -43,7 +43,7 @@ profile runs on all three supported platforms.
 ## Performance
 
 Run `dev/check performance` for five trials at two sizes of H3
-decoding and three sizes of Arrow integer and float encoding. Use `dev/bench /absolute/path/to/runner`
+decoding and three sizes of Arrow, Protobuf and PostgreSQL wire conversion. Use `dev/bench /absolute/path/to/runner`
 to alternate the locked interpreter with another executable accepting
 the same script and arguments. Every trial checks the full output digest.
 Divide rows by elapsed seconds for throughput. CPU and peak RSS include

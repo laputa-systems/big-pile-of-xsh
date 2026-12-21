@@ -26,7 +26,7 @@ verify() {
 }
 verify reference/ids.txt db577c75b729a5fe2728d873aecc1fac36820370290ba40a6eeb2fc1b5bd72e0
 measure() {
-    echo "script=$script trial=$trial rows=$rows runner=$1"
+    echo "lane=$lane script=$script trial=$trial rows=$rows runner=$1"
     /usr/bin/time "$stats" "$1" "$script" "$input" > "$work/output"
     verify "$work/output" "$digest"
 }
@@ -38,12 +38,13 @@ trials() {
         if [ "$#" -eq 1 ] && [ $((trial % 2)) -eq 1 ]; then measure "$1"; fi
         trial=$((trial+1))
     done
-    echo "script=$script diagnostic=runtime-stats rows=$rows runner=$bin/xsht"
+    echo "lane=$lane script=$script diagnostic=runtime-stats rows=$rows runner=$bin/xsht"
     "$bin/xsht" runtime-stats --json "$work/stats.json" "$script" -- "$input" > "$work/output"
     verify "$work/output" "$digest"
     jaq -ce 'select(.tracking_active and .status == 0) |
         {construction, controller, execution, workers}' "$work/stats.json"
 }
+lane=xgeo
 script=reference/inspect.xsh
 input=$work/input
 for copies in 1 26; do
@@ -59,14 +60,23 @@ for copies in 1 26; do
     esac
     trials "$@"
 done
-cd "$root/projects/xarrow"
 script=fixtures/encode.xsh
-for input in 1 8 128; do
-    rows=$((input * 64))
-    case "$input" in
-        1) digest=20a11d363fa314b69d335f36458ec9b77b4fb2c5bcb8445227ac4073bf742c85 ;;
-        128) digest=20d2e810019ecfc23de09d6e3854f030f78632990550d5ea4274178bd058b28b ;;
-        8) digest=ec1e0cc4a4717f31032ae3568bb2d704e148eee9d5f02de3b805955ad3997842 ;;
-    esac
-    trials "$@"
+for lane in xarrow xgrpc xpg; do
+    cd "$root/projects/$lane"
+    for input in 1 8 128; do
+        rows=$((input * 64))
+        case "$lane-$input" in
+            xarrow-1) digest=20a11d363fa314b69d335f36458ec9b77b4fb2c5bcb8445227ac4073bf742c85 ;;
+            xarrow-8) digest=ec1e0cc4a4717f31032ae3568bb2d704e148eee9d5f02de3b805955ad3997842 ;;
+            xarrow-128) digest=20d2e810019ecfc23de09d6e3854f030f78632990550d5ea4274178bd058b28b ;;
+            xgrpc-1) digest=a7e467a03571ee3a084d7570d42edb203095298dd88b4be39f42c9c06b6bd658 ;;
+            xgrpc-8) digest=f533da7f13b29a9fb10c1fbe9adffda9f9b60044b66b4387648fabe670b93185 ;;
+            xgrpc-128) digest=233c038fc450fdbe0f5a459d6fdfd0d947250246dca5ffa178ff20893d9439a4 ;;
+            xpg-1) digest=27c04127eebfe9bd5ac217d508098e440ac52fb96bf5ded81211c9e87a33add4 ;;
+            xpg-8) digest=51ca0b54813be1a7f248537f7897042f80897c164c78b4466f225a3707fb536a ;;
+            xpg-128) digest=ed45454864a0bab61874b7d999e00b8a2171f2be3b1f59e37cf2f2a8af970c39 ;;
+            *) exit 2 ;;
+        esac
+        trials "$@"
+    done
 done
