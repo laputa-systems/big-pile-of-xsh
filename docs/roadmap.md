@@ -2,7 +2,7 @@
 
 ## Status
 
-**Tier 2, owner-authorized eight-lane dogfood campaign, 2026-12-20.** On XSH `867789772`, macOS arm64 and a clean relocated Linux arm64 musl checkout with external networking disabled each passed 429 tests with zero failures or skips and all 12 pinned Buildlib checks. On XSH `763c36a8` Threadripper Alpine x86_64 passed the same tests and checks, the WABT oracle and the Go word comparison. The [lane table](../README.md#independent-checks) links to the independent checks and exclusions. The manual `dev/check qualification` profile passed all 17 checks on macOS arm64. Original code is [MIT licensed](../LICENSE). None of the eight lanes has full acceptance.
+**Tier 2, owner-authorized eight-lane dogfood campaign, 2026-12-20.** On XSH `867789772`, macOS arm64 and a clean relocated Linux arm64 musl checkout with external networking disabled each passed 429 tests with zero failures or skips and all 12 pinned Buildlib checks. On XSH `763c36a8` Threadripper Alpine x86_64 passed the same tests and checks, the WABT oracle and the Go word comparison. The [lane table](../README.md#independent-checks) links to the independent checks and exclusions. The manual `dev/check qualification` profile passed all 17 checks on macOS arm64. Original code is [MIT licensed](../LICENSE). None of the eight lanes has full acceptance. [Lane 9](#lane-9--xmcp-external-repository-added-2026-12-21) tracks the external XMCP repository.
 
 Hosted [b87d0ed](https://github.com/laputa-systems/big-pile-of-xsh/actions/runs/50710161691) passed macOS arm64 and both Linux architectures. Check the [current main run](https://github.com/laputa-systems/big-pile-of-xsh/actions/workflows/ci.yml?query=branch%3Amain) for subsequent changes. Run `dev/test-acquire` for the missing-timeout regression.
 
@@ -167,6 +167,18 @@ Golden [H3](https://github.com/uber/h3) at observed tip `c9ab993df3ce1b138801043
 - H3: official vectors, randomized differential geometry with fixed seeds and numeric tolerance justified by reference; benchmark bulk conversion and neighborhood queries (100k/1m points), memory/copying and scaling versus native H3.
 - H4: synthetic spatial aggregation example, no map renderer, GIS platform, routing engine or production deployment. Reuse generic numeric and buffer capabilities validated by Arrow/Wasm rather than building independent math runtimes.
 
+## Lane 9 — XMCP (external repository, added 2026-12-21)
+
+**Objective:** keep [XMCP](https://github.com/laputa-systems/xmcp), the campaign's exemplar, current with the campaign's XSH and use it as a ninth dogfood lane. XMCP stays an independent Tier 2 repository with its own roadmap, charter and release. This repository does not relocate, vendor or duplicate it. Lane work lands in XMCP. This roadmap tracks only qualification, comparative measurement and producer feedback.
+
+- X1: move XMCP from `release-8a71ca7db861e02176a6e5151621bd10395ed588` to the latest XSH release admitted here, currently `763c36a8`. Recheck [XSH #925](https://github.com/laputa-systems/xsh/pull/925) (persistent worker, serialized descriptor writes) against XMCP's transport and remove workarounds the release makes obsolete.
+- X2: run XMCP's native tests, both SDK interoperability directions, protocol conformance, JSON Schema qualification and offline packaging on Linux musl x86-64, Linux musl arm64 and macOS arm64. macOS proof waits for the owner's Mac and stays pending, not waived.
+- X3: re-establish the TypeScript SDK comparison under controlled, paired conditions. The historical figures, 2,510 against 16,110 sequential calls per second and 718 against 65 µs CPU per call, are a starting hypothesis, not a baseline. Rank the costs by profile and prefer generic XSH improvements over XMCP-local workarounds.
+- X4: add XMCP workloads to this repository's comparative performance suite. Pin them by immutable XMCP commit and XSH release, never a branch.
+- Use the [producer feedback loop](#producer-feedback-loop-the-primary-acceptance-measure) and the [feedback index](feedback-index.md) for any XSH deficiency it finds.
+
+Non-goals: no agent framework or middleware, no real credentials (OAuth and schema qualification use synthetic credentials only) and no consumer migration to XMCP without owner authorization.
+
 ## Review checkpoint and steering (2026-12-20)
 
 Cheap agents have demonstrated excellent implementation throughput. Keep them on bounded implementation and fixture work, with an independent stronger reviewer for semantic contracts, parity denominators and proposed upstream APIs. The bottleneck now is qualification and producer feedback, not additional source volume.
@@ -180,6 +192,6 @@ Cheap agents have demonstrated excellent implementation throughput. Keep them on
 
 ## Campaign exit and maintenance
 
-Accept each lane separately when its scoped core has externally qualified parity, tested limits, reproducible baseline/optimized comparison and a useful local demo. The umbrella campaign finishes when all eight have accepted scoped cores or an explicit owner-reviewed feasibility disposition, root fleet/CI gates are satisfied, and each producer deficiency is linked to a resolved, deferred or actively owned upstream outcome with evidence. Do not disguise a blocked required feature as acceptance. No feature-count vanity or obligation to chase every upstream extension. Then maintain on demand, refresh goldens deliberately, and spin out a library only on demonstrated independent adoption.
+Lane 9 is accepted in XMCP under its own gates and does not change the eight-lane exit below. Accept each lane separately when its scoped core has externally qualified parity, tested limits, reproducible baseline/optimized comparison and a useful local demo. The umbrella campaign finishes when all eight have accepted scoped cores or an explicit owner-reviewed feasibility disposition, root fleet/CI gates are satisfied, and each producer deficiency is linked to a resolved, deferred or actively owned upstream outcome with evidence. Do not disguise a blocked required feature as acceptance. No feature-count vanity or obligation to chase every upstream extension. Then maintain on demand, refresh goldens deliberately, and spin out a library only on demonstrated independent adoption.
 
 Resume with the [producer review order](feedback-index.md#producer-review-order), hosted native receipts and the remaining L0/L1 items in each ledger. Recheck the producer comparison when moving the shared pin. Require one qualified producer release and a measured downstream workload before calling this campaign successful.
