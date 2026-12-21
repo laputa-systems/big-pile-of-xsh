@@ -64,8 +64,8 @@ runner and NATS benchmark report no allocation counts.
 ### XMCP workloads
 
 [XMCP](https://github.com/laputa-systems/xmcp) stays in its own repository.
-`sources.lock.json` pins commit `4ecb45c8` by archive SHA-256 and size, with the
-XSH release `763c36a8` its own lock must name. `dev/acquire-xmcp` downloads that
+`sources.lock.json` pins commit `8ea07d16` by archive SHA-256 and size, with the
+XSH release `6c3cd5e9` its own lock must name. `dev/acquire-xmcp` downloads that
 archive once into `.work/xmcp`, then verifies and extracts it offline.
 `dev/bench` puts the tree on the module path and runs three scripts from
 [dev/xmcp](dev/xmcp):
@@ -81,20 +81,33 @@ trial's output, every reply or reply text, must match a digest that `awk`
 computes from the call count alone.
 
 Paired run on Threadripper (Alpine x86_64), five alternating pairs per
-workload, load average 6 to 8, so only counts and ratios above 10% are
-meaningful. The old runner is `86778977` and the new one `763c36a8`. Outputs
-matched on both. Allocations come from the pinned interpreter only.
+workload, load average 1.3 to 1.7 (a quiet host), at XMCP `8ea07d16`. The old
+runner is `763c36a8` and the new one `6c3cd5e9`, which carries
+[XSH #959](https://github.com/laputa-systems/xsh/pull/959) (`par-map` worker
+threads kept between stages). `/usr/bin/time` reports CPU in 10 ms steps, so
+only instruction counts, page faults and allocations resolve differences here.
+Outputs matched on both. Allocations come from the pinned interpreter only.
 
-| Workload | Instructions, M, old → new | CPU pair ratio | Execution allocations | Allocated MB |
-|---|---:|---:|---:|---:|
-| dispatch, 1 tool, 4,096 calls | 4,701.5 → 4,707.1 | 1.00 | 2,396,751 | 322.5 |
-| dispatch, 31 tools, 4,096 calls | 4,800.5 → 4,806.3 | 1.00 | 2,410,276 | 323.5 |
-| stdio, 512 calls | 2,690.8 → 2,692.0 | 1.02 | 249,711 client, 173,981 server | 33.1 client, 22.8 server |
+| Workload | Instructions, M, old → new | CPU pair ratio | Minor page faults, old → new | Execution allocations | Allocated MB |
+|---|---:|---:|---:|---:|---:|
+| dispatch, 1 tool, 4,096 calls | 4,708.3 → 4,708.5 | 1.00 | 6,886 → 6,865 | 2,396,751 | 322.5 |
+| dispatch, 31 tools, 4,096 calls | 4,807.5 → 4,807.7 | 1.00 | 6,865 → 6,883 | 2,410,276 | 323.5 |
+| stdio, 64 calls | 1,494.4 → 1,488.9 | 1.05 | 19,285 → 18,365 | 27,457 server | 3.8 server |
+| stdio, 512 calls | 2,692.6 → 2,648.6 | 0.98 | 25,095 → 18,386 | 248,982 client, 173,981 server | 33.0 client, 22.8 server |
 
+In-process dispatch is unchanged, as it should be: it starts no `par-map`
+stage. The stdio server runs one stage per call (513 for 512 calls), and #959
+removes the thread each stage started. Between the two sizes a stdio call costs
+2.68 million instructions on `763c36a8` and 2.59 million on `6c3cd5e9` (-3.2%),
+and 13.0 minor page faults on `763c36a8` against 0.05 on `6c3cd5e9`. XMCP's own
+benchmark, which samples the server's CPU time directly, puts the CPU saving at
+31% per call
+([qualification](https://github.com/laputa-systems/xmcp/blob/main/docs/qualification.md)).
 Between sizes, one in-process call costs about 1.03 million instructions and
-580 allocations. A stdio call costs about 2.67 million across both processes.
-The two runtimes differ by under 0.2% in instructions, so #944 and #945 do not
-move these XMCP paths.
+580 allocations.
+
+The earlier pair, `86778977` against `763c36a8` at XMCP `4ecb45c8`, differed
+by under 0.2% in instructions, so #944 and #945 do not move these XMCP paths.
 
 ### Effect of XSH #932
 
