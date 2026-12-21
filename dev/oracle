@@ -188,6 +188,9 @@ xgrpc)
     PYTHONPATH="$PWD/python" PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3.14 "$project/dev/oracle/conformance.py"
     cd "$project/dev/oracle"
     go test -count=1 -v
+    go run ./cmd/words > "$work/go-words"
+    (cd "$project" && xsh fixtures/words.xsh) > "$work/xsh-words"
+    cmp "$work/go-words" "$work/xsh-words"
     ;;
 *) exit 2 ;;
 esac

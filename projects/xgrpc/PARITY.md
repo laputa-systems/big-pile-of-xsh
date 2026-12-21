@@ -97,6 +97,15 @@ The descriptor decoder rejects inputs above 64 KiB before wire decoding.
 Omitted package, syntax and type name fields yield null. Empty strings
 remain distinct from omission. Syntax uses Empty, Proto2 and Proto3.
 
+## Full-width integers
+
+`dev/check oracle-xgrpc` compares 4,096 deterministic high/low word pairs
+with Go `protowire`. Each row checks the unsigned varint and the ZigZag
+encoding of the same signed bit pattern. The native fixture also verifies
+decoding, byte counts and the inverse mapping. Run `xsh fixtures/words.xsh`
+in this lane for the raw rows. In `dev/oracle` run `go run ./cmd/words`
+for the independent reference.
+
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean.
