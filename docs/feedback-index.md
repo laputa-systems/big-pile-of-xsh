@@ -33,11 +33,11 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-18 | `xsht runtime-stats` reports `execution.live_bytes` that grow about 7.7 KB per item for a queue-fed `par-map`, while RssAnon stays flat. It reached 511 MB at 65,536 items with 2.6 MB RSS. A list-fed `par-map` and a plain loop report 0. Repro: [queue-fed par-map](#runtime-stats-live-bytes) | xmcp | tooling | medium | XSH-552 | filed in XSH TODO |
 | FB-19 | [`Float` has no `acos`, `asin` or `atan`; the `atan2` identity differs from libm `acos` by one ulp and flips one H3 resolution-0 cell](../projects/xgeo/FEEDBACK.md#f-01--float-has-no-acos-missing-primitive-low) | xgeo | missing primitive | low | [XSH #968](https://github.com/laputa-systems/xsh/pull/968) | fixed in XSH #968 (`e1b8d686`); awaiting a release, then replace the `atan2` identity and drop the excused row |
 | FB-15 | [Apparent 2 MiB startup RSS rise from `867789772` to `763c36a8`](#measuring-peak-rss) | all | measurement | closed | — | withdrawn: page-cache artifact |
-| FB-20 | [A call that misses the scalar call plan costs 10,000 to 17,000 instructions; a scalar-plan call costs 400](#call-and-construction-cost) | xmcp | performance | high | — | recorded, unfiled |
-| FB-21 | [Constructing a record costs 12,000 instructions for three fields, 19,000 for five, and 29,000 when two of the five take defaults](#call-and-construction-cost) | xmcp | performance | medium | — | recorded, unfiled |
-| FB-22 | [A `proc` called through a record field costs 1.9 times the same call by name](#call-and-construction-cost) | xmcp | performance | medium | — | recorded, unfiled |
-| FB-23 | [`if let w = a.b.c { return f(a, w) }` with an optional `proc` field `c` fails at run time with `compact.indexed-build` after `xsht check` passes](#optional-proc-field-in-a-nested-if-let) | xmcp | bug | medium | — | recorded, unfiled |
-| FB-24 | [`xsht profile` records nothing for code that a queue-fed `par-map` runs](#profiling-a-queue-fed-par-map) | xmcp | tooling | medium | — | recorded, unfiled |
+| FB-20 | [A call that misses the scalar call plan costs 10,000 to 17,000 instructions; a scalar-plan call costs 400](#call-and-construction-cost) | xmcp | performance | high | XSH-558 | filed in XSH TODO |
+| FB-21 | [Constructing a record costs 12,000 instructions for three fields, 19,000 for five, and 29,000 when two of the five take defaults](#call-and-construction-cost) | xmcp | performance | medium | XSH-558 | filed in XSH TODO |
+| FB-22 | [A `proc` called through a record field costs 1.9 times the same call by name](#call-and-construction-cost) | xmcp | performance | medium | XSH-558 | filed in XSH TODO |
+| FB-23 | [`if let w = a.b.c { return f(a, w) }` with an optional `proc` field `c` fails at run time with `compact.indexed-build` after `xsht check` passes](#optional-proc-field-in-a-nested-if-let) | xmcp | bug | medium | XSH-559 | filed in XSH TODO |
+| FB-24 | [`xsht profile` records nothing for code that a queue-fed `par-map` runs](#profiling-a-queue-fed-par-map) | xmcp | tooling | medium | XSH-560 | filed in XSH TODO |
 
 ## Release comparison on Linux arm64 musl
 
