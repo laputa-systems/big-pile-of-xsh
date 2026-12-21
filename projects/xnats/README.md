@@ -15,10 +15,11 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 | `src/server.xsh` | Broker entry point (`cli main serve`) — poll loop, INFO, routing |
 | `src/client.xsh` | XSH client: connect, ping, subscribe, publish, request |
 | `src/client_demo.xsh` | Client demo entry point (`cli main demo`) |
-| `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main) |
+| `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main, loopback poll contract) |
 | `tests/frame_test.xsh` | 14 pure parser/encoder tests (spec-derived vectors) |
-| `tests/broker_test.xsh` | 17 pure routing tests: queue fairness, fanout, multiple groups, bounded UNSUB limits, UNSUB/connection removal |
+| `tests/broker_test.xsh` | 18 pure routing tests: queue fairness, fanout, multiple groups, bounded UNSUB limits, UNSUB/connection removal |
 | `tests/integration_test.xsh` | 19 end-to-end tests: broker subprocess + XSH client on loopback |
+| `tests/concurrency_test.xsh` | 3 concurrency regressions: bounded loopback poll contract, shared-listener par-map accept, owner-driven work-list queue |
 | `bench/` | Throughput smoke notes (see below) |
 
 ## Run
@@ -45,6 +46,12 @@ xsht test
   `recv(timeout: 0)` poll loop — a zero timeout is a non-blocking probe.
 - `recv` distinguishes no-data (`Err` Timeout) from EOF (`Ok` empty), which
   makes the poll loop sound.
+- Owned `TcpConnection`s expose only per-handle zero-timeout probing: no
+  multi-handle readiness/select, no raw fd, and a `send` timeout exposes no
+  resumable progress. A stalled subscriber therefore stalls the single poll
+  loop until the two-second send timeout. `probes/probe_poll_contract.xsh`
+  records the loopback poll contract deterministically; see `FEEDBACK.md`
+  XNATS-7 and `PARITY.md` next gate.
 - Use one entry point. An explicit call to `main()` can precede its implicit invocation.
 - `process.spawn_duplex` + `read_stdout_line` is a working way to start a
   broker subprocess and learn its bound port; tests use it.
@@ -68,11 +75,13 @@ can still stall the single poll loop until that timeout.
 - Official nats.go client against XSH broker, including binary queue delivery, request/reply and `AutoUnsubscribe` absolute limits. See `oracle/` and `PARITY.md`.
 - Raw-socket Python client against XSH broker: INFO, PONG, MSG delivery,
   wildcard, binary, UNSUB, malformed rejection — all observed.
-- Native suite: 50 passed, 0 failed, including deterministic queue-group
+- Native suite: 54 passed, 0 failed, including deterministic queue-group
   round-robin, fanout to plain subscribers, multiple independent groups,
   bounded UNSUB limits with already-delivered, repeated-request and queue
-  cleanup cases, and UNSUB/disconnect member removal (`tests/broker_test.xsh`,
-  `tests/integration_test.xsh`).
+  cleanup cases, UNSUB/disconnect member removal, the bounded loopback poll
+  contract, shared-listener par-map accept and owner-driven work-list queue
+  (`tests/broker_test.xsh`, `tests/integration_test.xsh`,
+  `tests/concurrency_test.xsh`).
 
 ## Benchmark (smoke only)
 
