@@ -1,6 +1,6 @@
 # XSH deficiencies found by xgeo
 
-The admitted pair is XSH/xsht `release-763c36a8c006d6b7c52d57a63076a31ebd8ccd4c`
+The admitted pair is XSH/xsht `release-6c3cd5e98272001908f5612e24573e5320658af4`
 (x86_64-unknown-linux-musl), recorded in the root lock. The finding was also checked
 against `origin/master` `d9f1464a7c30e432b4a80390f427c3c986c0d0d1`, whose registry
 has `atan2` as the only inverse trigonometric method. No upstream issue was filed.
