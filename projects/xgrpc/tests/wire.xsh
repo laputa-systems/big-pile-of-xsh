@@ -17,6 +17,19 @@ test field_tag_varint_150_matches_go_golden {
   assert decoded.field.number == 1 and decoded.size == 3
 }
 
+test unsigned_words_preserve_all_bits_and_reject_overflow {
+  let max = 4294967295
+  let raw = wire.encode_fixed64_bytes(max, max)?
+  assert raw.hex() == "ffffffffffffffff"
+  let encoded = wire.encode_fixed64(1, max, max)?
+  let field = wire.decode_field(encoded)?
+  assert field.field.wire == wire.Fixed64(max, max)
+  assert wire.encode_fixed32_bytes(max + 1) is Err(.Overflow)
+  assert wire.encode_fixed32_bytes(-256) is Err(.Overflow)
+  assert wire.encode_fixed64_bytes(max + 1, 0) is Err(.Overflow)
+  assert wire.encode_fixed64_bytes(0, max + 1) is Err(.Overflow)
+}
+
 test fixed32_and_fixed64_match_go_goldens {
   assert wire.encode_fixed32(2, 1069547520)?.hex() == "150000c03f"
   assert wire.encode_fixed64(3, 4609434218613702656 / 4294967296, 4609434218613702656 % 4294967296)?.hex() == "19000000000000f83f"

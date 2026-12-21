@@ -73,21 +73,19 @@ export pure encode_varint(hi: Int, lo: Int) -> Result[Bytes, WireError] {
   fail .Overflow() when hi < 0 or hi > 4294967295 or lo < 0 or lo > 4294967295
   var h = hi
   var l = lo
-  let out: List[Bytes] = collect {
+  let out: List[Int] = collect {
     loop {
       let digit = l % 128
       let next_hi = h / 128
       let next_lo = h % 128 * 33554432 + l / 128
-      let byte_result = bytes.from_ints([if next_hi == 0 and next_lo == 0 { digit } else { digit + 128 }])
-      let digit_byte = byte_or_fail(byte_result)?
-      yield digit_byte
+      yield if next_hi == 0 and next_lo == 0 { digit } else { digit + 128 }
       h = next_hi
       l = next_lo
       break when h == 0 and l == 0
     }
   }
 
-  Ok(bytes.concat(out))
+  byte_or_fail(bytes.from_ints(out))
 }
 
 ## Encode a field tag for `number` and `wire` (0, 1, 2, or 5).
@@ -125,13 +123,13 @@ export pure decode_field(data: Bytes) -> Result[DecodedField, WireError] {
     size = head + v.size
   } else if wire == 1 {
     fail .Truncated() when data.len() - head < 8
-    let raw = data.slice(head, 8)
-    value = Fixed64(fixed64_hi(raw), fixed64_lo(raw))
+    let lo = unwrap_int(bytes.unpack_le(data, 4, offset: head))?
+    let hi = unwrap_int(bytes.unpack_le(data, 4, offset: head + 4))?
+    value = Fixed64(hi, lo)
     size = head + 8
   } else if wire == 5 {
     fail .Truncated() when data.len() - head < 4
-    let raw = data.slice(head, 4)
-    value = Fixed32(fixed32_bits(raw))
+    value = Fixed32(unwrap_int(bytes.unpack_le(data, 4, offset: head))?)
     size = head + 4
   } else {
     let length = decode_varint(data.slice(head, data.len() - head))?
@@ -158,80 +156,18 @@ export pure decode_all(data: Bytes) -> Result[List[Field], WireError] {
   Ok(fields)
 }
 
-pure fixed64_hi(data: Bytes) -> Int {
-  var result = 0
-  var i = 7
-  while i >= 4 {
-    result = result * 256 + (data.byte_at(i) ?? 0)
-    i -= 1
-  }
-
-  result
-}
-
-pure fixed64_lo(data: Bytes) -> Int {
-  var result = 0
-  var i = 3
-  while i >= 0 {
-    result = result * 256 + (data.byte_at(i) ?? 0)
-    i -= 1
-  }
-
-  result
-}
-
-pure fixed32_bits(data: Bytes) -> Int {
-  var result = 0
-  var i = 3
-  while i >= 0 {
-    result = result * 256 + (data.byte_at(i) ?? 0)
-    i -= 1
-  }
-
-  result
-}
-
-## pure (see module docs).
+## Encode an unsigned 32-bit word, rejecting values outside its wire range.
 export pure encode_fixed32_bytes(bits: Int) -> Result[Bytes, WireError] {
-  var remaining = bits
-  var i = 0
-  let out: List[Bytes] = collect {
-    while i < 4 {
-      let b_result = bytes.from_ints([remaining % 256])
-      let b = byte_or_fail(b_result)?
-      yield b
-      remaining = remaining / 256
-      i += 1
-    }
+  if let Ok(raw) = bytes.pack_le(bits, 4) {
+    Ok(raw)
+  } else {
+    Err(.Overflow())
   }
-
-  Ok(bytes.concat(out))
 }
 
-## pure (see module docs).
+## Encode the low word first. Each word must fit an unsigned 32-bit integer.
 export pure encode_fixed64_bytes(hi: Int, lo: Int) -> Result[Bytes, WireError] {
-  var remaining = lo
-  var out = []
-  var i = 0
-  while i < 4 {
-    let b_result = bytes.from_ints([remaining % 256])
-    let b = byte_or_fail(b_result)?
-    out += [b]
-    remaining = remaining / 256
-    i += 1
-  }
-
-  var h = hi
-  var j = 0
-  while j < 4 {
-    let b_result = bytes.from_ints([h % 256])
-    let b = byte_or_fail(b_result)?
-    out += [b]
-    h = h / 256
-    j += 1
-  }
-
-  Ok(bytes.concat(out))
+  Ok(bytes.concat([encode_fixed32_bytes(lo)?, encode_fixed32_bytes(hi)?]))
 }
 
 ## pure (see module docs).
