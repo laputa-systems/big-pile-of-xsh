@@ -159,7 +159,7 @@ xwasm)
     wat2wasm "$project/reference/integers.wat" -o integers.wasm
     cmp integers.wasm "$project/fixtures/integers.wasm"
     wasm-interp integers.wasm --run-all-exports > values
-    awk 'NF != 3 || $2 != "=>" || $3 != "i32:1" {exit 1} END {if (NR != 9) exit 1}' values
+    awk 'NF != 3 || $2 != "=>" || $3 != "i32:1" {exit 1} END {if (NR != 17) exit 1}' values
     (cd "$project" && xsht test tests/integers_test.xsh)
     ;;
 xpg)

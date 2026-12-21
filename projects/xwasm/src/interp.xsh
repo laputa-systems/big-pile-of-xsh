@@ -257,6 +257,30 @@ pure shr_u64(v: Int, n: Int) -> Int {
   r
 }
 
+# Wasm arithmetic wraps modulo 2^64. Signed low halves keep all partial
+# products representable. Subtracting the low half directly from INT_MAX
+# could overflow, so compute its carry from the remainder.
+type Halves = {hi: Int, lo: Int}
+
+pure halves(value: Int) -> Halves {
+  let lo = s32(value)
+  let hi = value / 4294967296 + (value % 4294967296 - lo) / 4294967296
+  {hi: hi, lo: lo}
+}
+
+pure combine(hi: Int, lo: Int) -> Int {
+  let low = s32(lo) |> u32(_)
+  let carry = (lo - low) / 4294967296
+  s32(hi + carry) * 4294967296 + low
+}
+
+pure multiply64(a: Int, b: Int) -> Int {
+  let x = halves(a)
+  let y = halves(b)
+  let cross = s32(x.hi * y.lo) + s32(x.lo * y.hi)
+  combine(cross, x.lo * y.lo)
+}
+
 pure div_s32(a: Int, b: Int) -> Result[Int, Trap] {
   if b == 0 {
     Err(IntegerDivideByZero)
@@ -985,15 +1009,19 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
       }
       decode.I64Add => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I64(p.a + p.b))
+        let a = halves(p.a)
+        let b = halves(p.b)
+        stack = push_val(p.stack, I64(combine(a.hi + b.hi, a.lo + b.lo)))
       }
       decode.I64Sub => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I64(p.a - p.b))
+        let a = halves(p.a)
+        let b = halves(p.b)
+        stack = push_val(p.stack, I64(combine(a.hi - b.hi, a.lo - b.lo)))
       }
       decode.I64Mul => {
         let p = pop2(stack)
-        stack = push_val(p.stack, I64(p.a * p.b))
+        stack = push_val(p.stack, I64(multiply64(p.a, p.b)))
       }
       decode.I64DivS => {
         let p = pop2(stack)

@@ -113,7 +113,7 @@ these exact binaries. These are the two official corpus cases compared.
 
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
-| i32/i64 arithmetic, wrapping, signed/unsigned div/rem traps | yes | partial | `reference/integers.wat` exercises all 64 bits in unsigned division and remainder. Wrapping i64 arithmetic and masked shifts remain open. `add_wrap`, `add_negative`, `div_ok`, `div_neg`, `div_trap_zero` |
+| i32/i64 arithmetic, wrapping, signed/unsigned div/rem traps | yes | partial | `reference/integers.wat` exercises all 64 bits in unsigned division and remainder. WABT also covers high-bit add, subtract and multiply. Masked shifts remain open. `add_wrap`, `add_negative`, `div_ok`, `div_neg`, `div_trap_zero` |
 | Control flow: block/loop/br/br_if/if/else/end/return | yes | done | `sum_to_*` (loop + br_if break), `spin_fuel_exhausted`, plus execution regressions `if_else_result_false_adds_else_arm`, `if_else_result_true_adds_then_arm`, `nested_if_else_matches_arms`, `br_to_function_label_zero_frames`, `br_if_to_function_label_zero_frames`, `br_to_function_label_from_block`, `br_result_takes_stack_top`, `br_if_result_takes_stack_top`, `loop_backedge_keeps_zero_values` |
 | Memory load/store (i32/i64, sub-byte widths, offset) | yes | partial | `mem_roundtrip` covers 42. High-bit loads and multi-byte stores need correction. |
 | Calls (nested, depth-capped) | yes | done (mechanism) | Call dispatch + depth cap 64; no multi-function fixture yet |

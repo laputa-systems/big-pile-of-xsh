@@ -33,8 +33,9 @@ test t { |ctx|
 `9223372036854775807 + 1` traps `integer-overflow` at runtime (it does
 not wrap). This is a deliberate XSH safety property, not a bug, but it
 forces every Wasm wrapping operation to be explicit: the interpreter
-wraps i32 results explicitly. Checked i64 add, subtract and multiply can
-still overflow. Also, integer literals outside
+wraps i32 results explicitly. Signed halves keep the partial products
+of i64 multiply representable. The interpreter carries into the high half
+and discards bits above bit 63 when recombining the result. Also, integer literals outside
 the signed 64-bit range are rejected at check time, including
 `-9223372036854775808` written as a literal (write it as
 `-9223372036854775807 - 1`).
