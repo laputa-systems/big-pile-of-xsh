@@ -19,7 +19,7 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 | Incremental bounded parsing (split frames) | yes | done | `frame_test::incomplete_*`, `two_frames_in_one_buffer` |
 | Malformed input handling (bad size, oversized, missing CRLF) | yes | done | `frame_test::bad_size_*`, `oversized_*`, `payload_without_crlf_*`; integration test |
 | Owned connection lifecycle (EOF → drop subs) | yes | done | poll loop `remove_conn`; `drop_subs_for` |
-| Slow-consumer isolation / per-conn outbox | no (L2) | excluded | — |
+| Slow-consumer isolation / per-conn outbox | no (L2) | excluded | See Next gate (L2) below and `FEEDBACK.md` XNATS-7; the L1 loop can pause up to two seconds per stalled peer |
 | Headers (HPUB/HMSG) | no (L2) | excluded | parser rejects by kind fallthrough? No: HPUB/HMSG parsed but not dispatched (documented in FEEDBACK) |
 | Auth / TLS | no (L2) | excluded | INFO advertises `auth_required:false` |
 | Reconnect / backoff | no (L2) | excluded | client is single-shot |
@@ -76,6 +76,54 @@ Notes:
 - HPUB/HMSG frames parse as frames but `handle_client_frame` returns
   `-ERR unknown protocol op` and closes the connection. That is an explicit
   diagnostic, not a silent success.
+
+## Next gate (L2) — concurrent I/O and slow-consumer isolation
+
+The L1 broker is a single-evaluator poll loop. `poll_conns` probes every
+connection with `recv(timeout: 0)` (`src/server.xsh:164-250`), and `deliver`
+walks selected targets serially with a two-second send timeout
+(`src/server.xsh:26-31,128-159`). One stalled reader can therefore pause all
+routing, PING/PONG and other clients until the timeout, then the broker closes
+that peer and drops its subscriptions without retrying. This is recorded as
+XNATS-7 in `FEEDBACK.md`; slow-consumer isolation and per-connection outboxes
+remain excluded at L1 and are the first L2 work.
+
+The latest local XSH source at `origin/master` `23549eaf` has the same
+concurrency and socket API surface as the admitted `7c95adff` pair. Existing
+usable pieces are narrow:
+
+- Nonblocking socket internals plus evaluator-owned deadlines, signals and
+  `within` cancellation; zero-timeout `accept`/`recv` are per-handle probes, not
+  multi-handle readiness.
+- `TcpListener.accept` shared by `par-map` workers, with each accepted
+  `TcpConnection` owned by one worker; this helps accept fan-in only.
+- Owner-pushed `List.to_queue`/`Stream.push` work lists with bounded worker
+  count, completion-ordered body delivery and cancellation cleanup; the queue
+  is unbounded and workers cannot push, so it is not a channel or event loop.
+- `unix.poll_fd`/`unix.poll_fds` provide raw-fd readiness up to 64 descriptors
+  but are OS-specific, require an int fd that `TcpConnection` does not expose,
+  and are not a lane dependency.
+- The HTTP `net` runtime's evaluator-owned async driver, bounded active/pending
+  slots, `NetJob` wait/cancel and `receive_any` are prior art, but HTTP-only and
+  do not execute XSH code.
+
+The next gate needs a minimal generic producer contract before any lane
+workaround: readiness over owned portable handles (no raw fds), move-only
+ownership that never crosses workers, cooperative cancellation/deadlines that
+reach paused waits, bounded backpressure with typed WouldBlock instead of an
+unbounded queue, and distinct failure paths with partial-write progress or
+resumable buffering plus deterministic close/drop cleanup. The full contract
+is in `FEEDBACK.md` under XNATS-7; no speculative API or production
+architecture change is made in this slice.
+
+Deterministic native coverage added here is `tests/concurrency_test.xsh` and
+`probes/probe_poll_contract.xsh`: a bounded self-contained loopback probe of
+the per-handle zero-timeout poll contract, plus `par-map` shared-listener
+accept fan-in and owner-driven work-list queue regressions. They use bounded
+retry loops and identity/ordering assertions instead of wall-clock thresholds,
+so native CI does not depend on host socket-buffer sizes or scheduler timing.
+The existing Go blocked-reader check remains the observed stalled-peer
+evidence; a timing-based native stall test is intentionally omitted.
 
 ## Broker workload
 
