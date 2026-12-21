@@ -12,9 +12,9 @@
     "source_sha256": "ed4409df36c54b8921bcfa7db3522e1b6002176b755a3fb23af3d514591e0101"
   },
   "toolchain": {
-    "version": "release-763c36a8c006d6b7c52d57a63076a31ebd8ccd4c",
-    "xsh_aarch64_apple_darwin_sha256": "0e4e8acb7c947acc7c1938eb294a5a3131a503a604dcd6f8e224a76a66fe1308",
-    "xsht_aarch64_apple_darwin_sha256": "54e7c93f71bd9d114b6920c75604d678bf633fc9ca5e7843ba3082a38d2b571e"
+    "version": "release-6c3cd5e98272001908f5612e24573e5320658af4",
+    "xsh_aarch64_apple_darwin_sha256": "03c46b669bc1fccc803ca92f7f4b1112dd0a6e09d47a5cad1aeab1dc7d529a61",
+    "xsht_aarch64_apple_darwin_sha256": "996ede6d4b840e1f345abd9965cf0ea6444b8be35367fb29b4c0713bd087b871"
   },
   "sample_oracle": {
     "package": "@automerge/automerge",
