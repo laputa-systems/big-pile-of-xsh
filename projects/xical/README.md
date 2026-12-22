@@ -14,6 +14,8 @@ compute event times from it.
   `event_component` builds a VEVENT from typed values.
 - `zones`: resolve a TZID from the calendar's own VTIMEZONE and compute the
   instants an event starts and ends at.
+- `rules`: parse an RRULE and compute the days each of its periods selects.
+- `occurrences`: expand the events of a calendar within a window of UTC time.
 - `timezone` and `recurrence`: the earlier explicit-transition model.
 
 ```xsh
@@ -77,6 +79,44 @@ is `OutsideWindow`. A TZID without a VTIMEZONE in the same calendar is
 `event_instants` moves the local date by the weeks and days of a DURATION and
 then adds hours, minutes and seconds as elapsed time. Floating and DATE events
 have no instants.
+
+## Occurrences
+
+`occurrences.expand(source, from, to, limit)` returns every occurrence of the
+calendar's events that overlaps the UTC seconds from `from` up to but not including
+`to`, ordered by start. Each has the index of its component, its UTC start and end,
+and its start as the event states it. Times of DATE and floating events are counted
+as if they were UTC; the component's DTSTART says which kind it is.
+
+- RRULE: `FREQ` DAILY, WEEKLY, MONTHLY or YEARLY with INTERVAL, COUNT or UNTIL,
+  WKST, BYMONTH, BYMONTHDAY, BYDAY with or without ordinals, and BYSETPOS.
+- RDATE and EXDATE, also lists and in a zone other than DTSTART's.
+- RECURRENCE-ID events replace the instance they name. Cancelled events and
+  instances are left out.
+- DTEND gives every instance the same exact length; DURATION moves the local date by
+  its days first, then adds elapsed time.
+- A rule instance at a local time its zone skips is left out and not counted. A
+  DTSTART or RDATE at such a time uses the offset before the gap.
+
+Refused with an error that names the event: BYHOUR, BYMINUTE, BYSECOND, BYWEEKNO,
+BYYEARDAY, RSCALE, SKIP and FREQ below DAILY; BYMONTHDAY in a yearly rule without
+BYMONTH, which can be read in two ways; combinations section 3.3.10 forbids; a DTSTART its rule does
+not give; a second RRULE; EXRULE; RDATE periods; an EXDATE, RDATE or RECURRENCE-ID of another value
+type than DTSTART; RANGE; an override with an RRULE or RDATE; two events or two
+overrides that claim the same place; and events longer than 3,660 days. One refused
+event refuses the calendar. An override whose original instance does not exist is kept
+at its own time. VTODO and VJOURNAL are ignored.
+
+A call returns at most `limit` occurrences (10,000 by default, 100,000 at most) and
+examines at most 200,000 days, weeks, months or years. Without COUNT it starts near
+the window; with COUNT it counts from DTSTART. A zone may span 248 years, and its
+changes must be two days apart.
+
+`fixtures/agenda.xsh` prints an agenda. In this directory:
+
+```sh
+xsh fixtures/agenda.xsh fixtures/agenda.ics 2024-02-28 2024-03-18
+```
 
 ## Earlier modules
 
