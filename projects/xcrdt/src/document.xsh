@@ -12,8 +12,20 @@ export type Document = {writes: List[Write]}
 ## element id (null inserts at the list head).
 export type ListInsert = {actor: Int, counter: Int, after: Id?, value: Str}
 
-## Concurrent scalar string inserts retained by a list sequence.
-export type ListDocument = {inserts: List[ListInsert]}
+## An update of one list element, or its deletion when `value` is null. It
+## replaces the insertion and updates of that element named as predecessors.
+export type ListEdit = {actor: Int, counter: Int, element: Id, value: Str?, predecessors: List[Id]}
+
+## Insertions, updates and deletions retained by a list sequence.
+export type ListDocument = {inserts: List[ListInsert], edits: List[ListEdit] = []}
+
+## A value held by a list element, with the operation that wrote it.
+export type ListValue = {actor: Int, counter: Int, value: Str}
+
+## A visible list element. `id` is its insertion. `values` holds every value
+## that no later operation replaced, in ascending operation order; the last is
+## the one Automerge shows.
+export type ListElement = {id: Id, values: List[ListValue]}
 
 ## The highest operation counter Automerge 3.6.0 accepts in a change.
 export const MAX_COUNTER = 4294967294
@@ -131,7 +143,7 @@ export pure winner(doc: Document) -> Write? {
 
 ## Create an empty list sequence.
 export pure empty_list() -> ListDocument {
-  {inserts: []}
+  {inserts: [], edits: []}
 }
 
 pure check_insert(insert: ListInsert, known: Map[Int, Int]) -> Result[Unit, Error] {
@@ -147,33 +159,100 @@ pure check_insert(insert: ListInsert, known: Map[Int, Int]) -> Result[Unit, Erro
   Ok(())
 }
 
-## Add scalar string insertions in order. The given list is checked first,
-## because a caller may have built it without `list_apply`: element identities
-## must be valid and unique, and every element must follow its parent.
-export pure list_apply_all(doc: ListDocument, inserts: List[ListInsert]) -> Result[ListDocument, Error] {
-  return Err(error.failure("list limit exceeded")) when doc.inserts.len() > MAX_ENTRIES
-  var known: Map[Int, Int] = {}
-  for insert in doc.inserts {
-    check_insert(insert, known)
-    let id = rank(insert.actor, insert.counter)
-    return Err(error.failure("duplicate list operation id")) when id in known
-    known[id] = known.len()
+pure check_edit(
+  edit: ListEdit,
+  inserted: Map[Int, Int],
+  edited: Map[Int, Int],
+  edits: List[ListEdit],
+) -> Result[Unit, Error] {
+  return Err(error.failure("invalid list operation id")) unless valid_id(edit.actor, edit.counter)
+  if let value = edit.value {
+    return Err(error.failure("list write limit exceeded")) when value.byte_len() > MAX_VALUE_BYTES
   }
 
-  var next = doc.inserts
-  for insert in inserts {
-    check_insert(insert, known)
-    let id = rank(insert.actor, insert.counter)
-    if let Ok(position) = known.get(id) {
-      return Err(error.failure("duplicate list operation id")) when next[position] != insert
+  let {actor, counter} = edit.element
+  return Err(error.failure("invalid list element")) unless valid_id(actor, counter)
+  let element = rank(actor, counter)
+  return Err(error.failure("missing list element")) when element not in inserted
+  # An editor changes an element it can see, so it replaces at least one value.
+  return Err(error.failure("missing list predecessor")) when edit.predecessors.is_empty()
+  return Err(error.failure("list write limit exceeded")) when edit.predecessors.len() > MAX_PREDECESSORS
+  var seen: Map[Int, Int] = {}
+  for predecessor in edit.predecessors {
+    return Err(error.failure("invalid list predecessor")) unless valid_id(predecessor.actor, predecessor.counter)
+    return Err(error.failure("invalid list predecessor")) when predecessor.counter >= edit.counter
+    let id = rank(predecessor.actor, predecessor.counter)
+    return Err(error.failure("duplicate list predecessor")) when id in seen
+    seen[id] = 1
+    continue when id == element
+    if let Ok(position) = edited.get(id) {
+      let earlier = edits[position]
+      return Err(error.failure("invalid list predecessor")) when earlier.element != edit.element or earlier.value == null
     } else {
-      return Err(error.failure("list limit exceeded")) when next.len() >= MAX_ENTRIES
-      known[id] = next.len()
-      next += [insert]
+      return Err(error.failure("missing list predecessor"))
     }
   }
 
-  Ok({inserts: next})
+  Ok(())
+}
+
+## Add scalar string insertions in order, and then updates and deletions in
+## order. The given list is checked first, because a caller may have built it
+## without this module: identities must be valid and unique, every element must
+## follow its parent, and every edit must follow the values it replaces.
+export pure list_apply_all(
+  doc: ListDocument,
+  inserts: List[ListInsert],
+  edits: List[ListEdit] = [],
+) -> Result[ListDocument, Error] {
+  return Err(error.failure("list limit exceeded")) when doc.inserts.len() > MAX_ENTRIES
+  return Err(error.failure("list limit exceeded")) when doc.edits.len() > MAX_ENTRIES
+  # Where each operation stands in the lists of insertions and of edits.
+  var inserted: Map[Int, Int] = {}
+  var edited: Map[Int, Int] = {}
+  for insert in doc.inserts {
+    check_insert(insert, inserted)
+    let id = rank(insert.actor, insert.counter)
+    return Err(error.failure("duplicate list operation id")) when id in inserted
+    inserted[id] = inserted.len()
+  }
+
+  for edit in doc.edits {
+    check_edit(edit, inserted, edited, doc.edits)
+    let id = rank(edit.actor, edit.counter)
+    return Err(error.failure("duplicate list operation id")) when id in inserted or id in edited
+    edited[id] = edited.len()
+  }
+
+  var all_inserts = doc.inserts
+  for insert in inserts {
+    check_insert(insert, inserted)
+    let id = rank(insert.actor, insert.counter)
+    return Err(error.failure("duplicate list operation id")) when id in edited
+    if let Ok(position) = inserted.get(id) {
+      return Err(error.failure("duplicate list operation id")) when all_inserts[position] != insert
+    } else {
+      return Err(error.failure("list limit exceeded")) when all_inserts.len() >= MAX_ENTRIES
+      inserted[id] = all_inserts.len()
+      all_inserts += [insert]
+    }
+  }
+
+  var all_edits = doc.edits
+  for edit in edits {
+    check_edit(edit, inserted, edited, all_edits)
+    let id = rank(edit.actor, edit.counter)
+    return Err(error.failure("duplicate list operation id")) when id in inserted
+    if let Ok(position) = edited.get(id) {
+      return Err(error.failure("duplicate list operation id")) when all_edits[position] != edit
+    } else {
+      return Err(error.failure("list limit exceeded")) when all_edits.len() >= MAX_ENTRIES
+      edited[id] = all_edits.len()
+      all_edits += [edit]
+    }
+  }
+
+  Ok({inserts: all_inserts, edits: all_edits})
 }
 
 ## Add one scalar string insertion, rejecting conflicting operation
@@ -182,7 +261,8 @@ export pure list_apply(doc: ListDocument, insert: ListInsert) -> Result[ListDocu
   list_apply_all(doc, [insert])
 }
 
-## Return inserts in Automerge document order: siblings sharing one parent
+## Return all inserts, those of deleted elements included, in Automerge
+## document order: siblings sharing one parent
 ## are ordered by descending operation id (counter, then actor), depth-first.
 ## Elements with an invalid or repeated identity, or without a valid parent,
 ## are left out; `list_apply_all` reports them.
@@ -233,7 +313,36 @@ export pure list_order(doc: ListDocument) -> List[ListInsert] {
   ordered
 }
 
+## Return the visible elements in document order with their conflicting values.
+export pure list_elements(doc: ListDocument) -> List[ListElement] {
+  let edits = doc.edits |> where valid_id(.actor, .counter) |> sort-by rank(.actor, .counter)
+  var replaced: Map[Int, Int] = {}
+  var updates: Map[Int, List[ListValue]] = {}
+  for edit in edits {
+    let {actor, counter, element} = edit
+    continue unless valid_id(element.actor, element.counter)
+    for predecessor in edit.predecessors {
+      replaced[rank(predecessor.actor, predecessor.counter)] = 1 when valid_id(predecessor.actor, predecessor.counter)
+    }
+
+    if let value = edit.value {
+      let id = rank(element.actor, element.counter)
+      updates[id] = [@updates.get(id) ?? [], ListValue(actor:, counter:, value:)]
+    }
+  }
+
+  let elements: List[ListElement] = collect {
+    for {actor, counter, value} in list_order(doc) {
+      let id = rank(actor, counter)
+      let written = [ListValue(actor:, counter:, value:), @updates.get(id) ?? []]
+      let values = [item for item in written if rank(item.actor, item.counter) not in replaced]
+      yield ListElement(Id(actor:, counter:), values) unless values.is_empty()
+    }
+  }
+  elements
+}
+
 ## Return visible list string values in deterministic document order.
 export pure list_values(doc: ListDocument) -> List[Str] {
-  [item.value for item in list_order(doc)]
+  [element.values[-1].value for element in list_elements(doc)]
 }

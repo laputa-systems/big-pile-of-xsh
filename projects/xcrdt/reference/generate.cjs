@@ -97,6 +97,28 @@ for (const actor of ["05", "06", "07"]) {
   assert.ok(listAfterByActor.has(actor));
 }
 
+// Actors 08 and 09 change the merged list at once. Both update its second
+// element, and 09 also deletes the first. Actor 01 then mixes an update of the
+// conflicted element, insertions with an empty string and a deletion.
+const listUpdateDoc = A.change(A.clone(listMerged, "08"), doc => {
+  doc.items[1] = scalar("b8");
+});
+const listDeleteDoc = A.change(A.clone(listMerged, "09"), doc => {
+  doc.items[1] = scalar("b9");
+  doc.items.deleteAt(0);
+});
+const listConflict = A.merge(A.clone(listUpdateDoc), A.clone(listDeleteDoc));
+assert.deepEqual(listConflict.items.map(String), ["b9", "a1"]);
+assert.deepEqual(A.getConflicts(listConflict.items, 0), { "4@08": "b8", "4@09": "b9" });
+const listMixedDoc = A.change(A.clone(listConflict, "01"), doc => {
+  doc.items[0] = scalar("both");
+  doc.items.insertAt(1, scalar(""), scalar("new"));
+  doc.items.deleteAt(3);
+});
+assert.deepEqual(listMixedDoc.items.map(String), ["both", "", "new"]);
+assert.equal(A.getConflicts(listMixedDoc.items, 0), undefined);
+const lastBy = doc => Buffer.from(A.getLastLocalChange(doc));
+
 // Four concurrent root changes: two writers conflict on x and two on y.
 const xLeftDoc = A.from({ x: scalar("x-left") }, "01");
 const xRightDoc = A.from({ x: scalar("x-right") }, "02");
@@ -145,6 +167,9 @@ const fixtures = {
   "list_left.bin": listLeftChanges[1],
   "list_right.bin": listRightChanges[1],
   "list_after.bin": listAfterByActor.get("07"),
+  "list_update.bin": lastBy(listUpdateDoc),
+  "list_delete.bin": lastBy(listDeleteDoc),
+  "list_mixed.bin": lastBy(listMixedDoc),
 };
 
 const fixtureDir = path.join(__dirname, "..", "fixtures", "changes");

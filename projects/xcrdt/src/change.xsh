@@ -1,7 +1,7 @@
 ##! Bounded Automerge binary change import and export for root string registers
 ##! and root lists of strings. A change either writes scalar strings to one
-##! root map key, creates a list at one root key, or inserts scalar strings
-##! into one such list. Other objects and value types, counters, marks,
+##! root map key, creates a list at one root key, or inserts, updates and
+##! deletes elements of one such list. Other objects and value types, counters, marks,
 ##! compressed columns and trailing extra bytes return an error. Import checks
 ##! actor sequences, dependency hashes and causal references, ignores repeated
 ##! changes and rejects forks.
@@ -39,8 +39,18 @@ export type ScalarEdits = {key: Str, writes: List[document.Write]}
 ## Creation of a root list with its Automerge object ID.
 export type ListCreation = {key: Str, object: document.Id}
 
-## Ordered insertions targeting a previously created list.
-export type ListEdits = {object: document.Id, inserts: List[document.ListInsert]}
+## Insertions, updates and deletions in one previously created list. Each list
+## is in operation order, and together their counters are contiguous.
+export type ListEdits = {object: document.Id, inserts: List[document.ListInsert], edits: List[document.ListEdit] = []}
+
+## One step of a local list edit. Indexes count the elements visible at that
+## step. Values go before the element at the index, or at the end when the
+## index is the list's length. A deletion takes an index and a count.
+export enum ListAction {
+    Insert(Int, List[Str]),
+    Update(Int, Str),
+    Delete(Int, Int),
+}
 
 ## The changes supported in a single imported chunk.
 export enum Operation {
@@ -99,7 +109,7 @@ export type ChangeRecord = {
 ## Import state: independent scalar registers per map key, independent list
 ## sequences per list key, imported change records by full hash, actor sequence
 ## to change hash mapping, latest sequence per actor, originating changes for
-## list objects and insertions, and the sorted hashes no other change names as
+## list objects, insertions and edits, and the sorted hashes no other change names as
 ## a dependency.
 export type State = {
   registers: Map[document.Document],
@@ -109,6 +119,7 @@ export type State = {
   lists: Map[document.ListDocument],
   list_objects: Map[Str],
   list_inserts: Map[Str],
+  list_edits: Map[Str],
   heads: List[Str],
 }
 
@@ -118,6 +129,15 @@ export type LocalChange = {state: State, change: Bytes}
 ## The result of an unordered delivery. `pending` holds the changes that still
 ## lack a dependency.
 export type Delivery = {state: State, pending: List[Bytes]}
+
+# One list operation as the columns hold it. `element` is the element before an
+# insertion, null for the head, or the element an edit changes.
+type Row = {
+  element: document.Id?,
+  insert: Bool,
+  value: Str?,
+  predecessors: List[document.Id],
+}
 
 type Sealed = {chunk: Bytes, decoded: Decoded}
 
@@ -636,6 +656,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   return Err(error.failure("operation counter limit exceeded")) when op_count - 1 > document.MAX_COUNTER - start_op.value
   var has_make_list = false
   var has_set = false
+  var has_delete = false
   for action in actions {
     guard let value = action else {
       return Err(error.failure("unexpected null action"))
@@ -644,12 +665,14 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
       has_make_list = true
     } else if value == 1 {
       has_set = true
+    } else if value == 3 {
+      has_delete = true
     } else {
       return Err(error.failure("unsupported operation action"))
     }
   }
 
-  return Err(error.failure("unsupported mixed operations")) when has_make_list and has_set
+  return Err(error.failure("unsupported mixed operations")) when has_make_list and (has_set or has_delete)
   let obj_actor_column = find_column(columns, COL_OBJ_ACTOR)
   let obj_counter_column = find_column(columns, COL_OBJ_COUNTER)
   let obj_actor_missing = obj_actor_column == null
@@ -747,7 +770,6 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     }
   }
 
-  return Err(error.failure("unsupported mixed insert flags")) when has_insert_flag and has_plain_flag
   var root_objects = 0
   var child_objects = 0
   var chosen_object: document.Id? = null
@@ -770,10 +792,17 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     return Err(error.failure("unsupported list creation")) when has_insert_flag or child_objects != 0
     return Err(error.failure("unsupported list creation")) when op_count != 1
   } else if has_seq_key {
-    return Err(error.failure("unsupported list insert")) when has_prop_key or ! has_insert_flag
-    return Err(error.failure("unsupported list insert")) when root_objects != 0
-    return Err(error.failure("unsupported list insert")) when chosen_object == null
+    return Err(error.failure("unsupported list operation")) when has_prop_key or root_objects != 0
+    return Err(error.failure("unsupported list operation")) when chosen_object == null
+    for index in range(op_count) {
+      if insert_flags[index] {
+        return Err(error.failure("invalid list insertion")) when actions[index] != 1
+      } else {
+        return Err(error.failure("invalid list element")) when seq_keys[index] == null
+      }
+    }
   } else {
+    return Err(error.failure("unsupported map deletion")) when has_delete
     return Err(error.failure("unsupported list insert")) when has_insert_flag
     return Err(error.failure("unsupported non-root object")) when child_objects != 0
     return Err(error.failure("unsupported key")) when ! has_prop_key
@@ -793,6 +822,9 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
       }
       if has_make_list {
         return Err(error.failure("invalid list value metadata")) when meta != 0
+        yield ""
+      } else if actions[index] == 3 {
+        return Err(error.failure("invalid deletion value metadata")) when meta != 0
         yield ""
       } else {
         return Err(error.failure("unsupported value type")) when meta.bit_and(15) != 6
@@ -830,8 +862,9 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     }
   }
 
-  if has_make_list or has_seq_key {
-    return Err(error.failure("unsupported list predecessor")) when total_predecessors != 0
+  return Err(error.failure("unsupported list predecessor")) when has_make_list and total_predecessors != 0
+  for index in range(op_count) {
+    return Err(error.failure("unsupported list predecessor")) when insert_flags[index] and predecessor_counts[index] != 0
   }
 
   let predecessor_actor_column = find_column(columns, COL_PRED_ACTOR)
@@ -914,18 +947,35 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     guard let target = chosen_object else {
       return Err(error.failure("invalid list object"))
     }
-    let list_inserts = collect {
-      var index = 0
-      while index < op_count {
+    let list_inserts: List[document.ListInsert] = collect {
+      for index in range(op_count) {
         let counter = add_checked(start_op.value, index)?
-        let after = seq_keys[index]
-        yield document.ListInsert(actor: author, counter:, after:, value: values[index])
-        index = index + 1
+        if insert_flags[index] {
+          yield document.ListInsert(actor: author, counter:, after: seq_keys[index], value: values[index])
+        }
+      }
+    }
+    let list_edits: List[document.ListEdit] = collect {
+      for index in range(op_count) {
+        let counter = add_checked(start_op.value, index)?
+        let value: Str? = if actions[index] == 3 { null } else { values[index] }
+        if ! insert_flags[index] {
+          guard let element = seq_keys[index] else {
+            return Err(error.failure("invalid list element"))
+          }
+          yield document.ListEdit(
+            actor: author,
+            counter:,
+            element:,
+            value:,
+            predecessors: predecessors_by_op[index],
+          )
+        }
       }
     }
     return Ok(
       Decoded(
-        operation: InsertValues(ListEdits(object: target, inserts: list_inserts)),
+        operation: InsertValues(ListEdits(object: target, inserts: list_inserts, edits: list_edits)),
         hash: digest,
         actor: author,
         seq: sequence.value,
@@ -1239,28 +1289,98 @@ pure check_reference(id: document.Id) -> Result[Unit, Error] {
   Ok(())
 }
 
-pure seal_inserts(spec: OperationSpec, edits: ListEdits) -> Result[Sealed, Error] {
-  let {object, inserts} = edits
-  return Err(error.failure("change has no operations")) when inserts.is_empty()
-  let start_op = inserts[0].counter
-  check_counters(start_op, inserts.len())
-  check_reference(object)
-  return Err(error.failure("invalid list object")) when object.counter >= start_op
-  var used: Map[Int, Int] = {[object.actor]: 1}
-  var expected = start_op
-  for insert in inserts {
-    return Err(error.failure("unsupported multiple actors")) when insert.actor != spec.actor
-    return Err(error.failure("non-contiguous operation counters")) when insert.counter != expected
-    return Err(error.failure("write limit exceeded")) when insert.value.byte_len() > MAX_STRING_BYTES
-    if let parent = insert.after {
-      check_reference(parent)
-      # An element is newer than its list and older than what follows it.
-      return Err(error.failure("invalid list parent")) when parent.counter <= object.counter
-      return Err(error.failure("invalid list parent")) when parent.counter >= insert.counter
-      used[parent.actor] = 1
-    }
+# Put insertions and edits back into operation order, checking each of them
+# against the change that makes it.
+pure list_rows(actor: Int, edits: ListEdits) -> Result[List[Row], Error] {
+  let {object, inserts, edits: changes} = edits
+  let count = inserts.len() + changes.len()
+  return Err(error.failure("change has no operations")) when count == 0
+  var next_insert = 0
+  var next_edit = 0
+  var expected = 0
+  let rows: List[Row] = collect {
+    for _ in range(count) {
+      let inserting = next_insert < inserts.len()
+        and (next_edit >= changes.len() or inserts[next_insert].counter <= changes[next_edit].counter)
+      let {author, counter, row} = if inserting {
+        let item = inserts[next_insert]
+        next_insert += 1
+        {
+          author: item.actor,
+          counter: item.counter,
+          row: Row(element: item.after, insert: true, value: item.value, predecessors: []),
+        }
+      } else {
+        let item = changes[next_edit]
+        next_edit += 1
+        {
+          author: item.actor,
+          counter: item.counter,
+          row: Row(element: item.element, insert: false, value: item.value, predecessors: item.predecessors),
+        }
+      }
+      if expected == 0 {
+        check_counters(counter, count)
+        return Err(error.failure("invalid list object")) when object.counter >= counter
+        expected = counter
+      }
 
-    expected = expected + 1
+      return Err(error.failure("unsupported multiple actors")) when author != actor
+      return Err(error.failure("non-contiguous operation counters")) when counter != expected
+      expected += 1
+      if let value = row.value {
+        return Err(error.failure("write limit exceeded")) when value.byte_len() > MAX_STRING_BYTES
+      }
+
+      if let element = row.element {
+        check_reference(element)
+        # An element is newer than its list and older than what refers to it.
+        return Err(error.failure("invalid list element")) when element.counter <= object.counter
+        return Err(error.failure("invalid list element")) when element.counter >= counter
+      }
+
+      return Err(error.failure("missing predecessor")) when ! row.insert and row.predecessors.is_empty()
+      return Err(error.failure("predecessor limit exceeded")) when row.predecessors.len() > MAX_PREDECESSORS
+      var previous = -1
+      for predecessor in row.predecessors {
+        check_reference(predecessor)
+        return Err(error.failure("invalid predecessor")) when predecessor.counter >= counter
+        let order = predecessor.counter * 256 + predecessor.actor
+        return Err(error.failure("unsupported predecessor order")) when order <= previous
+        previous = order
+      }
+
+      yield row
+    }
+  }
+  Ok(rows)
+}
+
+pure seal_list_edits(spec: OperationSpec, edits: ListEdits) -> Result[Sealed, Error] {
+  let {object, inserts, edits: changes} = edits
+  check_reference(object)
+  let rows = list_rows(spec.actor, edits)?
+  let start_op = if inserts.is_empty() {
+    changes[0].counter
+  } else if changes.is_empty() or inserts[0].counter < changes[0].counter {
+    inserts[0].counter
+  } else {
+    changes[0].counter
+  }
+  let predecessors = [
+    predecessor
+    for row in rows
+    for predecessor in row.predecessors
+  ]
+  var used: Map[Int, Int] = {[object.actor]: 1}
+  for row in rows {
+    if let element = row.element {
+      used[element.actor] = 1
+    }
+  }
+
+  for predecessor in predecessors {
+    used[predecessor.actor] = 1
   }
 
   # The author is actor 0 and the others follow in ascending order.
@@ -1270,40 +1390,59 @@ pure seal_inserts(spec: OperationSpec, edits: ListEdits) -> Result[Sealed, Error
     indexes[other] = indexes.len()
   }
 
-  let count = inserts.len()
   let object_index = indexes.get(object.actor)?
-  let parents = [insert.after for insert in inserts]
-  let key_actors: List[Int?] = collect {
-    for parent in parents {
-      if parent == null {
-        yield null
-      } else {
-        yield indexes.get(parent.actor)?
-      }
+  var key_actors: List[Int?] = []
+  var key_counters: List[Int?] = []
+  var metas: List[Int?] = []
+  var value_parts = []
+  # Alternating run lengths, starting with operations that do not insert.
+  var insert_runs = [0]
+  var inserting = false
+  for row in rows {
+    if let element = row.element {
+      key_actors += [indexes.get(element.actor)?]
+      key_counters += [element.counter]
+    } else {
+      key_actors += [null]
+      key_counters += [0]
     }
-  }
-  let key_counters: List[Int?] = collect {
-    for parent in parents {
-      if parent == null {
-        yield 0
-      } else {
-        yield parent.counter
-      }
+
+    if let value = row.value {
+      let raw = bytes.from_text(value)
+      metas += [raw.len() * 16 + 6]
+      value_parts += [raw]
+    } else {
+      metas += [0]
     }
+
+    if row.insert != inserting {
+      inserting = row.insert
+      insert_runs += [0]
+    }
+
+    insert_runs[insert_runs.len() - 1] += 1
   }
-  let metas: List[Int?] = [insert.value.byte_len() * 16 + 6 for insert in inserts]
-  let raw_values = bytes.concat([bytes.from_text(insert.value) for insert in inserts])
+
+  let actions: List[Int?] = [if row.value == null { 3 } else { 1 } for row in rows]
+  let predecessor_counts: List[Int?] = [row.predecessors.len() for row in rows]
+  let predecessor_actors: List[Int?] = [indexes.get(predecessor.actor)? for predecessor in predecessors]
+  let predecessor_counters: List[Int?] = [predecessor.counter for predecessor in predecessors]
+  let raw_values = bytes.concat(value_parts)
+  # A column without values, or of nulls only, is left out.
   let columns: List[Column] = collect {
-    yield Column(COL_OBJ_ACTOR, encode_rle([object_index for _ in range(count)], false)?)
-    yield Column(COL_OBJ_COUNTER, encode_rle([object.counter for _ in range(count)], false)?)
-    # A column of nulls only is left out.
-    yield Column(COL_KEY_ACTOR, encode_rle(key_actors, false)?) when parents |> any . != null
+    yield Column(COL_OBJ_ACTOR, encode_rle([object_index for _ in rows], false)?)
+    yield Column(COL_OBJ_COUNTER, encode_rle([object.counter for _ in rows], false)?)
+    yield Column(COL_KEY_ACTOR, encode_rle(key_actors, false)?) when key_actors |> any . != null
     yield Column(COL_KEY_COUNTER, encode_delta(key_counters)?)
-    yield Column(COL_INSERT, bytes.concat([encode_uleb(0)?, encode_uleb(count)?]))
-    yield Column(COL_ACTION, encode_rle([1 for _ in range(count)], false)?)
+    yield Column(COL_INSERT, bytes.concat([encode_uleb(length)? for length in insert_runs]))
+    yield Column(COL_ACTION, encode_rle(actions, false)?)
     yield Column(COL_VALUE_META, encode_rle(metas, false)?)
     yield Column(COL_VALUE, raw_values) unless raw_values.is_empty()
-    yield Column(COL_PRED_COUNT, encode_rle([0 for _ in range(count)], false)?)
+    yield Column(COL_PRED_COUNT, encode_rle(predecessor_counts, false)?)
+    if ! predecessors.is_empty() {
+      yield Column(COL_PRED_ACTOR, encode_rle(predecessor_actors, false)?)
+      yield Column(COL_PRED_COUNTER, encode_delta(predecessor_counters)?)
+    }
   }
   seal(spec.actor, spec.seq, spec.timestamp, spec.dependencies, start_op, others, columns)
 }
@@ -1321,7 +1460,7 @@ pure seal_operation(spec: OperationSpec) -> Result[Sealed, Error] {
       ),
     )
     MakeList(creation) => seal_creation(spec, creation)
-    InsertValues(edits) => seal_inserts(spec, edits)
+    InsertValues(edits) => seal_list_edits(spec, edits)
   }
 }
 
@@ -1329,7 +1468,7 @@ pure seal_operation(spec: OperationSpec) -> Result[Sealed, Error] {
 ## counters must be contiguous and owned by the change's actor, and list
 ## references must be older than the operations that use them. Only import can
 ## check references and dependencies against an actual history; `create_list`
-## and `insert_at` derive all of them from a state.
+## and `edit_list` derive all of them from a state.
 export pure encode_operation(spec: OperationSpec) -> Result[Bytes, Error] {
   Ok(seal_operation(spec)?.chunk)
 }
@@ -1427,6 +1566,7 @@ export pure empty() -> State {
     lists: {},
     list_objects: {},
     list_inserts: {},
+    list_edits: {},
     heads: [],
   }
 }
@@ -1525,8 +1665,19 @@ pure check_state(state: State) -> Result[Int, Error] {
 
   used = used + state.list_objects.len()
   var inserts = 0
+  var edits = 0
   for {key, value: doc} in state.lists {
     let _ = document.list_apply_all(doc, [])?
+    for edit in doc.edits {
+      let id = f"{edit.actor}:{edit.counter}"
+      guard let owner = owners.get(id) else {
+        return invalid_state("list edits")
+      }
+      return invalid_state("list edits") when (state.list_edits.get(id) ?? "") != owner
+      return invalid_state("list edits") when state.changes.get(owner)?.key != key
+    }
+
+    edits = edits + doc.edits.len()
     for insert in doc.inserts {
       let id = f"{insert.actor}:{insert.counter}"
       guard let owner = owners.get(id) else {
@@ -1540,7 +1691,8 @@ pure check_state(state: State) -> Result[Int, Error] {
   }
 
   return invalid_state("list inserts") when inserts != state.list_inserts.len()
-  return invalid_state("unused operation") when used + inserts != owners.len()
+  return invalid_state("list edits") when edits != state.list_edits.len()
+  return invalid_state("unused operation") when used + inserts + edits != owners.len()
   Ok(highest)
 }
 
@@ -1579,12 +1731,13 @@ pure import_decoded(state: State, decoded: Decoded) -> Result[State, Error] {
   var lists = state.lists
   var list_objects = state.list_objects
   var list_inserts = state.list_inserts
+  var list_edits = state.list_edits
   match decoded.operation {
     MakeList(edit) => {
       resolved_key = edit.key
       fail "list key conflict" when edit.key in state.registers or edit.key in state.lists
       let object_key = op_key(edit.object)
-      fail "duplicate list object" when object_key in list_objects or object_key in list_inserts
+      fail "duplicate list object" when object_key in list_objects or object_key in list_inserts or object_key in list_edits
       lists[edit.key] = document.empty_list()
       list_objects[object_key] = decoded.hash
     }
@@ -1601,12 +1754,24 @@ pure import_decoded(state: State, decoded: Decoded) -> Result[State, Error] {
         }
 
         let id = f"{insert.actor}:{insert.counter}"
-        fail "duplicate list operation" when id in list_inserts or id in list_objects
+        fail "duplicate list operation" when id in list_inserts or id in list_objects or id in list_edits
         list_inserts[id] = decoded.hash
       }
 
-      fail "unrelated list parent" unless all_reachable(origins.keys(), decoded.dependencies, state)
-      lists[key] = document.list_apply_all(state.lists.get(key)?, edit.inserts)?
+      for item in edit.edits {
+        for reference in [item.element, @item.predecessors] {
+          let named = op_key(reference)
+          let origin = if named in list_inserts { list_inserts.get(named)? } else { list_edits.get(named)? }
+          origins[origin] = 1 when origin != decoded.hash
+        }
+
+        let id = f"{item.actor}:{item.counter}"
+        fail "duplicate list operation" when id in list_inserts or id in list_objects or id in list_edits
+        list_edits[id] = decoded.hash
+      }
+
+      fail "unrelated list reference" unless all_reachable(origins.keys(), decoded.dependencies, state)
+      lists[key] = document.list_apply_all(state.lists.get(key)?, edit.inserts, edit.edits)?
     }
     SetValues(edit) => {
       resolved_key = edit.key
@@ -1632,6 +1797,7 @@ pure import_decoded(state: State, decoded: Decoded) -> Result[State, Error] {
     lists: lists,
     list_objects: list_objects,
     list_inserts: list_inserts,
+    list_edits: list_edits,
     heads: [@remaining, decoded.hash] |> sort,
   })
 }
@@ -1714,6 +1880,81 @@ export pure create_list(state: State, actor: Int, key: Str, timestamp: Int) -> R
   commit(state, actor, timestamp, .MakeList(ListCreation(key:, object: document.Id(actor:, counter:))))
 }
 
+pure find_object(state: State, key: Str) -> Result[document.Id, Error] {
+  for hash in state.list_objects.values() {
+    let {actor, start_op, key: created} = state.changes.get(hash)?
+    return Ok(document.Id(actor:, counter: start_op)) when created == key
+  }
+
+  Err(error.failure("missing list"))
+}
+
+# The operations behind the current values of an element.
+pure written_by(values: List[document.ListValue]) -> List[document.Id] {
+  [document.Id(actor: item.actor, counter: item.counter) for item in values]
+}
+
+## Make one change from a sequence of insertions, updates and deletions in one
+## list. The change depends on the state's heads and takes the next operation
+## counters. As in Automerge, an update to the value an element without
+## conflicts already has makes no operation; a change with none is an error.
+export pure edit_list(
+  state: State,
+  actor: Int,
+  key: Str,
+  actions: List[ListAction],
+  timestamp: Int,
+) -> Result[LocalChange, Error] {
+  var counter = check_state(state)? + 1
+  let object = find_object(state, key)?
+  let start_op = counter
+  var doc = list(state, key)
+  var inserts: List[document.ListInsert] = []
+  var edits: List[document.ListEdit] = []
+  for action in actions {
+    let present = document.list_elements(doc)
+    var new_inserts: List[document.ListInsert] = []
+    var new_edits: List[document.ListEdit] = []
+    match action {
+      Insert(index, values) => {
+        fail "list index out of range" when index < 0 or index > present.len()
+        fail "operation limit exceeded" when values.len() > MAX_OPERATIONS
+        var after: document.Id? = null
+        after = present[index - 1].id when index > 0
+        for value in values {
+          new_inserts += [document.ListInsert(actor:, counter:, after:, value:)]
+          after = document.Id(actor:, counter:)
+          counter += 1
+        }
+      }
+      Update(index, value) => {
+        fail "list index out of range" when index < 0 or index >= present.len()
+        let {id: element, values} = present[index]
+        if values.len() > 1 or values[0].value != value {
+          let predecessors = written_by(values)
+          new_edits += [document.ListEdit(actor:, counter:, element:, value:, predecessors:)]
+          counter += 1
+        }
+      }
+      Delete(index, count) => {
+        fail "list index out of range" when index < 0 or count < 0 or index > present.len() or count > present.len() - index
+        for {id: element, values} in present[index..index + count] {
+          let predecessors = written_by(values)
+          new_edits += [document.ListEdit(actor:, counter:, element:, value: null, predecessors:)]
+          counter += 1
+        }
+      }
+    }
+
+    return Err(error.failure("operation limit exceeded")) when counter - start_op > MAX_OPERATIONS
+    doc = document.list_apply_all(doc, new_inserts, new_edits)?
+    inserts += new_inserts
+    edits += new_edits
+  }
+
+  commit(state, actor, timestamp, .InsertValues(ListEdits(object:, inserts:, edits:)))
+}
+
 ## Insert strings before the element at `index`, or at the end when `index` is
 ## the list's length. Each string follows the one before it, and the first
 ## follows the element at `index - 1`.
@@ -1725,30 +1966,5 @@ export pure insert_at(
   values: List[Str],
   timestamp: Int,
 ) -> Result[LocalChange, Error] {
-  let start_op = check_state(state)? + 1
-  return Err(error.failure("missing list")) when key not in state.lists
-  let present = document.list_order(list(state, key))
-  return Err(error.failure("list index out of range")) when index < 0 or index > present.len()
-  return Err(error.failure("operation limit exceeded")) when values.len() > MAX_OPERATIONS
-  var object: document.Id? = null
-  for hash in state.list_objects.values() {
-    let record = state.changes.get(hash)?
-    if record.key == key {
-      object = document.Id(actor: record.actor, counter: record.start_op)
-    }
-  }
-
-  guard object != null else {
-    return Err(error.failure("missing list"))
-  }
-  var after: document.Id? = null
-  after = document.Id(actor: present[index - 1].actor, counter: present[index - 1].counter) when index > 0
-  let inserts: List[document.ListInsert] = collect {
-    for i in range(values.len()) {
-      let counter = start_op + i
-      yield document.ListInsert(actor:, counter:, after:, value: values[i])
-      after = document.Id(actor:, counter:)
-    }
-  }
-  commit(state, actor, timestamp, .InsertValues(ListEdits(object:, inserts:)))
+  edit_list(state, actor, key, [.Insert(index, values)], timestamp)
 }

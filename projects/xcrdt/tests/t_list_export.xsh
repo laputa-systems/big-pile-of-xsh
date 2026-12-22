@@ -50,12 +50,93 @@ test local_list_changes_match_reference_bytes { |ctx|
   assert change.heads(tail.state) == [change.decode(after)?.hash]
 }
 
+test local_updates_and_deletions_match_reference_bytes { |ctx|
+  let create = fixture(ctx.core_dir, "list_create.bin")?
+  let left = fixture(ctx.core_dir, "list_left.bin")?
+  let right = fixture(ctx.core_dir, "list_right.bin")?
+  let update = fixture(ctx.core_dir, "list_update.bin")?
+  let delete = fixture(ctx.core_dir, "list_delete.bin")?
+  let mixed = fixture(ctx.core_dir, "list_mixed.bin")?
+  let base = change.import_changes(change.empty(), [create, left, right])?
+  assert change.edit_list(base, 8, "items", [.Update(1, "b8")], NOW)?.change == update
+  assert change.edit_list(base, 9, "items", [.Update(1, "b9"), .Delete(0, 1)], NOW)?.change == delete
+  # Both replicas updated the element 2@06. Either arrival order keeps both
+  # values, and the higher operation id is the one shown.
+  for order in [[update, delete], [delete, update], [delete, update, delete]] {
+    let state = change.import_changes(base, order)?
+    assert document.list_elements(change.list(state, "items")) == [
+      document.ListElement(
+        document.Id(actor: 6, counter: 2),
+        [
+          document.ListValue(actor: 8, counter: 4, value: "b8"),
+          document.ListValue(actor: 9, counter: 4, value: "b9"),
+        ],
+      ),
+      document.ListElement(
+        document.Id(actor: 5, counter: 2),
+        [
+          document.ListValue(actor: 5, counter: 2, value: "a1"),
+        ],
+      ),
+    ]
+    assert change.list_values(state, "items") == ["b9", "a1"]
+    let actions: List[change.ListAction] = [.Update(0, "both"), .Insert(1, ["", "new"]), .Delete(3, 1)]
+    let resolved = change.edit_list(state, 1, "items", actions, NOW)?
+    assert resolved.change == mixed
+    assert change.list_values(resolved.state, "items") == ["both", "", "new"]
+    assert change.import_change(resolved.state, mixed)? == resolved.state
+  }
+}
+
+test concurrent_update_survives_deletion {
+  let base = change.create_list(change.empty(), 1, "items", NOW)?.state
+  let shared = change.insert_at(base, 1, "items", 0, ["a", "b"], NOW)?.state
+  let update = change.edit_list(shared, 2, "items", [.Update(0, "A")], NOW)?.change
+  let delete = change.edit_list(shared, 3, "items", [.Delete(0, 2)], NOW)?
+  assert change.list_values(delete.state, "items") == []
+  assert change.list_values(change.import_changes(shared, [update, delete.change])?, "items") == ["A"]
+  assert change.list_values(change.import_change(delete.state, update)?, "items") == ["A"]
+  # A deleted element keeps its place for what was inserted after it.
+  let tail = change.insert_at(shared, 4, "items", 1, ["x"], NOW)?.change
+  assert change.list_values(change.import_change(delete.state, tail)?, "items") == ["x"]
+}
+
+test local_updates_and_deletions_check_their_arguments {
+  let base = change.create_list(change.empty(), 5, "items", NOW)?.state
+  let state = change.insert_at(base, 5, "items", 0, ["a", "b"], NOW)?.state
+  let refused: List[List[change.ListAction]] = [
+    [],
+    [.Update(0, "a")],
+    [.Update(2, "v")],
+    [.Update(-1, "v")],
+    [.Update(0, "v".repeat(4097)?)],
+    [.Delete(0, 0)],
+    [.Delete(0, 3)],
+    [.Delete(0, -1)],
+    [.Delete(-1, 1)],
+    [.Delete(2, 1)],
+    [.Delete(0, 9223372036854775807)],
+    [.Delete(0, 2), .Update(0, "v")],
+  ]
+  for actions in refused {
+    assert change.edit_list(state, 5, "items", actions, NOW) is Err(_)
+  }
+
+  assert change.edit_list(state, 5, "other", [.Delete(0, 1)], NOW) is Err(_)
+  # An update that changes nothing makes no operation, as in Automerge.
+  let same = change.edit_list(state, 5, "items", [.Update(0, "a"), .Update(1, "c")], NOW)?
+  assert change.decode(same.change)?.op_count == 1
+}
+
 test decoded_operations_encode_to_the_same_bytes { |ctx|
   let names = [
     "list_create.bin",
     "list_left.bin",
     "list_right.bin",
     "list_after.bin",
+    "list_update.bin",
+    "list_delete.bin",
+    "list_mixed.bin",
     "single_first.bin",
     "multi.bin",
     "branch_right.bin",
@@ -169,6 +250,90 @@ test encoder_rejects_records_built_wrongly {
   }
 }
 
+pure shaped(edits: change.ListEdits) -> change.OperationSpec {
+  spec(.InsertValues(edits), seq: 2, dependencies: [PARENT])
+}
+
+test encoder_rejects_edits_built_wrongly {
+  let list = document.Id(actor: 3, counter: 4)
+  let element = document.Id(actor: 3, counter: 5)
+  let own = document.Id(actor: 5, counter: 6)
+  let edit = document.ListEdit(actor: 5, counter: 7, element:, value: "v", predecessors: [element])
+  let first = item(6, element)
+  let good = change.ListEdits(object: list, inserts: [first], edits: [edit])
+  assert change.encode_operation(shaped(good)) is Ok(_)
+  assert change.encode_operation(shaped({...good, edits: [{...edit, value: null}]})) is Ok(_)
+  assert change.encode_operation(shaped({...good, edits: [{...edit, element: own, predecessors: [own]}]})) is Ok(_)
+  for bad in [
+    {...edit, counter: 6},
+    {...edit, counter: 8},
+    {...edit, actor: 6},
+    {...edit, value: "v".repeat(4097)?},
+    {...edit, element: list},
+    {...edit, element: document.Id(actor: 5, counter: 7)},
+    {...edit, element: document.Id(actor: 256, counter: 5)},
+    {...edit, predecessors: []},
+    {...edit, predecessors: [element, element]},
+    {...edit, predecessors: [own, element]},
+    {...edit, predecessors: [document.Id(actor: 5, counter: 7)]},
+    {...edit, predecessors: [document.Id(actor: -1, counter: 5)]},
+    {...edit, predecessors: [document.Id(actor:, counter: 5) for actor in range(17)]},
+  ] {
+    assert change.encode_operation(shaped({...good, edits: [bad]})) is Err(_)
+  }
+}
+
+test list_documents_built_wrongly_are_reported {
+  let element = document.Id(actor: 1, counter: 1)
+  let other = document.Id(actor: 1, counter: 2)
+  let elements = [item(1, null, actor: 1), item(2, element, actor: 1)]
+  let update = document.ListEdit(actor: 1, counter: 3, element:, value: "u", predecessors: [element])
+  let removal = document.ListEdit(actor: 2, counter: 3, element:, value: null, predecessors: [element])
+  let later = document.ListEdit(
+    actor: 1,
+    counter: 4,
+    element:,
+    value: "w",
+    predecessors: [document.Id(actor: 1, counter: 3)],
+  )
+  let good = document.ListDocument(inserts: elements, edits: [update, removal, later])
+  assert document.list_apply_all(good, elements, [later])? == good
+  assert document.list_values(good) == ["w", "v"]
+  let broken: List[List[document.ListEdit]] = [
+    [later, update],
+    [update, update],
+    [update, {...later, counter: 3}],
+    [{...update, counter: 2}],
+    [{...update, element: other}],
+    [{...update, element: document.Id(actor: 9, counter: 1)}],
+    [{...update, predecessors: []}],
+    [{...update, predecessors: [element, element]}],
+    [{...update, predecessors: [document.Id(actor: 9, counter: 1)]}],
+    [{...update, predecessors: [document.Id(actor: 1, counter: 3)]}],
+    [{...update, counter: document.MAX_COUNTER + 1}],
+    [{...update, value: "v".repeat(4097)?}],
+    # A deletion leaves nothing to replace.
+    [removal, {...later, predecessors: [document.Id(actor: 2, counter: 3)]}],
+  ]
+  for edits in broken {
+    assert document.list_apply_all(document.ListDocument(inserts: elements, edits:), []) is Err(_)
+    if edits != [update, update] {
+      # The same edit twice in one delivery is a repeat, not a broken document.
+      assert document.list_apply_all(document.ListDocument(elements), [], edits) is Err(_)
+    }
+  }
+
+  # Reading a broken document ends and shows only what has a place in it.
+  let loops = [
+    item(5, document.Id(actor: 5, counter: 6)),
+    item(6, document.Id(actor: 5, counter: 5)),
+    item(7, null, value: "kept"),
+    item(7, null, value: "repeated"),
+    item(-1, null),
+  ]
+  assert document.list_values(document.ListDocument(inserts: loops, edits: [update])) == ["kept"]
+}
+
 test exported_references_still_need_history {
   let base = change.create_list(change.empty(), 5, "items", NOW)?.state
   let {state} = change.insert_at(base, 6, "items", 0, ["a"], NOW)?
@@ -195,6 +360,8 @@ test invalid_states_are_reported {
   let first = change.insert_at(base, 6, "items", 0, ["a", "b"], NOW)?
   let scalar = change.encode_first(1, "x", "v", NOW)?
   let good = change.import_change(first.state, scalar)?
+  let edited = change.edit_list(good, 6, "items", [.Update(0, "c")], NOW)?.state
+  assert change.validate(edited)? == edited
   let next = change.insert_at(good, 5, "items", 0, ["c"], NOW)?
   assert change.validate(good)? == good
   let hash = change.decode(first.change)?.hash
@@ -226,6 +393,10 @@ test invalid_states_are_reported {
     {...good, list_objects: {["5:1"]: hash}},
     {...good, list_inserts: {}},
     {...good, list_inserts: good.list_inserts.set("6:2", absent)},
+    {...edited, list_edits: {}},
+    {...edited, list_edits: edited.list_edits.set("6:4", hash)},
+    {...edited, lists: good.lists},
+    {...good, list_edits: edited.list_edits},
     {...good, registers: {}},
     {...good, registers: good.registers.set("items", document.Document([write]))},
     {...good, registers: good.registers.set("y", document.Document([write]))},

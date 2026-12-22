@@ -119,4 +119,22 @@ for (const reversed of [false, true]) {
   assert.deepEqual(A.getHeads(replayed), A.getHeads(merged));
 }
 
-console.log("Both merge orders, causal overwrite, multi-actor conflicts, list inserts and replay matched");
+// An update keeps an element that a concurrent change deleted, and a deleted
+// element keeps its place for what was inserted after it.
+{
+  const shared = A.from({ items: [scalar("a"), scalar("b")] }, "01");
+  const update = A.change(A.clone(shared, "02"), doc => {
+    doc.items[0] = scalar("A");
+  });
+  const deletion = A.change(A.clone(shared, "03"), doc => {
+    doc.items.deleteAt(0, 2);
+  });
+  const tail = A.change(A.clone(shared, "04"), doc => {
+    doc.items.insertAt(1, scalar("x"));
+  });
+  assert.deepEqual(A.merge(A.clone(deletion), update).items.map(String), ["A"]);
+  assert.deepEqual(A.merge(A.clone(update), deletion).items.map(String), ["A"]);
+  assert.deepEqual(A.merge(A.clone(deletion), tail).items.map(String), ["x"]);
+}
+
+console.log("Both merge orders, causal overwrite, multi-actor conflicts, list edits and replay matched");

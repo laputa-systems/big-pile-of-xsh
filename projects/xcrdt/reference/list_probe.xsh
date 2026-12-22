@@ -7,25 +7,24 @@
 use change
 use document
 
+type Action = {kind: Str, index: Int, count: Int, values: List[Str]}
+
 type Step = {
   kind: Str,
   replica: Int,
   key: Str,
-  index: Int,
-  values: List[Str],
+  actions: List[Action],
   time: Int,
   changes: List[Int],
 }
 
 type Scenario = {actors: List[Int], given: List[Str], steps: List[Step]}
 
-type Entry = {counter: Int, actor: Int, value: Str}
-
-type View = {change: Str, pending: Int, heads: List[Str], lists: Map[List[List[Entry]]]}
+type View = {change: Str, pending: Int, heads: List[Str], lists: Map[List[List[document.ListValue]]]}
 
 pure view(state: change.State, made: Str, pending: Int) -> View {
-  let lists: Map[List[List[Entry]]] = {
-    key: [[Entry(counter: item.counter, actor: item.actor, value: item.value)] for item in document.list_order(doc)]
+  let lists: Map[List[List[document.ListValue]]] = {
+    key: [element.values for element in document.list_elements(doc)]
     for {key, value: doc} in state.lists
   }
   {change: made, pending: pending, heads: change.heads(state), lists: lists}
@@ -34,7 +33,19 @@ pure view(state: change.State, made: Str, pending: Int) -> View {
 pure edit(state: change.State, actor: Int, step: Step) -> Result[change.LocalChange, Error] {
   match step.kind {
     "create" => change.create_list(state, actor, step.key, step.time)
-    "insert" => change.insert_at(state, actor, step.key, step.index, step.values, step.time)
+    "edit" => {
+      let actions: List[change.ListAction] = collect {
+        for action in step.actions {
+          match action.kind {
+            "insert" => yield .Insert(action.index, action.values)
+            "update" => yield .Update(action.index, action.values[0])
+            "delete" => yield .Delete(action.index, action.count)
+            else => return Err(error.failure(f"unknown action {action.kind}"))
+          }
+        }
+      }
+      change.edit_list(state, actor, step.key, actions, step.time)
+    }
     else => Err(error.failure(f"unknown step {step.kind}"))
   }
 }
@@ -46,9 +57,13 @@ proc replay(scenario: Scenario) {
   for step in scenario.steps {
     let replica = step.replica
     if step.kind == "offer" {
-      # One change that the replica may refuse, leaving it as it was.
+      # Changes that the replica may refuse. It stays as it was either way.
       let offered = change.import_changes(states[replica], [made[i] for i in step.changes])
-      print (json.encode(view(states[replica], if offered is Ok(_) { "accepted" } else { "refused" }, 0))?)
+      if let Ok(state) = offered {
+        print (json.encode(view(state, "accepted", 0))?)
+      } else {
+        print (json.encode(view(states[replica], "refused", 0))?)
+      }
     } else if step.kind == "deliver" {
       let arriving = [@held[replica], @[made[i] for i in step.changes]]
       let delivery = change.import_unordered(states[replica], arriving)?

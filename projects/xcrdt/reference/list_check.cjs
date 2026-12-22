@@ -4,6 +4,7 @@
 //   node reference/list_check.cjs [SCENARIOS] [SEED]
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -71,7 +72,7 @@ function randomScenario() {
   const expected = [];
   const changes = [];
   const seen = actors.map(() => new Set());
-  const step = fields => ({ key: "", index: 0, values: [], time: 0, changes: [], ...fields });
+  const step = fields => ({ key: "", actions: [], time: 0, changes: [], ...fields });
   const pendingOf = replica => {
     // A change is applied once all it depends on is, so count what is held.
     const applied = new Set(A.getAllChanges(docs[replica]).map(change => A.decodeChange(change).hash));
@@ -102,6 +103,10 @@ function randomScenario() {
   }
   const all = () => [...changes.keys()];
   for (let replica = 1; replica < actors.length; replica++) deliver(replica, shuffle(all()));
+  // Half of the histories keep to short lists, where replicas often change the
+  // same element at once.
+  const narrow = below(2) === 1;
+  const near = length => below(narrow ? Math.min(2, length) : length);
   const rounds = 12 + below(24);
   for (let round = 0; round < rounds; round++) {
     const replica = below(actors.length);
@@ -112,11 +117,41 @@ function randomScenario() {
       continue;
     }
     const key = pick(keys);
-    const length = docs[replica][key].length;
-    const index = pick([0, length, below(length + 1)]);
-    const values = Array.from({ length: 1 + below(5) }, () => pick(TEXTS));
-    edit({ kind: "insert", replica, key, index, values }, doc => {
-      doc[key].insertAt(index, ...values.map(scalar));
+    // One change of one to four insertions, updates and deletions. The list
+    // is followed as plain strings to know its length and which updates
+    // Automerge drops because they change nothing.
+    const actions = [];
+    const now = [...docs[replica][key]].map((value, i) => (A.getConflicts(docs[replica][key], i) ? null : String(value)));
+    let changed = false;
+    for (let rest = 1 + below(4); rest > 0 || !changed; rest--) {
+      const kind = now.length ? pick(["insert", narrow ? "update" : "insert", "update", "update", "delete"]) : "insert";
+      if (kind === "insert") {
+        const index = pick([0, now.length, below(now.length + 1)]);
+        const values = Array.from({ length: 1 + below(narrow ? 1 : 5) }, () => pick(TEXTS));
+        actions.push({ kind, index, count: 0, values });
+        now.splice(index, 0, ...values);
+        changed = true;
+      } else if (kind === "update") {
+        const index = near(now.length);
+        const value = pick(TEXTS);
+        actions.push({ kind, index, count: 0, values: [value] });
+        if (now[index] !== value) changed = true;
+        else totals.unchanged += 1;
+        now[index] = value;
+      } else {
+        const index = near(now.length);
+        const count = 1 + below(Math.min(3, now.length - index));
+        actions.push({ kind, index, count, values: [] });
+        now.splice(index, count);
+        changed = true;
+      }
+    }
+    edit({ kind: "edit", replica, key, actions }, doc => {
+      for (const { kind, index, count, values } of actions) {
+        if (kind === "insert") doc[key].insertAt(index, ...values.map(scalar));
+        else if (kind === "update") doc[key][index] = scalar(values[0]);
+        else doc[key].deleteAt(index, count);
+      }
     });
   }
   for (const replica of actors.keys()) {
@@ -143,8 +178,9 @@ function runXsh(scenarios) {
   return result.stdout.trimEnd().split("\n").map(line => JSON.parse(line));
 }
 
+const totals = { made: 0, delivered: 0, held: 0, heads: 0, conflicts: 0, unchanged: 0 };
 const runs = Array.from({ length: count }, randomScenario);
-const totals = { made: 0, delivered: 0, held: 0, heads: 0, conflicts: 0 };
+
 
 // XSH makes the same edits. Every change has to match Automerge's byte for
 // byte, and every replica has to hold the same state, heads and conflicts
@@ -182,7 +218,7 @@ assert.equal(at, views.length);
 const imports = runs.map(run => {
   const order = run.changes.map((_, index) => index);
   const steps = shuffle([...order, ...order.slice(0, below(5))]).map(index => ({
-    kind: "deliver", replica: 0, key: "", index: 0, values: [], time: 0, changes: [index],
+    kind: "deliver", replica: 0, key: "", actions: [], time: 0, changes: [index],
   }));
   return { actors: [0], given: run.changes.map(change => change.bytes.toString("base64")), steps };
 });
@@ -204,36 +240,45 @@ const base = A.change(A.from({ items: [] }, "05"), doc => {
   doc.items.push(scalar("a"), scalar("b"), scalar("c"));
 });
 const [createBytes, pushBytes] = A.getAllChanges(base);
-const createHash = A.decodeChange(createBytes).hash;
+const creationHash = A.decodeChange(createBytes).hash;
 const pushHash = A.decodeChange(pushBytes).hash;
 const insertion = op => ({ action: "set", obj: "1@05", elemId: "4@05", insert: true, value: "v", pred: [], ...op });
 const crafted = (change, op = {}) =>
   A.encodeChange({
     actor: "06", seq: 1, startOp: 5, time: 0, message: null, deps: [pushHash], ops: [insertion(op)], ...change,
   });
+const update = { elemId: "3@05", insert: false, pred: ["3@05"] };
+const deletion = { ...update, action: "del", value: undefined };
 const offers = [
   ["control", crafted({}), true, true, true],
   ["repeated operation id", crafted({ actor: "05", seq: 3, startOp: 4 }, { elemId: "2@05" }), false, false, false],
   ["counter behind its history", crafted({ startOp: 2 }, { elemId: "_head" }), true, false, false],
-  ["own history not named", crafted({ actor: "05", seq: 3, deps: [createHash] }), true, false, false],
-  ["parent outside its history", crafted({ deps: [createHash] }, { elemId: "3@05" }), true, true, false],
+  ["own history not named", crafted({ actor: "05", seq: 3, deps: [creationHash] }), true, false, false],
+  ["parent outside its history", crafted({ deps: [creationHash] }, { elemId: "3@05" }), true, true, false],
   ["repeated dependency", crafted({ deps: [pushHash, pushHash] }), true, true, false],
   ["counter at the limit", crafted({ startOp: 2 ** 32 - 2 }), true, false, true],
   ["counter past the limit", crafted({ startOp: 2 ** 32 - 1 }), false, false, false],
   ["missing parent", crafted({}, { elemId: "9@05" }), false, false, false],
   ["parent made by the same operation", crafted({}, { elemId: "5@06" }), false, false, false],
+  ["update", crafted({}, update), true, true, true],
+  ["update with an unknown predecessor", crafted({}, { ...update, pred: ["9@05"] }), true, false, false],
+  ["update without a predecessor", crafted({}, { ...update, pred: [] }), true, true, false],
+  ["update replacing another element", crafted({}, { ...update, pred: ["2@05"] }), false, false, false],
+  ["update of a missing element", crafted({}, { ...update, elemId: "9@05", pred: ["3@05"] }), true, false, false],
+  ["deletion", crafted({}, deletion), true, true, true],
+  ["deletion without a predecessor", crafted({}, { ...deletion, pred: [] }), false, false, false],
   ["missing list", crafted({}, { obj: "9@05", elemId: "_head" }), false, false, false],
   ["insertion with a predecessor", crafted({}, { pred: ["3@05"] }), false, false, false],
   ["first change numbered 3", crafted({ seq: 3 }), false, false, false],
   ["skipped sequence", crafted({ actor: "05", seq: 4 }), false, false, false],
-  ["forked sequence", crafted({ actor: "05", seq: 2, deps: [createHash] }), false, false, false],
+  ["forked sequence", crafted({ actor: "05", seq: 2, deps: [creationHash] }), false, false, false],
 ];
 const offered = runXsh([
   {
     actors: [0],
     given: [createBytes, pushBytes, ...offers.map(([, bytes]) => bytes)].map(b => Buffer.from(b).toString("base64")),
     steps: [[0, 1], ...offers.map((_, i) => [i + 2])].map((changes, i) => ({
-      kind: i ? "offer" : "deliver", replica: 0, key: "", index: 0, values: [], time: 0, changes,
+      kind: i ? "offer" : "deliver", replica: 0, key: "", actions: [], time: 0, changes,
     })),
   },
 ]);
@@ -256,12 +301,52 @@ for (const [i, [name, bytes, taken, reloads, xsh]] of offers.entries()) {
   assert.equal(offered[i + 1].change === "accepted", xsh, `XSH taking: ${name}`);
 }
 
-// The random histories have to reach the interesting cases.
-assert.ok(totals.held > 0 && totals.heads > 0);
+// Damaged changes: one to three bytes of a valid change replaced, with the
+// checksum made right again. Whatever XSH takes, Automerge has to take too,
+// with the same result. XSH may refuse more.
+const history = ["list_create", "list_left", "list_right", "list_update", "list_delete"].map(name =>
+  fs.readFileSync(path.join(root, "fixtures", "changes", `${name}.bin`)),
+);
+const sources = ["list_mixed", "list_mixed", "list_after"].map(name =>
+  fs.readFileSync(path.join(root, "fixtures", "changes", `${name}.bin`)),
+);
+const damaged = Array.from({ length: 1500 }, () => {
+  const chunk = Buffer.from(pick(sources));
+  // The magic, checksum, type and length take the first 11 bytes at most, and
+  // the dependencies follow. Leave those alone: they would only go missing.
+  const start = 11 + 1 + 32 * chunk[chunk[9] & 128 ? 11 : 10];
+  for (let edits = 1 + below(3); edits > 0; edits--) {
+    const at = start + below(chunk.length - start);
+    chunk[at] = pick([0, 1, 2, 3, 127, 128, 255, chunk[at] ^ (1 << below(8)), (chunk[at] + 1) & 255]);
+  }
+  createHash("sha256").update(chunk.subarray(8)).digest().copy(chunk, 4, 0, 4);
+  return chunk;
+});
+const judged = runXsh([
+  {
+    actors: [0],
+    given: [...history, ...damaged].map(b => b.toString("base64")),
+    steps: [history.map((_, i) => i), ...damaged.map((_, i) => [i + history.length])].map((changes, i) => ({
+      kind: i ? "offer" : "deliver", replica: 0, key: "", actions: [], time: 0, changes,
+    })),
+  },
+]);
+let survived = 0;
+for (const [i, chunk] of damaged.entries()) {
+  const { change, pending, ...held } = judged[i + 1];
+  if (change !== "accepted") continue;
+  survived += 1;
+  const [doc] = A.applyChanges(A.applyChanges(A.init(), history)[0], [chunk]);
+  assert.deepEqual(held, { heads: view(doc).heads, lists: view(doc).lists }, `damaged change ${chunk.toString("hex")}`);
+}
+assert.ok(survived > 0 && survived < damaged.length);
+
+// A full run has to reach the interesting cases.
+if (count >= 40) assert.ok(totals.held > 0 && totals.heads > 0 && totals.conflicts > 0 && totals.unchanged > 0);
 
 console.log(
   `${count} random list histories matched Automerge 3.6.0: ${totals.made} changes byte for byte, ` +
     `${views.length} states (${totals.heads} with several heads, ${totals.conflicts} with element conflicts, ` +
     `${totals.held} with changes held back), ${totals.delivered} deliveries, both imports ` +
-    `and ${offers.length} crafted changes`,
+    `and ${offers.length} crafted changes; of ${damaged.length} damaged changes XSH took ${survived}, as Automerge did`,
 );
