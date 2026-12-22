@@ -55,24 +55,13 @@ export pure column_length(col: Column) -> Int {
   }
 }
 
-pure count_nulls(values) {
-  var count = 0
-  for v in values {
-    if v == null {
-      count += 1
-    }
-  }
-
-  count
-}
-
 ## Count nulls in a column.
 export pure column_null_count(col: Column) -> Int {
   match col {
-    I32Col(values) | I64Col(values) | Date32Col(values) | TimestampCol(values) => count_nulls(values)
-    F64Col(values) => count_nulls(values)
-    BoolCol(values) => count_nulls(values)
-    Utf8Col(values) => count_nulls(values)
+    I32Col(values) | I64Col(values) | Date32Col(values) | TimestampCol(values) => [v for v in values if v == null].len()
+    F64Col(values) => [v for v in values if v == null].len()
+    BoolCol(values) => [v for v in values if v == null].len()
+    Utf8Col(values) => [v for v in values if v == null].len()
   }
 }
 

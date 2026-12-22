@@ -1,27 +1,7 @@
 ##! Low-level little-endian integer and IEEE-754 binary64 codecs for xarrow.
 use bytes
 
-## Integer power of two.
-export pure pow2(n: Int) -> Int {
-  var result = 1
-  var i = 0
-  while i < n {
-    result = result * 2
-    i = i + 1
-  }
-
-  result
-}
-
-## Read one byte, failing when out of range.
-export pure byte_at(data: Bytes, index: Int) -> Result[Int, Error] {
-  let value = data.byte_at(index)
-  if value == null {
-    Err(error.failure("byte offset out of range"))
-  } else {
-    Ok(value)
-  }
-}
+const BIT_MASKS = [1, 2, 4, 8, 16, 32, 64, 128]
 
 ## Pack a signed 32-bit integer little-endian.
 export pure pack_int32_le(value: Int) -> Result[Bytes, Error] {
@@ -97,24 +77,23 @@ export pure unpack_float64_le(data: Bytes, offset: Int) -> Result[Float, Error] 
 
 ## Encode a validity bitmap: bit i is 1 when valid[i] is true.
 export pure encode_validity_bitmap(valid: List[Bool]) -> Result[Bytes, Error] {
-  let byte_count = (valid.len() + 7) / 8
-  var j = 0
+  var byte = 0
+  var mask = 1
   let out: List[Int] = collect {
-    while j < byte_count {
-      var byte = 0
-      var bit = 0
-      while bit < 8 {
-        let index = j * 8 + bit
-        if index < valid.len() and valid[index] {
-          byte = byte + pow2(bit)
-        }
-
-        bit = bit + 1
+    for flag in valid {
+      if flag {
+        byte += mask
       }
 
-      yield byte
-      j = j + 1
+      mask *= 2
+      if mask == 256 {
+        yield byte
+        byte = 0
+        mask = 1
+      }
     }
+
+    yield byte when mask > 1
   }
 
   bytes.from_ints(out)
@@ -129,18 +108,12 @@ export pure decode_validity_bitmap(data: Bytes, length: Int) -> Result[List[Bool
   let byte_count = (length + 7) / 8
   return Err(error.failure("validity bitmap is truncated")) when data.len() < byte_count
 
-  var i = 0
-  let out: List[Bool] = collect {
-    while i < length {
-      let byte = byte_at(data, i / 8)?
-      let bit = i % 8
-      let mask = pow2(bit)
-      yield byte.bit_and(mask) != 0
-      i = i + 1
-    }
-  }
-
-  Ok(out)
+  let flags = [
+    byte.bit_and(mask) != 0
+    for byte in data[..byte_count]
+    for mask in BIT_MASKS
+  ]
+  Ok(flags[..length])
 }
 
 ## Number of bytes needed for a validity bitmap of length elements.

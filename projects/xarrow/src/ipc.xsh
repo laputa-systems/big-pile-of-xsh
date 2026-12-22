@@ -16,7 +16,7 @@ export type BufferMeta = {offset: Int, length: Int}
 export type FieldNodeMeta = {length: Int, null_count: Int}
 
 ## A column split into Arrow buffers: validity, then value buffers (Utf8: offsets, data).
-export type ColumnBuffers = {validity: Bytes, values: List[Bytes], null_count: Int}
+export type ColumnBuffers = {validity: Bytes, values: List[Bytes]}
 
 ## The assembled body plus buffer metadata.
 export type BodyAssembly = {body: Bytes, metas: List[BufferMeta]}
@@ -229,7 +229,7 @@ export pure split_column(col: types.Column) -> Result[ColumnBuffers, Error] {
         }
       }
 
-      Ok(ColumnBuffers(validity, [bytes.concat(parts)], types.column_null_count(col)))
+      Ok(ColumnBuffers(validity, [bytes.concat(parts)]))
     }
     types.I64Col(values) | .TimestampCol(values) => {
       let validity = xcodec.encode_validity_bitmap([v != null for v in values])?
@@ -239,7 +239,7 @@ export pure split_column(col: types.Column) -> Result[ColumnBuffers, Error] {
         }
       }
 
-      Ok(ColumnBuffers(validity, [bytes.concat(parts)], types.column_null_count(col)))
+      Ok(ColumnBuffers(validity, [bytes.concat(parts)]))
     }
     types.F64Col(values) => {
       let validity = xcodec.encode_validity_bitmap([v != null for v in values])?
@@ -249,12 +249,12 @@ export pure split_column(col: types.Column) -> Result[ColumnBuffers, Error] {
         }
       }
 
-      Ok(ColumnBuffers(validity, [bytes.concat(parts)], types.column_null_count(col)))
+      Ok(ColumnBuffers(validity, [bytes.concat(parts)]))
     }
     types.BoolCol(values) => {
       let validity = xcodec.encode_validity_bitmap([v != null for v in values])?
       let packed = xcodec.encode_validity_bitmap([v ?? false for v in values])?
-      Ok(ColumnBuffers(validity, [packed], types.column_null_count(col)))
+      Ok(ColumnBuffers(validity, [packed]))
     }
     types.Utf8Col(values) => {
       let validity = xcodec.encode_validity_bitmap([v != null for v in values])?
@@ -276,7 +276,6 @@ export pure split_column(col: types.Column) -> Result[ColumnBuffers, Error] {
         ColumnBuffers(
           validity,
           [bytes.concat(offset_parts), bytes.concat(data_parts)],
-          types.column_null_count(col),
         ),
       )
     }
