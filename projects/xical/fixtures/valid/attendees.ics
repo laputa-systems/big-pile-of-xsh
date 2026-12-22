@@ -1,0 +1,18 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//xical//synthetic//EN
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:attendees-1
+SEQUENCE:0
+DTSTAMP:20240101T000000Z
+DTSTART:20240601T090000Z
+DTEND:20240601T100000Z
+SUMMARY:Attendees
+ORGANIZER;CN="Doe, Jane":mailto:jane@xical.invalid
+ATTENDEE;MEMBER="mailto:a@xical.invalid","mailto:b@xical.invalid":mailto:c@xical.invalid
+ATTENDEE;CN=John Doe;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE;RSVP=TRUE:mailto:john@xical.invalid
+ATTENDEE;CN="";CUTYPE=ROOM:mailto:room@xical.invalid
+ATTENDEE;DELEGATED-FROM="mailto:x;y@xical.invalid";CN=Größe:mailto:d@xical.invalid
+END:VEVENT
+END:VCALENDAR

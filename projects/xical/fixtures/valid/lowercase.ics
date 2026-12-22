@@ -1,0 +1,11 @@
+begin:vcalendar
+version:2.0
+prodid:-//xical//synthetic//EN
+begin:vevent
+uid:lowercase-1
+dtstamp:20240101T000000Z
+dtstart;value=date:20240101
+summary:Lowercase names
+x-mixed;X-Case=Kept:Value Kept
+end:VEVENT
+END:vcalendar

@@ -18,8 +18,8 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-2 | Integer pack rejects negatives. Unpack uses signed interpretation only at width 8 | xarrow, xgrpc, xpg, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | consumed in `867789772` |
 | FB-3 | No float pack / float→bits primitive (`unpack_float` only) | xarrow, xgrpc, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | consumed in `867789772` |
 | FB-4 | `UInt` exists. Full unsigned 64-bit wire range exceeds the `Int` result of `parse_uint` | xarrow, xgrpc, xwasm | semantic limitation | medium | — | recorded, unfiled |
-| FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | [XSH #944](https://github.com/laputa-systems/xsh/pull/944) | concat copies consumed in `763c36a8`, mutable storage still open |
-| FB-6 | [Shared listeners work, but socket waits lack multiplexing and resumable writes](../projects/xnats/FEEDBACK.md) | xnats | missing primitive | high | — | recorded, unfiled |
+| FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | [XSH #944](https://github.com/laputa-systems/xsh/pull/944) | concat copies consumed in `763c36a8`, mutable storage still open. Slices share storage. xwasm now stores in constant time on a map of eight-byte cells; its [measurements](../projects/xwasm/FEEDBACK.md) say what a byte buffer would have to beat |
+| FB-6 | [A send that times out says how much it sent only in the text of its message](../projects/xnats/FEEDBACK.md). A documented count, as a field of the timeout or a write-once method, would make resumable writes safe. Waiting on several sockets at once is still missing too | xnats | missing primitive | high | — | open on `fefd5975`. xnats resumes partial sends by reading that text and closes the connection when it does not match |
 | FB-7 | [Internal HTTP/2 client negotiation lacks public streams, trailers and server support](../projects/xgrpc/FEEDBACK.md) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
 | FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | consumed in `7c95adff2` |
@@ -36,8 +36,20 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-20 | [A call that misses the scalar call plan costs 10,000 to 17,000 instructions; a scalar-plan call costs 400](#call-and-construction-cost) | xmcp | performance | high | XSH-558, [XSH #982](https://github.com/laputa-systems/xsh/pull/982) | reduced in `fefd5975`, the 3× target is unmet |
 | FB-21 | [Constructing a record costs 12,000 instructions for three fields, 19,000 for five, and 29,000 when two of the five take defaults](#call-and-construction-cost) | xmcp | performance | medium | XSH-558, [XSH #982](https://github.com/laputa-systems/xsh/pull/982) | reduced in `fefd5975`, the 3× target is unmet |
 | FB-22 | [A `proc` called through a record field costs 1.9 times the same call by name](#call-and-construction-cost) | xmcp | performance | medium | XSH-558, [XSH #982](https://github.com/laputa-systems/xsh/pull/982) | reduced in `fefd5975`, the 3× target is unmet |
-| FB-23 | [`if let w = a.b.c { return f(a, w) }` with an optional `proc` field `c` fails at run time with `compact.indexed-build` after `xsht check` passes](#optional-proc-field-in-a-nested-if-let) | xmcp | bug | medium | XSH-559 | open, still fails on `fefd5975` |
+| FB-23 | [`if let w = a.b.c { return f(a, w) }` with an optional `proc` field `c` fails at run time with `compact.indexed-build` after `xsht check` passes](#optional-proc-field-in-a-nested-if-let) | xmcp | bug | medium | XSH-559, [XSH #995](https://github.com/laputa-systems/xsh/pull/995) | fixed on master, awaiting a release. The same test through `guard` or an early return still fails (XSH-563) |
 | FB-24 | [`xsht profile` records nothing for code that a queue-fed `par-map` runs](#profiling-a-queue-fed-par-map) | xmcp | tooling | medium | XSH-560 | consumed in `fefd5975`: the XMCP server profile now lists `perform` and what it calls |
+| FB-25 | [`Bytes.hex()` has no inverse, while `Bytes.base64()` has `Str.base64_decode()`](#reading-a-hex-digest) | xcrdt | missing primitive | medium | — | open on `fefd5975` |
+| FB-26 | [`half(4) == Ok(expected)` is a type error when the error type is an enum: `Ok` and `Err` ignore the type of the other operand, `.Variant` uses it](../projects/xgeo/FEEDBACK.md#f-02--ok-and-err-ignore-the-other-operand-of--inference-low) | xgeo, xical | inference | medium | — | open on `fefd5975` |
+| FB-27 | [Two record literal shapes lose the expected type](#record-literals-that-lose-the-expected-type): a nested list whose records differ in an optional field, and `{}` for a `Map` field in a spread. The first reports "expected List[Record], found List[Record]" | xcrdt | inference | low | — | open on `fefd5975` |
+| FB-28 | A failed `assert a == b` on two Results prints `left: Result`, `right: Result`. Records, lists and optionals print their content | xical | diagnostics | low | — | open on `fefd5975` |
+| FB-29 | `{name.upper(): 1 for name in names}` is answered with "write `set.from([])`". The fix is `[name.upper()]: 1` | xical | diagnostics | low | — | open on `fefd5975` |
+| FB-30 | [Passing a `Map` or `List` local to a function and then storing into it walks the whole collection on every store](#storing-after-a-call) | xwasm, xnats | performance | high | — | open on `fefd5975` |
+| FB-31 | A `match` on an enum value tests its arms in order, about 1,430 instructions for each arm passed over. An interpreter loop over 180 opcodes pays for it on every step | xwasm | performance | medium | — | open on `fefd5975` |
+| FB-32 | [Two list shapes pass type checking and fail in `compact.indexed-build`](#lists-the-verifier-refuses): a list literal returned as `Any`, and an empty list field inside a comprehension that a constructor takes | xwasm, XSH tests | bug | medium | — | open on `fefd5975` |
+| FB-33 | `bytes.unpack_signed` costs 15,838 instructions and 13 allocations per number, `Bytes.byte_at` 1,136 and none. A columnar decode spends about 40% of its instructions there. One call that converts a whole buffer would help more than mutable bytes | xarrow | performance | medium | — | open on `fefd5975` |
+| FB-34 | The same loop over a list costs about nine times as much when the function's parameter type is inferred: 17,500 against 1,900 instructions per item. No diagnostic says so | xarrow | performance | medium | — | open on `fefd5975` |
+| FB-35 | `range(end)` counts down when `end` is negative, so `range(-1)` yields `0`, and `range(2, 0)` yields `2, 1`. The formal cases define this, the API reference does not mention it. It caused a wrong numeric value in xpg | xpg | docs | medium | — | open on `fefd5975` |
+| FB-36 | Three diagnostics mislead: a bare `fail` arm in a bound `match` reports a missing `,` instead of asking for braces; a refused f-string over a comprehension also reports its loop name as unresolved; `lint.prefer-inferred-variant` asks for an edit that no longer parses when the variant starts a line | xpg, xgrpc | diagnostics | low | — | open on `fefd5975` |
 
 ## Release comparison on Linux arm64 musl
 
@@ -127,7 +139,7 @@ ZigZag values from the checked operations and matches all 4,096 Go
 `protowire` rows from `fixtures/words.xsh`. The two production files lost
 295 lines and gained 54. Neither change touches the range of `UInt` or
 decimal parsing. Public unsigned Protobuf values still use two words.
-Wasm memory still rebuilds an entire list on each store.
+The Wasm interpreter no longer rebuilds a list on each store. It keeps memory in 512-byte chunks and stores in constant time (one step fell from 1,050M to 5.8M instructions at one page).
 
 ## Measuring peak RSS
 
@@ -275,6 +287,81 @@ proc main() [error] {
 ## Profiling a queue-fed par-map
 
 `xsht profile --quiet fixtures/bench.xsh < requests.jsonl` on the XMCP stdio server reports only the main-thread loop (`serve`, `method:push`, `method:remove`). Every function that `perform` runs inside the queue-fed `par-map` is absent, although the profile header lists "fused par-map/reduce workers" as unobserved. A server whose work happens in a work list cannot be profiled by function. XMCP profiled a copy of its server that drains the queue sequentially instead.
+
+## Reading a hex digest
+
+Dependency hashes and lock files carry digests as hex text. The best form found reads four bytes at a time through `Int`. On `fefd5975`, x86_64, one 32-byte digest took 24 us this way, 96 us digit by digit and 1 us through `base64_decode`. Using it cut one xcrdt replay from 4.4 s to 3.1 s.
+
+```xsh
+pure unhex(text: Str) -> Result[Bytes, Error] {
+  return Err(error.failure("invalid hex")) unless rx"\A(?:[0-9a-f]{8})*\z".matches(text)
+  Ok(bytes.concat([bytes.pack_be(f"0x{text.byte_slice(i * 8, 8)}" as Int, 4)? for i in range(text.byte_len() / 8)]))
+}
+```
+
+`xsht api search:hex` lists only the encoder.
+
+## Record literals that lose the expected type
+
+```xsh
+type Edit = {value: Str?}
+let edit = Edit(value: null)
+let flat = [edit, {...edit, value: "v"}]        # accepted
+let nested = [[edit], [{...edit, value: "v"}]]  # expected List[Record], found List[Record]
+
+type State = {names: Map[Int], order: List[Int]}
+let state = State(names: {a: 1}, order: [1])
+let list = [state, {...state, order: []}]       # accepted
+let map = [state, {...state, names: {}}]        # expected names: Map[Int], found names: Record
+```
+
+Annotating the binding accepts the last one.
+
+## Storing after a call
+
+An in-place store into a `Map` or `List` local takes constant time, and so does passing it to a pure function. Alternating the two makes each store take time proportional to the whole collection, without extra allocation: 724 us against 1 us for 1,000 entries of 64 numbers on `fefd5975`, x86_64.
+
+```xsh
+pure peek(m: Map[Int, List[Int]]) -> Int { m[0][0] }
+
+pure work(entries: Int, count: Int) -> Int {
+  let row = [0 for _ in range(64)]
+  var m: Map[Int, List[Int]] = {[i]: row for i in range(entries)}
+  var total = 0
+  for i in range(count) {
+    total += peek(m)
+    m[0][1] = i
+  }
+  total
+}
+print f"{work(1000, 100)}"
+```
+
+Building a record has the same cost. `Box(blocks: box.blocks, count: box.count + 1)` walks the unchanged `blocks` list on every step: 30,000 instructions with 10 elements and 1,280,000 with 1,000. The runtime remembers that one shared value matched a parameter's type, but not the shared values inside it, so any new outer value is checked in full.
+
+## Lists the verifier refuses
+
+```xsh
+type Item = {tags: List[Int], n: Int}
+type Box = {items: List[Item]}
+pure make(ns: List[Int]) -> Box { Box(items: [{tags: [], n: n} for n in ns]) }
+print make([1]).items.len()
+```
+
+`xsht check` reports `compact.indexed-build`: "ground match expression has no subject contract". `tags: [0]` or `Item(...)` in place of the literal passes. This one reports "ground list producer has no item contract":
+
+```xsh
+enum Side { Left, Right }
+pure side(value: Side, m: Map[Int]) -> Int {
+  match value {
+    Left => return m.len()
+    Right => return 0 - m.len()
+  }
+}
+proc main() -> Result[Any] {
+  [1, 2]
+}
+```
 
 ## Producer review order
 

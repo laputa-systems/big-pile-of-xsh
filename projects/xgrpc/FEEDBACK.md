@@ -213,3 +213,26 @@ on the original pin. Return the error early and leave the success arm
 as the payload. This removes six specialized functions independently
 of the producer fix. Keep the two explicit constructors in the FB-13
 regression probe to distinguish the two cases.
+
+## F-09 — Lint asks for a variant form that the grammar rejects at a line start
+
+`lint.prefer-inferred-variant` warns on `shapes.Real(half)` as the last line of a
+function, gives no help text, and exits 1. `--fix` leaves the warning. Without the
+qualifier the line begins with `.Real`, which continues the line above, so
+`xsht check` reports `unknown method Real on Float`. The form that satisfies both
+is `(.Real(half))`, which `lint.redundant-tail-return` already suggests.
+
+```xsh
+use shapes
+
+pure halve(n: Int) -> shapes.Value {
+  let half = n.float() / 2.0
+  shapes.Real(half)
+}
+```
+
+`shapes.xsh` holds `export enum Value { Real(Float), Whole(Int) }`. Seen on
+`fefd5975`, Linux x86_64.
+
+- **Expected:** the warning names the parenthesized form and `--fix` writes it.
+- **Classification:** diagnostics, low.

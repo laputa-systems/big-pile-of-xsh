@@ -221,6 +221,7 @@ xgeo)
     test "$(wc -l < res-cells)" -eq 39409
     (cd "$project" && xsh reference/resolutions.xsh centers "$work/res-cells") > res-centers
     ./resolutions centers < res-centers
+    (cd "$project" && reference/topology.sh "$work/build" "$work/topology")
     ;;
 xical)
     source_tree "$source_sha"
@@ -270,6 +271,7 @@ xwasm)
     awk 'NF != 3 || $2 != "=>" || $3 != "i32:1" {exit 1} END {if (NR != 9) exit 1}' values
     wat2wasm "$project/reference/float_bits.wat" -o float_bits.wasm
     cmp float_bits.wasm "$project/fixtures/float_bits.wasm"
+    (cd "$project" && reference/execution.sh "$work/execution")
     (cd "$project" && xsht test tests/integers_test.xsh)
     ;;
 xpg)

@@ -22,18 +22,16 @@ export pure fb_byte(builder: FbBuilder, value: Int) -> FbBuilder {
 
 ## Append a little-endian u16.
 export pure fb_u16(builder: FbBuilder, value: Int) -> FbBuilder {
-  var b = fb_byte(builder, value % 256)
-  fb_byte(b, value / 256)
+  var b = builder
+  b.buf += [value % 256, value / 256 % 256]
+  b
 }
 
 ## Append a little-endian u32.
 export pure fb_u32(builder: FbBuilder, value: Int) -> FbBuilder {
-  var b = fb_byte(builder, value % 256)
-  var v1 = value / 256
-  b = fb_byte(b, v1 % 256)
-  var v2 = value / 65536
-  b = fb_byte(b, v2 % 256)
-  fb_byte(b, value / 16777216)
+  var b = builder
+  b.buf += [value % 256, value / 256 % 256, value / 65536 % 256, value / 16777216 % 256]
+  b
 }
 
 ## Append a little-endian i32.
@@ -43,16 +41,19 @@ export pure fb_i32(builder: FbBuilder, value: Int) -> FbBuilder {
 
 ## Append a little-endian i64.
 export pure fb_i64(builder: FbBuilder, value: Int) -> FbBuilder {
-  var b = builder
   var v = value
   var i = 0
-  while i < 8 {
-    let digit = if v >= 0 { v % 256 } else { (v + 256 * 281474976710656) % 256 }
-    b = fb_byte(b, digit)
-    v = v / 256
-    i = i + 1
+  let digits: List[Int] = collect {
+    while i < 8 {
+      let digit = if v >= 0 { v % 256 } else { (v + 256 * 281474976710656) % 256 }
+      yield digit
+      v = v / 256
+      i = i + 1
+    }
   }
 
+  var b = builder
+  b.buf += digits
   b
 }
 

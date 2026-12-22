@@ -287,3 +287,9 @@ test duplicate_fixed_singular_last_wins {
   ]
   assert message.encode(schema, decoded.values)?.hex() == "0d02000000110200000000000000"
 }
+
+# dev/oracle/typed_test.go compares the same bytes with Go and Python.
+test bool_reads_all_64_bits {
+  let decoded = message.decode(demo_schema(), bytes.from_ints([40, 128, 128, 128, 128, 16])?)?
+  assert decoded.values[0].value == .Flag(true)
+}

@@ -37,7 +37,7 @@ All findings below were reproduced against the pinned toolchain (`release-8a71ca
 ## 5. No mutable `Bytes` / no byte assignment
 
 - **Expected:** a way to patch a byte at an offset in an existing `Bytes` (FlatBuffers vtables, IPC padding).
-- **Observed:** `Bytes` has no index assignment, no `set_byte`/`write_byte` method; `bytes.zero_at` / `bytes.write_at` operate on files, not buffers. `Bytes.byte_at` returns `Int?` (null out of range), and `Bytes.slice`/`[a..b]` copy.
+- **Observed:** `Bytes` has no index assignment, no `set_byte`/`write_byte` method; `bytes.zero_at` / `bytes.write_at` operate on files, not buffers. `Bytes.byte_at` returns `Int?` (null out of range). An earlier version of this note said that `[a..b]` copies. On `fefd5975` it does not: slicing 155,000 bytes allocates 32 bytes.
 - **Repro:** L0 probe `p2` (`b[0]` fails: `indexing requires List or Record`).
 - **Classification:** feature gap, severity: medium. The FlatBuffers builder therefore accumulates `List[Int]` and converts once with `bytes.from_ints`.
 - **Workaround:** `List[Int]` builder in `src/fb.xsh`; all patching done on the list, then one conversion.
@@ -49,6 +49,46 @@ All findings below were reproduced against the pinned toolchain (`release-8a71ca
 - **Repro:** L0 probes `p2`/`p4`/`q8`.
 - **Classification:** tooling/ergonomics, severity: low (tests bind first).
 - **Workaround:** bind to a `let` before printing; no workaround needed in production code (no `print` there).
+
+## 7. Each `bytes` pack/unpack call allocates about a kilobyte
+
+- **Expected:** reading one integer out of `Bytes` costs about as much as `byte_at`, which allocates nothing.
+- **Observed:** on `fefd5975`, Linux x86_64, per call:
+
+  | Call | Allocated | Allocations | Instructions |
+  |---|---:|---:|---:|
+  | `data.byte_at(i)` | 0 | 0 | 1,136 |
+  | `bytes.unpack_signed(data, 0, 8, "little")?` | 1,136 B | 13 | 15,838 |
+  | `bytes.unpack_le(data, 8)?` | 624 B | 7 | 11,998 |
+  | `bytes.unpack_float(data, 0, "binary64", "little")?` | 1,240 B | 16 | 17,567 |
+  | `bytes.pack_signed(i, 8, "little")?` | 1,064 B | 15 | 13,502 |
+  | `bytes.pack_le(i, 8)?` | 792 B | 11 | 11,397 |
+  | `bytes.from_text("abcdefgh")` | 656 B | 8 | 9,458 |
+
+  Loop included. Decoding one integer from eight `byte_at` calls costs 19,773, so the primitive barely beats them.
+- **Repro:** `xarrow-unpack-allocations.xsh MODE COUNT`, allocation from `xsht runtime-stats --json`, instructions from callgrind, each minus a run with count 0.
+- **Classification:** performance, medium. `from_text` shows that the cost belongs to calling a module function, not to packing. Reading a table makes one such call per number, 40% of decode instructions in the [table workload](PARITY.md#table-workload). Either a cheaper call or one call that converts a whole buffer (N integers of one width) would remove it. FB-5 asks for mutable buffers; this workload needs bulk conversion more.
+
+## 8. A loop in a function with an inferred parameter costs nine times the annotated one
+
+```xsh
+pure annotated(values: List[Int?]) -> Int {
+  var count = 0
+  for v in values { if v == null { count += 1 } }
+  count
+}
+
+pure inferred(values) {
+  var count = 0
+  for v in values { if v == null { count += 1 } }
+  count
+}
+```
+
+- **Expected:** the same cost. Both are called with a `List[Int?]` whose type the checker knows.
+- **Observed:** on `fefd5975` the annotated loop costs 1,900 instructions and 32 bytes of allocation per item, the inferred one 17,500 and 1,960. No diagnostic mentions it.
+- **Repro:** `xarrow-inferred-param-loop.xsh MODE COUNT`, measured as above.
+- **Classification:** performance, medium. Sharing one helper between the four column types raised allocation from 960 MB to 2,430 MB for a 100,000-row decode. xarrow repeats the expression per type instead.
 
 ## Not deficiencies (verified working)
 

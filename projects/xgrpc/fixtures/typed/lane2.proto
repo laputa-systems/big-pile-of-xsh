@@ -1,0 +1,36 @@
+// Required fields, closed enums, a group and maps.
+syntax = "proto2";
+
+package xgrpc.lane2;
+
+enum Color {
+  option allow_alias = true;
+  RED = 0;
+  CRIMSON = 0;
+  GREEN = 1;
+  DEEP = -7;
+}
+
+message Point {
+  required sint32 x = 1;
+  required sint32 y = 2;
+  optional string label = 3;
+}
+
+message Shape {
+  required string name = 1;
+  repeated Point points = 2;
+  optional Point center = 3;
+  repeated Color colors = 4 [packed = true];
+  map<string, Color> palette = 5;
+  map<int32, Point> anchors = 6;
+  optional group Style = 7 {
+    required uint32 width = 1;
+    optional double dash = 2;
+  }
+  extensions 100 to 199;
+}
+
+extend Shape {
+  optional int32 weight = 100;
+}

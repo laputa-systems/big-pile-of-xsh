@@ -19,7 +19,7 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 | Incremental bounded parsing (split frames) | yes | done | `frame_test::incomplete_*`, `two_frames_in_one_buffer` |
 | Malformed input handling (bad size, oversized, missing CRLF) | yes | done | `frame_test::bad_size_*`, `oversized_*`, `payload_without_crlf_*`; integration test |
 | Owned connection lifecycle (EOF → drop subs) | yes | done | poll loop `remove_conn`; `drop_subs_for` |
-| Slow-consumer isolation / per-conn outbox | no (L2) | excluded | See Next gate (L2) below and `FEEDBACK.md` XNATS-7; the L1 loop can pause up to two seconds per stalled peer |
+| Slow-consumer isolation, bounded queue per peer | no (L2) | done, with one undocumented dependency | [Slow consumers](#slow-consumers); `oracle/slow_consumer_test.go` on nats-server and xnats; `outbox_test`; `integration_test::message_limit_drops_only_the_peer_that_stops_reading` |
 | Headers (HPUB/HMSG) | no (L2) | excluded | parser rejects by kind fallthrough? No: HPUB/HMSG parsed but not dispatched (documented in FEEDBACK) |
 | Auth / TLS | no (L2) | excluded | INFO advertises `auth_required:false` |
 | Reconnect / backoff | no (L2) | excluded | client is single-shot |
@@ -47,10 +47,8 @@ Notes:
   PONG. With the earlier 4 KiB buffer the check could not pass on Linux: the
   broker disconnected after two seconds, but the kernel sent the bytes it had
   queued at about 40 KB/s, past the test's deadline. The healthy subscriber received 96 ordered 128 KiB payloads while the
-  stalled connection closed after a partial stream. A send timeout may have
-  written a prefix, so the broker drops that connection and its subscriptions
-  without retrying. The synchronous loop can still pause for two seconds per
-  blocked peer. Native `clear_partial_frame_after_delivery` verifies the next
+  stalled connection closed after a partial stream. The broker runs with a
+  4 MiB limit for this check, see [Slow consumers](#slow-consumers). Native `clear_partial_frame_after_delivery` verifies the next
   publication after a multi-read payload.
 
 - Each queue selects its least recently served matching subscription, breaking
@@ -79,16 +77,74 @@ Notes:
   `-ERR unknown protocol op` and closes the connection. That is an explicit
   diagnostic, not a silent success.
 
-## Next gate (L2) — concurrent I/O and slow-consumer isolation
+## Slow consumers
 
-The L1 broker is a single-evaluator poll loop. `poll_conns` probes every
-connection with `recv(timeout: 0)` (`src/server.xsh:164-250`), and `deliver`
-walks selected targets serially with a two-second send timeout
-(`src/server.xsh:26-31,128-159`). One stalled reader can therefore pause all
-routing, PING/PONG and other clients until the timeout, then the broker closes
-that peer and drops its subscriptions without retrying. This is recorded as
-XNATS-7 in `FEEDBACK.md`; slow-consumer isolation and per-connection outboxes
-remain excluded at L1 and are the first L2 work.
+Each peer has its own queue (`src/outbox.xsh`). The broker never waits for a
+peer to read: it offers queued bytes with a zero timeout, keeps what the host
+did not take, and turns to the next peer. One turn makes at most 16 send calls
+of at most 256 KiB for one peer.
+
+| Case | nats-server | xnats |
+|---|---|---|
+| Pending bytes over `max_pending` (64 MiB default) | connection closed | same limit and default, `--max-pending`; one more send is tried first |
+| Peer takes no bytes for `write_deadline` (10 s default) | connection closed | same default, `--write-deadline-ms`; any progress restarts the clock, while nats-server times each write |
+| Pending messages | no limit | `--max-pending-messages`, 524,288 by default. A block of up to 4 MiB counts all its messages until it is out |
+| Queued bytes at the drop | discarded | discarded |
+| Publisher faster than its subscribers | delayed at 75% of the limit | not delayed |
+| Report | log line | one line on stderr |
+
+A message queued for a peer that is then dropped is lost, also for a queue
+group member. Both servers deliver at most once.
+
+`oracle/slow_consumer_test.go` runs each check against the pinned nats-server
+and against xnats with the same limits:
+
+- `TestHealthyPeersWhileOneIsStalled`: 320 messages of 64 KiB on a 6 ms
+  schedule, first without and then with a stalled peer. A plain subscriber gets
+  each message once and in order, a two-member queue group gets each once, and
+  no delivery is more than 500 ms late. The stalled peer gets an exact prefix
+  of its stream and is closed, with one report. Latency counts from the
+  scheduled time. A publisher that waits for each PONG hides the stall.
+- `TestStalledPeerThatReadsAgain`: a peer that stops below its limit and then
+  reads gets all 16,782,854 bytes in order.
+- `TestWriteDeadline`: with a one second deadline the peer is dropped, after
+  1.00 s by nats-server and 1.16 s by xnats.
+
+Latency in ms on a shared 4-core x86_64 VM, one run, so only indicative:
+
+| | p50 | p99 | max |
+|---|---:|---:|---:|
+| nats-server, one stalled peer | 1.3 | 3.9 | 4.5 |
+| xnats, no stalled peer | 2.3 | 4.1 | 4.1 |
+| xnats, one stalled peer | 2.4 | 4.1 | 7.4 |
+| xnats before the queues, one stalled peer | 1,231 | 1,984 | 2,002 |
+
+Two controls fail as they should. The broker at `44b6098`, run with
+`XNATS_SOURCE=<its server.xsh> XNATS_NO_LIMITS=1`, fails the first two checks.
+A broker changed to treat a partial send as nothing sent delivers wrong bytes
+and fails the same two.
+
+`go test -run '^$' -bench StalledPeer -benchtime=1x` publishes 16,384 messages
+of 1 KiB. With a stalled peer the xnats rate went from 3,165 to 3,048 messages
+a second between the first and the last quarter, while the queue grew past
+10 MiB. Without one it was 3,787 and 3,765. nats-server handled 268,000 to
+520,000.
+
+The dependency: `TcpConnection.send` reports how much of a timed-out send went
+out only in the text of its error, `send: sent N of M bytes`, which no document
+promises. `outbox.sent_prefix` accepts that exact wording and the exact length.
+For anything else the broker closes the connection, so a release that changes
+the text would make xnats drop peers early, not send wrong bytes.
+`outbox_test::a_timed_out_send_reports_exactly_what_the_peer_gets` would fail
+on such a release. See XNATS-7 in `FEEDBACK.md`.
+
+Not covered: TLS connections, more than one stalled peer at a time, and
+fairness among many busy publishers.
+
+## Next gate (L2) — readiness
+
+The broker still probes each connection in turn and sleeps two milliseconds
+when a round did nothing. The survey below was made before the queues existed.
 
 The latest local XSH source at `origin/master` `23549eaf` has the same
 concurrency and socket API surface as the admitted `7c95adff` pair. Existing
@@ -112,17 +168,15 @@ usable pieces are narrow:
 The next gate needs a minimal generic producer contract before any lane
 workaround: readiness over owned portable handles (no raw fds), move-only
 ownership that never crosses workers, cooperative cancellation/deadlines that
-reach paused waits, bounded backpressure with typed WouldBlock instead of an
-unbounded queue, and distinct failure paths with partial-write progress or
-resumable buffering plus deterministic close/drop cleanup. The full contract
+reach paused waits, a documented count of the bytes a timed-out send
+wrote, and distinct failure paths with deterministic close/drop cleanup. The full contract
 is in `FEEDBACK.md` under XNATS-7; no speculative API or production
 architecture change is made in this slice.
 
 `tests/concurrency_test.xsh` checks idle zero-timeout accept and receive,
 then polls for data and EOF with a two-second deadline per event. It tests shared-listener
 accepts by bounded workers and owner-driven queue ordering.
-The existing Go blocked-reader check remains the observed stalled-peer
-evidence; a timing-based native stall test is intentionally omitted.
+The stalled-peer timing is checked in Go only.
 
 ## Broker workload
 

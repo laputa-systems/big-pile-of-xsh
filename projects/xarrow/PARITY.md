@@ -4,7 +4,7 @@ Pins and hashes: `reference.lock.json`. Toolchain from the [root lock](../../sou
 
 ## Denominator (frozen at L1)
 
-In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmaps; schema + record batches; Arrow IPC **stream** writer and reader; slicing; null handling; sum/count. Explicitly excluded at L1: Parquet, dense/sparse unions, compression (LZ4/ZSTD), dictionary encoding, nested types (List/Struct), temporal/decimal/date types, Arrow **file** format, chunked-file footer, extension types, `Utf8View`/`BinaryView`, large-string (`LargeUtf8`) offsets, zero-copy/mmap.
+In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmaps; schema + record batches; Arrow IPC **stream** writer and reader; slicing; null handling; sum/count. `date32` and `timestamp` joined on 2026-12-22 as the first L2 type family. Excluded: Parquet, dense/sparse unions, compression (LZ4/ZSTD), dictionary encoding, nested types (List/Struct), `date64`, time, duration, interval and decimal types, Arrow **file** format, chunked-file footer, extension types, `Utf8View`/`BinaryView`, large-string (`LargeUtf8`) offsets, zero-copy/mmap.
 
 | # | Feature | Required? | Status | Evidence |
 |---|---------|-----------|--------|----------|
@@ -25,11 +25,13 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 | 15 | Invalid input rejection (bad continuation, truncation, node/buffer mismatch, inconsistent node lengths/null counts/buffer extents, out-of-table metadata field offsets) | yes | done | `read_stream_rejects_*`, `decode_record_batch_rejects_*`, `fb_rejects_*`, `write_rejects_invalid_batch` |
 | 16 | Cross-language stream | yes | partial | PyArrow 26.0.1 reads and validates the XSH streams, including nullable sliced multi-batch primitive streams with empty/all-null batches, multibyte UTF-8 and negative int64. XSH reads both PyArrow fixtures. Tip and arrow-rs unverified. |
 | 17 | arrow-testing corpus | L2 | deferred | Pin recorded; corpus not vendored (needs offline fetch/build decision). |
-| 18 | Parquet, unions, compression, dictionaries, nested/temporal | no | excluded | Recorded as L2+ scope, not claimed. |
+| 18 | Parquet, unions, compression, dictionaries, nested types, other temporal types | no | excluded | Recorded as L2+ scope, not claimed. |
+| 19 | `date32`; `timestamp` in s, ms, us and ns, with and without a zone | L2 | done | `tests/t_temporal.xsh`, [temporal comparison](#date32-and-timestamp) |
+| 20 | Explicit errors for types and field parameters outside the scope | yes | done | `fixtures/rejected.tsv`, `rejects_malformed_and_unsupported_streams` |
 
 ## Verification summary
 
-- `.tools/xsht check` on the lane: clean (9 files).
+- `xsht check` on the lane is clean (12 files) and all 75 tests pass.
 - Native tests include five primitive types and nullable fields in the same reference batch.
 - Independent oracle: `fixtures/verify.py` (Python stdlib only, written from the pinned `.fbs`/spec text, not from XSH code) decodes `fixtures/expected_stream.hex` and asserts schema fields, node/buffer metadata, and every body buffer byte (validity bits, int/float encodings, Utf8 offsets/data, bool/int64 extremes). `tests/t_golden.xsh` regenerates the stream with the XSH writer and compares its hex to the checked-in fixture byte-for-byte.
 - `fixtures/interop.py` checks schema and every value, then independently builds a matching batch. The 800-byte reference stream uses an EOS marker and omitted validity buffers. The native golden test compares both schema and values. This exposed an extra union table, incorrect field and alignment offsets, missing empty type vtables, unpadded metadata length and byte-wide boolean storage.
@@ -41,6 +43,46 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 ## Deficiencies found
 
 The [original findings](FEEDBACK.md) led to signed field and float conversions. The encoder and decoder now use XSH byte primitives. Bitmap decoding uses nonnegative masks.
+
+## Date32 and timestamp
+
+`fixtures/interop.py` writes `fixtures/pyarrow-temporal.stream`, six slices (one empty, one all null) of a date32 column and five timestamp columns: seconds and nanoseconds without a zone, milliseconds in `UTC`, microseconds in `America/New_York` and nanoseconds at `+05:30`. The values include both ends of each integer range. The native test checks every decoded value against literals. The oracle also has XSH read that stream and write it again, then PyArrow validates the result and compares schema and values.
+
+A value is the raw count since 1970-01-01. The zone is text that is carried unchanged; xarrow does not look it up or convert civil time. An empty zone reads as no zone, as in PyArrow, and is refused on write.
+
+`fixtures/rejected.tsv` holds 21 streams from PyArrow, eleven of them with one metadata value changed, and records whether PyArrow rejects each. XSH rejects all 21 and the native test checks each message. PyArrow accepts four of the eleven damaged ones: a timestamp unit of 4 or −1, a zone that is not UTF-8, and a null count that contradicts the bitmap. The other ten are valid Arrow that xarrow does not support.
+
+That list exposed two defects in the earlier reader. It ignored `Int.is_signed`, so a uint32 value of 4000000000 was returned as a negative number, and it ignored `FloatingPoint.precision`, so an empty float32 column was read as float64. It also failed on dictionary, float32 and compressed streams only by accident, with misleading messages. Custom metadata, extension type names included, is still dropped without an error.
+
+## Table workload
+
+`fixtures/table.xsh` builds a table of seven nullable columns (int32, int64, float64, bool, utf8, date32, timestamp) from formulas that `fixtures/interop.py` repeats. For 0, 1, 1,000, 10,000 and 100,000 rows PyArrow compares every value of the stream XSH writes and of its own stream after XSH decodes and rewrites it. From 1,000 rows it also compares the sum and non-null count of both integer columns, for the whole table and for a slice of half of it, and every value of that slice written by XSH.
+
+`sum_int64` fails on signed overflow. PyArrow's `sum` wraps. The workload stays below the limit.
+
+Measured on 2026-12-22 on a shared four-core Linux x86_64 VM with `fefd5975` and the prepared cache off. Instructions come from callgrind and include 122 million of startup. Allocation is the traffic `xsht runtime-stats` reports for `execution`, not live memory. RSS and user time come from `/usr/bin/time`; the machine was busy, so the times are indicative only. `encode` includes building the table and `decode` includes reading the file, which the `build` and `load` rows show alone. The 100,000-row stream is 4.5 MB.
+
+| `fixtures/table.xsh` | Instructions, 10,000 rows | Allocated, 10,000 | Allocated, 100,000 | Peak RSS, 100,000 | User time, 100,000 |
+|---|---:|---:|---:|---:|---:|
+| `build` | 751 M | 4 MB | 34 MB | 52 MB | 0.6 s |
+| `encode` | 3,132 M | 104 MB | 960 MB | 77 MB | 3.1 s |
+| `load` | 122 M | under 1 MB | 4 MB | 33 MB | 0.03 s |
+| `decode` | 2,705 M | 99 MB | 960 MB | 63 MB | 2.6 s |
+| `total` | 2,921 M | 100 MB | 974 MB | 63 MB | 2.9 s |
+| `slice` (half) | 4,046 M | 154 MB | 1,445 MB | 67 MB | 4.1 s |
+
+From 1,000 to 10,000 rows encoding costs 230,000 instructions per row of seven cells and decoding 252,000. Allocation grows linearly to 100,000 rows. A 100,000-row run was not counted under callgrind. The same comparison run once at 1,000,000 rows also matched. It took 181 s with an oracle copy whose row list was changed, and its largest process, XSH or Python, peaked at 471 MB. It is not part of `dev/oracle`.
+
+Where it goes, for decoding:
+
+- Every number costs one `bytes.unpack_signed` or `unpack_float` call. One call executes 15,800 or 17,600 instructions and allocates 1,136 or 1,240 bytes to return eight. A row needs about 6.5 calls, so they account for about 40% of the instructions and 750 of the 960 MB. `byte_at` costs 1,100 instructions and allocates nothing. See [finding 7](FEEDBACK.md#7-each-bytes-packunpack-call-allocates-about-a-kilobyte).
+- Bitmaps cost 160 bytes of allocation per cell, a sum 32 and a list slice 24.
+- Bytes slices do not copy: taking 155,000 bytes allocates 32. The payload is copied once, from the file into `Bytes`, and then each cell becomes a list value. That is a conversion of every cell, not a view of the buffer.
+
+Encoding packs each cell into its own `Bytes` value (13,500 instructions, 1,064 bytes for an integer), and then copies the payload four times with `bytes.concat`: column, body, message and stream. Those four copies are 18 MB of the 960 MB.
+
+Two costs were this library's own. The first version of the workload spent 5,637 M instructions on `encode` and 6,601 M on `decode` at 10,000 rows, because the bitmap codec recomputed powers of two for every bit and each column's nulls were counted twice on write. Walking the bitmap once and counting once gives the numbers above with the same bytes. FlatBuffers metadata copies its whole byte list on each append. The 936-byte stream of the seven-column table with no rows allocated 16 MB; appending words in one step left 6.7 MB.
+
 
 ## Binary64 decode comparison
 

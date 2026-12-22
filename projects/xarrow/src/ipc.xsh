@@ -6,6 +6,9 @@ use src.types
 ## The metadata version written by this implementation (V5).
 export const METADATA_VERSION = 4
 
+# Schema.fbs TimeUnit in enum order.
+const TIME_UNITS = [types.Second, types.Millisecond, types.Microsecond, types.Nanosecond]
+
 ## One Buffer metadata entry.
 export type BufferMeta = {offset: Int, length: Int}
 
@@ -13,7 +16,7 @@ export type BufferMeta = {offset: Int, length: Int}
 export type FieldNodeMeta = {length: Int, null_count: Int}
 
 ## A column split into Arrow buffers: validity, then value buffers (Utf8: offsets, data).
-export type ColumnBuffers = {validity: Bytes, values: List[Bytes], null_count: Int}
+export type ColumnBuffers = {validity: Bytes, values: List[Bytes]}
 
 ## The assembled body plus buffer metadata.
 export type BodyAssembly = {body: Bytes, metas: List[BufferMeta]}
@@ -47,14 +50,41 @@ pure build_int_type_at(builder: fbmod.FbBuilder, slot: Int, bit_width: Int) -> R
   fbmod.fb_patch(b, slot, pos)
 }
 
-pure build_float_type_at(builder: fbmod.FbBuilder, slot: Int) -> Result[fbmod.FbBuilder, Error] {
+# A type table whose only field is an int16 enum: FloatingPoint.precision, Date.unit
+# or the unit of a Timestamp without a zone.
+pure build_enum_type_at(builder: fbmod.FbBuilder, slot: Int, value: Int) -> Result[fbmod.FbBuilder, Error] {
   var b = fbmod.fb_align(builder, 4)
   let pos = b.buf.len()
   b = fbmod.fb_i32(b, -6)
-  b = fbmod.fb_i16(b, 2)
+  b = fbmod.fb_i16(b, value)
   let vt = fbmod.fb_write_vtable(b, 6, [4])
   b = fbmod.fb_set_soff(vt.builder, pos, vt.pos)
   fbmod.fb_patch(b, slot, pos)
+}
+
+pure build_timestamp_type_at(
+  builder: fbmod.FbBuilder,
+  slot: Int,
+  unit: types.TimeUnit,
+  zone: Str?,
+) -> Result[fbmod.FbBuilder, Error] {
+  let code = match unit {
+    types.Second => 0,
+    types.Millisecond => 1,
+    types.Microsecond => 2,
+    types.Nanosecond => 3,
+  }
+  return build_enum_type_at(builder, slot, code) when zone == null
+  return Err(error.failure("timestamp zone is empty; use null")) when zone == ""
+
+  var b = fbmod.fb_align(builder, 4)
+  let pos = b.buf.len()
+  b = fbmod.fb_i32(b, 0)
+  b = fbmod.fb_align(fbmod.fb_i16(b, code), 4)
+  let zone_slot = fbmod.fb_placeholder(b)
+  let vt = fbmod.fb_write_vtable(zone_slot.builder, 12, [4, 8])
+  b = fbmod.fb_set_soff(vt.builder, pos, vt.pos)
+  build_string_at(fbmod.fb_patch(b, slot, pos), zone_slot.pos, zone)
 }
 
 pure build_empty_type_at(builder: fbmod.FbBuilder, slot: Int) -> Result[fbmod.FbBuilder, Error] {
@@ -146,6 +176,8 @@ export pure build_schema_flatbuffer(fields: List[types.Field]) -> Result[Bytes, 
         types.Float64 => 3,
         types.BoolT => 6,
         types.Utf8 => 5,
+        types.Date32 => 8,
+        types.Timestamp(_, _) => 10,
       },
     )?
     b = shell.builder
@@ -153,9 +185,11 @@ export pure build_schema_flatbuffer(fields: List[types.Field]) -> Result[Bytes, 
     let type_result = match field.kind {
       types.Int32 => build_int_type_at(b, shell.type_slot, 32),
       types.Int64 => build_int_type_at(b, shell.type_slot, 64),
-      types.Float64 => build_float_type_at(b, shell.type_slot),
+      types.Float64 => build_enum_type_at(b, shell.type_slot, 2),
       types.BoolT => build_empty_type_at(b, shell.type_slot),
       types.Utf8 => build_empty_type_at(b, shell.type_slot),
+      types.Date32 => build_enum_type_at(b, shell.type_slot, 0),
+      types.Timestamp(unit, zone) => build_timestamp_type_at(b, shell.type_slot, unit, zone),
     }
     b = type_result?
     b = fbmod.fb_patch(b, field_slots[j], shell.pos)
@@ -184,118 +218,46 @@ pure repeat_int(value: Int, count: Int) -> List[Int] {
   out
 }
 
-## Validity flags for an int column.
-export pure validity_flags(values: List[Int?]) -> List[Bool] {
-  var flags = [v != null for v in values]
-  flags
-}
-
-## Validity flags for a float column.
-export pure validity_flags_float(values: List[Float?]) -> List[Bool] {
-  var flags = [v != null for v in values]
-  flags
-}
-
-## Validity flags for a bool column.
-export pure validity_flags_bool(values: List[Bool?]) -> List[Bool] {
-  var flags = [v != null for v in values]
-  flags
-}
-
-## Validity flags for a string column.
-export pure validity_flags_str(values: List[Str?]) -> List[Bool] {
-  var flags = [v != null for v in values]
-  flags
-}
-
-## Count nulls in an int column.
-export pure count_nulls_int(values: List[Int?]) -> Int {
-  var count = 0
-  for v in values {
-    if v == null {
-      count = count + 1
-    }
-  }
-
-  count
-}
-
-## Count nulls in a float column.
-export pure count_nulls_float(values: List[Float?]) -> Int {
-  var count = 0
-  for v in values {
-    if v == null {
-      count = count + 1
-    }
-  }
-
-  count
-}
-
-## Count nulls in a bool column.
-export pure count_nulls_bool(values: List[Bool?]) -> Int {
-  var count = 0
-  for v in values {
-    if v == null {
-      count = count + 1
-    }
-  }
-
-  count
-}
-
-## Count nulls in a string column.
-export pure count_nulls_str(values: List[Str?]) -> Int {
-  var count = 0
-  for v in values {
-    if v == null {
-      count = count + 1
-    }
-  }
-
-  count
-}
-
 ## Split a column into Arrow buffers.
 export pure split_column(col: types.Column) -> Result[ColumnBuffers, Error] {
   match col {
-    types.I32Col(values) => {
-      let validity = xcodec.encode_validity_bitmap(validity_flags(values))?
+    types.I32Col(values) | .Date32Col(values) => {
+      let validity = xcodec.encode_validity_bitmap([v != null for v in values])?
       let parts: List[Bytes] = collect {
         for v in values {
           yield xcodec.pack_int32_le(if v == null { 0 } else { v })?
         }
       }
 
-      Ok(ColumnBuffers(validity, [bytes.concat(parts)], count_nulls_int(values)))
+      Ok(ColumnBuffers(validity, [bytes.concat(parts)]))
     }
-    types.I64Col(values) => {
-      let validity = xcodec.encode_validity_bitmap(validity_flags(values))?
+    types.I64Col(values) | .TimestampCol(values) => {
+      let validity = xcodec.encode_validity_bitmap([v != null for v in values])?
       let parts: List[Bytes] = collect {
         for v in values {
           yield xcodec.pack_int64_le(if v == null { 0 } else { v })?
         }
       }
 
-      Ok(ColumnBuffers(validity, [bytes.concat(parts)], count_nulls_int(values)))
+      Ok(ColumnBuffers(validity, [bytes.concat(parts)]))
     }
     types.F64Col(values) => {
-      let validity = xcodec.encode_validity_bitmap(validity_flags_float(values))?
+      let validity = xcodec.encode_validity_bitmap([v != null for v in values])?
       let parts: List[Bytes] = collect {
         for v in values {
           yield xcodec.pack_float64_le(if v == null { 0.0 } else { v })?
         }
       }
 
-      Ok(ColumnBuffers(validity, [bytes.concat(parts)], count_nulls_float(values)))
+      Ok(ColumnBuffers(validity, [bytes.concat(parts)]))
     }
     types.BoolCol(values) => {
-      let validity = xcodec.encode_validity_bitmap(validity_flags_bool(values))?
+      let validity = xcodec.encode_validity_bitmap([v != null for v in values])?
       let packed = xcodec.encode_validity_bitmap([v ?? false for v in values])?
-      Ok(ColumnBuffers(validity, [packed], count_nulls_bool(values)))
+      Ok(ColumnBuffers(validity, [packed]))
     }
     types.Utf8Col(values) => {
-      let validity = xcodec.encode_validity_bitmap(validity_flags_str(values))?
+      let validity = xcodec.encode_validity_bitmap([v != null for v in values])?
       var offsets = []
       var total = 0
       var data_parts = []
@@ -314,7 +276,6 @@ export pure split_column(col: types.Column) -> Result[ColumnBuffers, Error] {
         ColumnBuffers(
           validity,
           [bytes.concat(offset_parts), bytes.concat(data_parts)],
-          count_nulls_str(values),
         ),
       )
     }
@@ -417,11 +378,60 @@ export pure write_stream(fields: List[types.Field], batches: List[types.RecordBa
   let parts: List[Bytes] = collect {
     yield write_schema_message(fields)?
     for batch in batches {
+      return Err(error.failure("batch fields do not match the stream schema")) when batch.fields != fields
+
       yield write_record_batch_message(batch)?
     }
   }
 
   Ok(bytes.concat(parts))
+}
+
+# Read a field's type. Every parameter this library cannot represent is an error, because
+# reading the values under another type would return wrong numbers without a warning.
+pure decode_type(data: Bytes, field_pos: Int) -> Result[types.TypeId, Error] {
+  guard fbmod.fb_uoffset_field(data, field_pos, 4)? == null else {
+    return Err(error.failure("dictionary-encoded fields are unsupported"))
+  }
+
+  if let children = fbmod.fb_uoffset_field(data, field_pos, 5)? {
+    return Err(error.failure("nested fields are unsupported")) when fbmod.fb_vector_len(data, children)? != 0
+  }
+
+  let type_id = fbmod.fb_u8_field(data, field_pos, 2)?
+  let table = fbmod.fb_uoffset_field(data, field_pos, 3)?
+  return Err(error.failure("field type table is missing")) when table == null
+
+  match type_id {
+    2 => {
+      return Err(error.failure("unsigned integers are unsupported")) unless fbmod.fb_bool_field(data, table, 1)
+      match fbmod.fb_i32_field(data, table, 0)? {
+        32 => Ok(types.Int32)
+        64 => Ok(types.Int64)
+        else => Err(error.failure("unsupported integer bit width"))
+      }
+    }
+    3 => {
+      return Ok(types.Float64) when fbmod.fb_i16_field(data, table, 0)? == 2
+      Err(error.failure("unsupported floating-point precision"))
+    }
+    5 => Ok(types.Utf8)
+    6 => Ok(types.BoolT)
+    8 => {
+      let slot = fbmod.fb_table_field(data, table, 0)?
+      return Err(error.failure("date64 is unsupported")) when slot == null or fbmod.fb_i16_field(data, table, 0)? == 1
+      return Ok(types.Date32) when fbmod.fb_i16_field(data, table, 0)? == 0
+      Err(error.failure("invalid date unit"))
+    }
+    10 => {
+      let code = fbmod.fb_i16_field(data, table, 0)?
+      return Err(error.failure("invalid timestamp unit")) when code < 0 or code >= TIME_UNITS.len()
+
+      let zone = fbmod.fb_string_field(data, table, 1)?
+      Ok(.Timestamp(TIME_UNITS[code], if zone == "" { null } else { zone }))
+    }
+    else => Err(error.failure("unsupported type id in schema"))
+  }
 }
 
 ## Decode a Schema FlatBuffer into fields.
@@ -435,6 +445,7 @@ export pure decode_schema_flatbuffer(data: Bytes) -> Result[List[types.Field], E
 
   let schema = fbmod.fb_uoffset_field(data, root, 2)?
   return Err(error.failure("schema table is missing")) when schema == null
+  return Err(error.failure("big-endian streams are unsupported")) when fbmod.fb_i16_field(data, schema, 0)? != 0
 
   let vector = fbmod.fb_uoffset_field(data, schema, 1)?
   return Err(error.failure("schema fields vector is missing")) when vector == null
@@ -447,28 +458,7 @@ export pure decode_schema_flatbuffer(data: Bytes) -> Result[List[types.Field], E
       let field_pos = fbmod.fb_resolve(data, slot)?
       let name = fbmod.fb_string_field(data, field_pos, 0)?
       let nullable = fbmod.fb_bool_field(data, field_pos, 1)?
-      let type_id = fbmod.fb_u8_field(data, field_pos, 2)?
-      let type_pos = fbmod.fb_uoffset_field(data, field_pos, 3)?
-      var kind: types.TypeId = types.Int32
-      if type_id == 2 {
-        let width = fbmod.fb_i32_field(data, type_pos ?? 0, 0)?
-        if width == 32 {
-          kind = types.Int32
-        } else if width == 64 {
-          kind = types.Int64
-        } else {
-          return Err(error.failure("unsupported integer bit width"))
-        }
-      } else if type_id == 3 {
-        kind = types.Float64
-      } else if type_id == 5 {
-        kind = types.Utf8
-      } else if type_id == 6 {
-        kind = types.BoolT
-      } else {
-        return Err(error.failure("unsupported type id in schema"))
-      }
-
+      let kind = decode_type(data, field_pos)?
       yield types.Field(name: name ?? "", kind:, nullable:)
       i = i + 1
     }
@@ -489,6 +479,9 @@ export pure decode_record_batch_header(data: Bytes) -> Result[DecodedHeader, Err
   let body_length = fbmod.fb_i64_field(data, root, 3)?
   let rb = fbmod.fb_uoffset_field(data, root, 2)?
   return Err(error.failure("record batch table is missing")) when rb == null
+  if fbmod.fb_uoffset_field(data, rb, 3)? != null {
+    return Err(error.failure("compressed record batches are unsupported"))
+  }
 
   let length = fbmod.fb_i64_field(data, rb, 0)?
   let nodes_vec = fbmod.fb_uoffset_field(data, rb, 1)?
@@ -790,6 +783,16 @@ export pure decode_record_batch_message(
           let data = extract_buffer(body, header.metas[cursor])?
           cursor = cursor + 1
           yield .Utf8Col(decode_utf8_column(validity, offsets, data, node.length)?)
+        }
+        types.Date32 => {
+          let values = extract_buffer(body, header.metas[cursor])?
+          cursor = cursor + 1
+          yield .Date32Col(decode_int_column(validity, values, node.length)?)
+        }
+        types.Timestamp(_, _) => {
+          let values = extract_buffer(body, header.metas[cursor])?
+          cursor = cursor + 1
+          yield .TimestampCol(decode_int64_column(validity, values, node.length)?)
         }
       }
 

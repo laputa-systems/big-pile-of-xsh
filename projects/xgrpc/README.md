@@ -1,9 +1,10 @@
 # xgrpc — gRPC and Protocol Buffers in XSH
 
-Native protobuf wire codec (L1 vertical slice), a bounded
-FileDescriptorProto metadata decoder, gRPC length-prefixed message framing
-and HTTP/2 frame-header helpers. No HTTP/2 state machine, no full schema
-parsing or `.proto` parsing, no code generation, no RPC runtime yet — see
+Native protobuf wire codec, typed messages driven by a `protoc` descriptor
+set, a bounded FileDescriptorProto metadata decoder, gRPC length-prefixed message framing
+and HTTP/2 frame-header helpers. No HTTP/2 state machine, no `.proto`
+parsing, no code generation and no RPC runtime. This is not a gRPC
+implementation — see
 `PARITY.md` for the frozen denominator and explicit gaps.
 
 ## Layout
@@ -14,6 +15,11 @@ parsing or `.proto` parsing, no code generation, no RPC runtime yet — see
   all scalar kinds, nested (as opaque payloads), repeated/packed (varint
   and fixed-width), enums, unknown-field preservation, last-value scalar
   decoding and opaque nested message merging.
+- `src/xgrpc/schema.xsh` — loads a FileDescriptorSet: messages, fields, maps,
+  oneofs, enums, and service and method metadata, with type names resolved.
+- `src/xgrpc/typed.xsh` — decodes, merges, builds and encodes typed messages
+  of a loaded set.
+- `src/xgrpc/show.xsh` — compact text of a typed message.
 - `src/xgrpc/descriptor.xsh` — bounded FileDescriptorProto decoder using
   the message codec: file name/package/syntax, top-level message names and
   their field definitions (name, number, label, type, type_name). Nested
@@ -21,7 +27,7 @@ parsing or `.proto` parsing, no code generation, no RPC runtime yet — see
   oneof, source info and Editions are rejected explicitly.
 - `src/xgrpc/frame.xsh` — gRPC message framing (1-byte flag + 4-byte
   big-endian length) and HTTP/2 9-byte frame headers.
-- `tests/` — 53 tests: golden vectors from the Go protobuf oracle,
+- `tests/` — 67 tests: typed messages against Go goldens, golden vectors from the Go protobuf oracle,
   descriptorpb FileDescriptorProto goldens, roundtrips, packed/unpacked
   equivalence, packed fixed-width goldens and malformed lengths, IEEE
   binary32/binary64 boundary and rounding regressions, negative cases, and
@@ -39,6 +45,29 @@ cd projects/xgrpc
 xsht check .
 xsht test
 ```
+
+## Typed messages
+
+```sh
+protoc --include_imports --descriptor_set_out=shapes.binpb shapes.proto
+```
+
+```xsh
+use xgrpc.message
+use xgrpc.schema
+use xgrpc.typed
+
+let pool = schema.load(p"shapes.binpb".read_bytes()?)?
+var point = typed.empty(pool, "xgrpc.lane2.Point")?
+point = typed.with_field(pool, point, "x", .Scalar(.Number(3)))?
+point = typed.with_field(pool, point, "y", .Scalar(.Number(-4)))?
+let data = typed.encode(pool, point)?
+let again = typed.decode(pool, "xgrpc.lane2.Point", data)?
+```
+
+`protoc` is a development tool here. At run time only the descriptor set is
+needed. `decode`, `merge` and `encode` take limits, by default 4 MiB and 100
+nested levels.
 
 ## Design notes
 
@@ -58,11 +87,11 @@ xsht test
 
 ## Status
 
-Initial slice implemented: wire codec + schema codec + bounded
-FileDescriptorProto decoder + framing helpers.
-Deferred (explicitly unsupported, see PARITY.md): full descriptor/schema
-coverage (nested messages, enums, services, options, Editions), `.proto`
-parsing and code generation, maps, oneof, presence, well-known types,
-HTTP/2 transport (current XSH exposure audit in FEEDBACK.md F-01),
+Implemented: wire codec, flat schema codec, typed messages for proto2 and
+proto3 descriptor sets, FileDescriptorProto metadata decoder and framing
+helpers.
+Not supported (see PARITY.md): Editions, extension values as typed fields,
+MessageSet, default values, JSON and text formats, `.proto` parsing and code
+generation, conversions for well-known types, HTTP/2 transport (current XSH exposure audit in FEEDBACK.md F-01),
 metadata/status/trailers, TLS, compression, deadlines/cancellation, and any
 RPC client/server.

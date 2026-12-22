@@ -19,7 +19,8 @@ import (
 func TestOfficialClient(t *testing.T) {
  ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
  defer cancel()
- cmd := exec.CommandContext(ctx, "xsh", "../src/server.xsh", "serve", "127.0.0.1", "0")
+ // The limit is below what checkBlockedReader publishes, so that peer has to be dropped.
+ cmd := exec.CommandContext(ctx, "xsh", "../src/server.xsh", "serve", "127.0.0.1", "0", "--max-pending=4194304")
  stdout, err := cmd.StdoutPipe()
  if err != nil { t.Fatal(err) }
  if err = cmd.Start(); err != nil { t.Fatal(err) }
