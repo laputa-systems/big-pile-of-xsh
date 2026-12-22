@@ -17,7 +17,7 @@ export const MAX_PAYLOAD = 1048576
 export const MAX_TOKENS = 8
 
 ## Parse failure for one header line or payload header.
-export error FrameError = TooLong | BadToken(message: Str) | BadSize(message: Str)
+export error FrameError = TooLong | TooBig | BadToken(message: Str) | BadSize(message: Str)
 
 ## One parsed header (no payload yet, or payload already attached).
 export type Frame = {kind: Str, tokens: List[Str], payload: Bytes, consumed: Int}
@@ -31,19 +31,57 @@ export pure split_line(buf: Bytes) -> Frame? {
   {kind: "", tokens: [], payload: b"", consumed: at}
 }
 
-## Parses one header line (without CRLF) into tokens.
+## Parses a size as nats-server does: one to nine decimal digits, with leading
+## zeros allowed. Anything else gives -1.
+export pure parse_size(token: Str) -> Int {
+  let length = token.byte_len()
+  return -1 when length < 1 or length > 9
+  var i = 0
+  var value = 0
+  while i < length {
+    let code = token.byte_at(i) ?? -1
+    return -1 when code < 48 or code > 57
+    value = value * 10 + (code - 48)
+    i = i + 1
+  }
+
+  value
+}
+
+## Parses one header line (without CRLF) into tokens. The operation may be in
+## any case and `kind` has it in upper case. CONNECT, INFO and -ERR have one
+## argument, the rest of the line, and none when nothing follows.
 export pure parse_header(line: Bytes) -> Result[Frame, FrameError] {
   fail .TooLong() when line.len() > MAX_HEADER
   fail .BadToken("empty header line") when line.is_empty()
+  fail .BadToken("header starts with a space") when line.byte_at(0) == 32 or line.byte_at(0) == 9
   let text = if let Ok(t) = line.utf8() { t } else { "" }
   fail .BadToken("header is not valid UTF-8") when text.is_empty()
 
-  let tokens = [token for token in text.split(" ") if ! token.is_empty()]
+  let tokens = [token for token in text.replace("\t", with: " ").split(" ") if ! token.is_empty()]
+  let kind = tokens[0].upper()
+  if kind == "CONNECT" or kind == "INFO" or kind == "-ERR" {
+    # The rest is JSON or a message, which may hold spaces, so it stays whole.
+    let rest = line[tokens[0].byte_len()..].utf8() ?? ""
+    return Ok(
+      {
+        kind: kind,
+        tokens: if rest.trim().is_empty() {
+          [kind]
+        } else {
+          [kind, rest.trim()]
+        },
+        payload: b"",
+        consumed: line.len() + 2,
+      },
+    )
+  }
+
   if tokens.is_empty() or tokens.len() > MAX_TOKENS {
     fail .BadToken("header token count out of range")
   }
 
-  Ok({kind: tokens[0], tokens: tokens, payload: b"", consumed: line.len() + 2})
+  Ok({kind: kind, tokens: tokens, payload: b"", consumed: line.len() + 2})
 }
 
 # Parses one frame from `buf`. Returns null when more bytes are needed,
@@ -65,13 +103,9 @@ export pure parse_frame(buf: Bytes) -> Result[Frame?, FrameError] {
         fail .BadToken("PUB/MSG header needs subject and size")
       }
 
-      let size = if let Ok(n) = header.tokens[-1].parse_int_decimal() {
-        n
-      } else {
-        -1
-      }
+      let size = parse_size(header.tokens[-1])
       fail .BadSize("non-decimal payload size") when size < 0
-      fail .BadSize("payload size out of bounds") when size > MAX_PAYLOAD
+      fail .TooBig() when size > MAX_PAYLOAD
 
       return Ok(null) when rest.len() < size + 2
       let tail = rest[size..]

@@ -126,6 +126,29 @@ test split_needs_complete_crlf {
   }
 }
 
+test free_text_after_the_operation_stays_whole {
+  let parsed = frame.parse_frame(b"connect  {\"a\": 1, \"b c\":  2} \r\nPING\r\n")?
+  let fr = parsed ?? {kind: "", tokens: [], payload: b"", consumed: 0}
+  assert fr.kind == "CONNECT"
+  assert fr.tokens == ["CONNECT", "{\"a\": 1, \"b c\":  2}"]
+  assert fr.consumed == 31
+  for line in [b"CONNECT\r\n", b"CONNECT  \t\r\n"] {
+    let bare = frame.parse_frame(line)? ?? {kind: "", tokens: [], payload: b"", consumed: 0}
+    assert bare.tokens == ["CONNECT"]
+  }
+}
+
+test sizes_follow_parse_size {
+  assert frame.parse_size("0") == 0
+  assert frame.parse_size("007") == 7
+  assert frame.parse_size("999999999") == 999999999
+  for token in ["", "0000000001", "+1", "-1", "1_0", "1.0", "0x1", " 1", "١"] {
+    assert frame.parse_size(token) == -1, token
+  }
+
+  assert frame.parse_frame(b"PUB a 1048577\r\n") is Err(.TooBig)
+}
+
 # Without these two limits a peer could make a buffer grow for ever.
 test an_incomplete_frame_has_a_bounded_length {
   let line = b"A".repeat(frame.MAX_HEADER)?

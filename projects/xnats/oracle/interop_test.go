@@ -241,7 +241,7 @@ func checkBlockedReader(t *testing.T, c *nats.Conn, port int) {
  if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "INFO ") {
   t.Fatalf("unexpected greeting %q: %v", line, err)
  }
- if _, err := io.WriteString(slow, "CONNECT {}\r\nSUB bulk 1\r\nPING\r\n"); err != nil { t.Fatal(err) }
+ if _, err := io.WriteString(slow, "CONNECT {\"verbose\":false}\r\nSUB bulk 1\r\nPING\r\n"); err != nil { t.Fatal(err) }
  if line, err := reader.ReadString('\n'); err != nil || line != "PONG\r\n" {
   t.Fatalf("subscription barrier %q: %v", line, err)
  }
