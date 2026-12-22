@@ -27,12 +27,14 @@ implementation — see
   oneof, source info and Editions are rejected explicitly.
 - `src/xgrpc/frame.xsh` — gRPC message framing (1-byte flag + 4-byte
   big-endian length) and HTTP/2 9-byte frame headers.
-- `tests/` — 73 tests: typed messages against Go goldens, golden vectors from the Go protobuf oracle,
+- `tests/` — 74 tests: typed messages against Go goldens, golden vectors from the Go protobuf oracle,
   descriptorpb FileDescriptorProto goldens, roundtrips, packed/unpacked
   equivalence, packed fixed-width goldens and malformed lengths, IEEE
   binary32/binary64 boundary and rounding regressions, negative cases, and
   `tests/http2_exposure.xsh` (HTTP/1.1 head parser rejects the HTTP/2
   client preface and a binary SETTINGS frame header; see FEEDBACK.md F-01).
+- `fixtures/conformance.xsh` — testee for upstream's conformance protocol,
+  Protobuf payloads only. PARITY.md has the results and says which runner was used.
 - `reference.lock.json` — pins and golden-oracle provenance.
 - `PARITY.md` — parity ledger. `FEEDBACK.md` — XSH deficiencies found.
 
@@ -87,10 +89,10 @@ nested levels.
 
 ## Status
 
-Implemented: wire codec, flat schema codec, typed messages for proto2 and
-proto3 descriptor sets, FileDescriptorProto metadata decoder and framing
+Implemented: wire codec, flat schema codec, typed messages for proto2,
+proto3 and edition 2023 descriptor sets, a conformance testee, FileDescriptorProto metadata decoder and framing
 helpers.
-Not supported (see PARITY.md): Editions, extension values as typed fields,
+Not supported (see PARITY.md): editions other than 2023, extension values as typed fields,
 MessageSet, default values, JSON and text formats, `.proto` parsing and code
 generation, conversions for well-known types, HTTP/2 transport (current XSH exposure audit in FEEDBACK.md F-01),
 metadata/status/trailers, TLS, compression, deadlines/cancellation, and any

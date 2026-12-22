@@ -216,6 +216,7 @@ pure read_tag(data: Bytes) -> Result[Tag, TypedError] {
   let number = tag.hi * 536870912 + tag.lo / 8
   let wire_type = tag.lo % 8
   fail .Wire(error: .BadFieldNumber(number:)) when number < 1 or number > 536870911
+  fail .Wire(error: .TooLong()) when tag.size > wire.MAX_TAG_BYTES
   fail .Wire(error: .BadWireType(wire: wire_type)) when wire_type > 5
   Ok(Tag(number:, wire: wire_type, size: tag.size))
 }
