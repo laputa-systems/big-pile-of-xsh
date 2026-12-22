@@ -26,7 +26,7 @@ The rolling divisor removed 51,009 power calculations per corpus. On a busy M5 M
 
 `geo.great_circle_distance_rads`, `_km` and `_m` implement the haversine formula with the same clamping and WGS84 authalic Earth radius (`6371.007180918475` km) as H3. `cell.lat_lng_to_cell(g, resolution)` supports resolutions 0 through 15: it chooses the closest of the 20 icosahedron face centers, projects into face hex2d coordinates scaled by the square root of seven per resolution (rotated for odd resolutions), rounds to IJK, walks up the aperture-7 hierarchy to the base cell lattice, and looks up the base cell and its rotation. Pentagons use H3's rotation that skips the deleted subsequence and its clockwise-offset faces. `CellError.UnsupportedResolution` rejects resolutions below 0 or above 15; `CellError.InvalidLatLng` rejects nonfinite coordinates. `cell.cell_to_lat_lng` accepts a valid ID at any resolution: it walks the digits down from the base cell's home face and IJK position, corrects overage onto the adjacent face (with the pentagon leading-digit rules), and projects back to latitude and longitude. Invalid IDs return `CellError.Invalid`.
 
-Not implemented: `cellToBoundary`, vertices, parent and child traversal, neighborhoods and distances between cells, polygon coverage, and batch interfaces. A million-point geometry workload remains unmeasured.
+Not implemented: `cellToBoundary`, vertices, neighborhoods and distances between cells, polygon coverage, and batch interfaces. A million-point geometry workload remains unmeasured.
 
 The geometry tables in `src/cell.xsh` are derived data from the pinned H3 source: face centers and class-II axis azimuths from `faceijk.c`, the face-IJK-to-base-cell table with its rotation counts from `baseCells.c`, the pentagon clockwise-offset faces and the base-cell home face-IJK positions (as encoded indices rather than expected coordinates) from `baseCells.c`, and the face-neighbor translations and rotations from `faceijk.c`. The table extraction is a one-time transcription checked by the corpus below; no generator ships. The algorithms follow `faceijk.c`, `h3Index.c`, `coordijk.h`, `vec3d.h`, `latLng.c` and `constants.h`, whose hashes are recorded in `reference.lock.json`. No H3 source or expected center table is in the production path.
 
@@ -84,6 +84,26 @@ xsh reference/resolutions.xsh centers "$TMPDIR/cells" > "$TMPDIR/centers"
 `centers` takes 39,409 cells and compares each center with `cellToLatLng` within 1e-12 rad and requires `latLngToCell` on the native center to return the same cell. The cells are every cell at resolutions 0, 1 and 2 (122, 842, 5,882), every pentagon at all 16 resolutions (192), every pentagon descendant at resolutions 3 and 4, and the cells containing every fourth corpus point at each resolution. The checker prints the counts: 122, 842, 5,882, 3,788 and 24,368 cells at resolutions 0 through 4, and 395 to 412 at each of 5 through 15, 192 of them pentagons. Every center matched with 0 difference in both coordinates (worst observed 0 rad), and every roundtrip was exact. Native `tests/resolution_test.xsh` embeds 40 point-resolution vectors (resolutions 1, 5, 10 and 15) and 12 pentagon centers from the oracle, then checks that every cell through resolution 2, every pentagon at every resolution and every pentagon descendant through resolution 3 roundtrips through its own center.
 
 The native run took 5.6 s of CPU for the 27,152 encodes and 4.4 s for the 39,409 centers on a loaded 32-thread host (about 4,900 and 9,000 conversions per second including startup), with 28 MB and 33 MB peak RSS. Decoding is unchanged by the extension. Five interleaved base/new pairs of the 103,168-ID decode workload (`reference/inspect.xsh` with `cell.xsh` at `b838496` against this change, load average 2.2 to 2.4, outputs identical to the C reference) measured median CPU of 0.97 s and 0.99 s, with pair ratios of 1.04, 0.98, 0.97, 0.99 and 0.99, so no change beyond noise. Median peak RSS rose from 36.1 to 37.8 MB for the larger module, and the 3,968-ID run from 25.8 to 27.0 MB at 0.04 s of CPU either way. The existing resolution-0 comparisons (225 and 65,160 points, 122 centers, 3,968 decode IDs) still match unchanged, and the base-cell center worst difference fell from 4.4e-16 rad to 0 after the vector normalization copied H3's reciprocal multiply.
+
+## Hierarchy
+
+`src/hierarchy.xsh` implements `cellToParent`, `cellToChildren`, `cellToChildrenSize`, `cellToCenterChild`, `cellToChildPos` and `childPosToCell`. With the built H3 directory as `$h3`, run from this lane:
+
+```sh
+CC=musl-gcc reference/topology.sh "$h3" "$TMPDIR/topology"
+```
+
+It compiles `reference/hierarchy.c` against H3, writes a query file, answers it once with H3 and once with `reference/hierarchy.xsh`, and requires both outputs to be byte-identical. On x86_64 Linux with `fefd5975` and `musl-gcc` all 3,178,980 rows matched:
+
+- 9,213 IDs, each at the 18 resolutions -1 through 16 for the parent, children count, center child and child position. The IDs are all 122 base cells, all 192 pentagons, every direct child of every pentagon above resolution 15, 244 seeded random valid cells per resolution (two on each base cell, some with leading zeros so that pentagon descendants occur at depth), each of those with one random bit flipped, and 11 hand-picked invalid patterns: zero, all ones, the high bit, base cells 122 and 127, a deleted pentagon direction, unused digits in use and a directed edge.
+- 2,911 child lists holding 3,086,030 children in order: every base cell down to resolution 3, every pentagon three levels down, one pentagon and one hexagon six levels down, one hexagon seven levels down (823,543 cells) and random cells one and two levels down.
+- 80,826 child positions, including -1, the first, the last, the count itself and the 64-bit extremes, for every resolution from the parent to 15.
+
+**Errors.** H3 checks the resolution argument first and never checks the cell, so 75,689 of these answers are ones where H3 returned success for an invalid cell. The comparison applies one rule: a resolution error H3 reports comes first, then `invalid` where `isValidCell` is false, then the H3 result. Two native answers have no H3 error behind them. `cellToChildren` returns success and writes nothing for an unusable resolution, where the native function returns the error of `cellToChildrenSize`. Lists over 1,000,000 cells return `TooManyCells`; in H3 the caller allocates.
+
+**Negative control.** Removing the pentagon check from the child loop makes `cmp` stop at line 2,276 of the output.
+
+The native side took 18 s of CPU and 155 MB peak RSS for the whole file on a shared 4-core VM; it includes printing 70 MB and holding one list of 823,543 cells. H3 took 0.8 s. The goldens in `tests/hierarchy_test.xsh` are copied from the H3 output of this run.
 
 ### The reference libm
 

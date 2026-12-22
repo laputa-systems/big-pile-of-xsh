@@ -4,8 +4,15 @@
 # Copyright 2016-2023, 2026 Uber Technologies, Inc. Apache-2.0, see LICENSE-H3 and NOTICE-H3.
 use geo
 
-## Invalid cell index, components, coordinate or resolution.
-export enum CellError { Invalid, UnsupportedResolution, InvalidLatLng }
+## Invalid cell index, components, coordinate, resolution, child position or result size.
+export enum CellError {
+    Invalid,
+    UnsupportedResolution,
+    InvalidLatLng,
+    ResolutionMismatch,
+    InvalidPosition,
+    TooManyCells,
+}
 
 ## Decoded resolution, base cell and active digits.
 export type Cell = {resolution: Int, base: Int, digits: List[Int]}
@@ -706,6 +713,12 @@ export pure decode(id: Int) -> Result[Cell, CellError] {
 
   return Err(Invalid) when id % place != place - 1
   Ok(Cell(resolution:, base:, digits:))
+}
+
+## Whether a valid cell is one of the twelve pentagons of its resolution.
+export pure is_pentagon(id: Int) -> Result[Bool, CellError] {
+  let c = decode(id)?
+  Ok(pentagon_base(c.base) and leading_digit(c.digits) == 0)
 }
 
 pure vec3_normalize(x: Float, y: Float, z: Float) -> Vec3 {
