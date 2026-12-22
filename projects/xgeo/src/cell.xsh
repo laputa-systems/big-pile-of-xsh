@@ -1,11 +1,19 @@
 ##! H3 cell index encoding, decoding and conversion between coordinates and cells at resolutions 0-15.
 
-# Modified from H3 faceijk.c, baseCells.c, coordijk.h, constants.h and vec3d.h.
+# Modified from H3 faceijk.c, vec2d.c, baseCells.c, coordijk.h, constants.h and vec3d.h.
 # Copyright 2016-2023, 2026 Uber Technologies, Inc. Apache-2.0, see LICENSE-H3 and NOTICE-H3.
 use geo
 
-## Invalid cell index, components, coordinate or resolution.
-export enum CellError { Invalid, UnsupportedResolution, InvalidLatLng }
+## Invalid cell index, components, coordinate, resolution, child position, grid distance or result size.
+export enum CellError {
+    Invalid,
+    UnsupportedResolution,
+    InvalidLatLng,
+    ResolutionMismatch,
+    InvalidPosition,
+    InvalidDistance,
+    TooManyCells,
+}
 
 ## Decoded resolution, base cell and active digits.
 export type Cell = {resolution: Int, base: Int, digits: List[Int]}
@@ -19,6 +27,8 @@ const RES0_U_GNOMONIC = 0.38196601125010500003
 const M_SQRT7 = 2.6457513110645905905016157536392604257102
 const M_RSQRT7 = 0.37796447300922722721451653623418006081576
 const M_AP7_ROT_RADS = 0.333473172251832115336090755351601070065900389
+const M_ONETHIRD = 0.333333333333333333333333333333333333333
+const FLT_EPSILON = 0.00000011920928955078125
 const MAX_RESOLUTION = 15
 
 # Icosahedron face centers and the class-II axis azimuth per face, derived from
@@ -411,6 +421,12 @@ const PENTAGON_CW_OFFSETS = [
 const DIGIT_ROTATE_CCW = [0, 5, 3, 1, 6, 4, 2]
 const DIGIT_ROTATE_CW = [0, 3, 6, 2, 5, 1, 4]
 
+# Cell vertices around an origin-centered cell, counterclockwise from the i axis,
+# on the aperture 3 substrate grid that holds them. Pentagons use the first five.
+# Derived from vertsCII and vertsCIII in faceijk.c.
+const VERTICES_CLASS_II = [[2, 1, 0], [1, 2, 0], [0, 2, 1], [0, 1, 2], [1, 0, 2], [2, 0, 1]]
+const VERTICES_CLASS_III = [[5, 4, 0], [1, 5, 0], [0, 5, 4], [0, 1, 5], [4, 0, 5], [5, 0, 1]]
+
 type Ijk = {i: Int, j: Int, k: Int}
 
 type FaceIjk = {face: Int, c: Ijk}
@@ -419,7 +435,11 @@ type Vec3 = {x: Float, y: Float, z: Float}
 
 type Basis = {north: Vec3, east: Vec3}
 
-type Overage = {fijk: FaceIjk, over: Bool}
+type Vec2 = {x: Float, y: Float}
+
+# `over` says the address moved to the interior of another face, `edge` that it lies on
+# a face edge. H3 calls these NEW_FACE and FACE_EDGE.
+type Overage = {fijk: FaceIjk, over: Bool, edge: Bool}
 
 type FaceIjkDistance = {face: Int, sqd: Float}
 
@@ -498,6 +518,14 @@ pure down_ap7(c: Ijk) -> Ijk {
 
 pure down_ap7r(c: Ijk) -> Ijk {
   ijk_normalize(3 * c.i + c.k, c.i + 3 * c.j, c.j + 3 * c.k)
+}
+
+pure down_ap3(c: Ijk) -> Ijk {
+  ijk_normalize(2 * c.i + c.j, 2 * c.j + c.k, c.i + 2 * c.k)
+}
+
+pure down_ap3r(c: Ijk) -> Ijk {
+  ijk_normalize(2 * c.i + c.k, c.i + 2 * c.j, c.j + 2 * c.k)
 }
 
 # H3 divides by seven in floating point and rounds half away from zero. A
@@ -614,16 +642,23 @@ pure hex2d_to_ijk(vx: Float, vy: Float) -> Ijk {
   ijk_normalize(i, j, 0)
 }
 
-pure pentagon_base(base: Int) -> Bool {
+## Whether a base cell is a pentagon.
+export pure pentagon_base(base: Int) -> Bool {
   base in [4, 14, 24, 38, 49, 58, 63, 72, 83, 97, 107, 117]
 }
 
-pure cw_offset_face(base: Int, face: Int) -> Bool {
+## Whether a pentagon base cell is entered clockwise from a face.
+export pure cw_offset_face(base: Int, face: Int) -> Bool {
   for row in PENTAGON_CW_OFFSETS {
     return row[1] == face or row[2] == face when row[0] == base
   }
 
   false
+}
+
+## The icosahedron face that holds a base cell's center.
+export pure home_face(base: Int) -> Int {
+  BASE_CELL_HOME[base] / 27
 }
 
 pure leading_digit(digits: List[Int]) -> Int {
@@ -634,15 +669,16 @@ pure leading_digit(digits: List[Int]) -> Int {
   0
 }
 
-pure rotate_digits(digits: List[Int], clockwise: Bool) -> List[Int] {
+## Rotate active digits 60 degrees about the center of a hexagon.
+export pure rotate_digits(digits: List[Int], clockwise: Bool) -> List[Int] {
   return [DIGIT_ROTATE_CW[digit] for digit in digits] when clockwise
   [DIGIT_ROTATE_CCW[digit] for digit in digits]
 }
 
-# Rotate about a pentagon center, escaping the deleted leading-one subsequence
-# exactly as H3 does: the whole index is rotated again after the first nonzero
-# digit lands on the k axis, and the digits after it are rotated a second time.
-pure rotate_pentagon_digits(digits: List[Int], clockwise: Bool) -> List[Int] {
+## Rotate about a pentagon center, escaping the deleted leading-one subsequence
+## exactly as H3 does: the whole index is rotated again after the first nonzero
+## digit lands on the k axis, and the digits after it are rotated a second time.
+export pure rotate_pentagon_digits(digits: List[Int], clockwise: Bool) -> List[Int] {
   var h = digits
   var found = false
   for r in range(h.len()) {
@@ -706,6 +742,12 @@ export pure decode(id: Int) -> Result[Cell, CellError] {
 
   return Err(Invalid) when id % place != place - 1
   Ok(Cell(resolution:, base:, digits:))
+}
+
+## Whether a valid cell is one of the twelve pentagons of its resolution.
+export pure is_pentagon(id: Int) -> Result[Bool, CellError] {
+  let c = decode(id)?
+  Ok(pentagon_base(c.base) and leading_digit(c.digits) == 0)
 }
 
 pure vec3_normalize(x: Float, y: Float, z: Float) -> Vec3 {
@@ -823,10 +865,14 @@ pure face_ijk_to_cell(f: FaceIjk, res: Int) -> Result[Cell, CellError] {
   Ok(Cell(resolution: res, base:, digits:))
 }
 
-pure adjust_overage(f: FaceIjk, res: Int, pent_leading4: Bool) -> Overage {
-  let max_dim = 2 * pow7(res / 2)
+# `unit` is 1 on the cell grid and 3 on the substrate grid of cell vertices. Only a
+# substrate address can lie on a face edge.
+pure adjust_overage(f: FaceIjk, res: Int, pent_leading4: Bool, unit: Int) -> Overage {
+  let scale = pow7(res / 2) * unit
+  let max_dim = 2 * scale
   var ijk = f.c
-  return Overage(f, false) when ijk.i + ijk.j + ijk.k <= max_dim
+  let sum = ijk.i + ijk.j + ijk.k
+  return Overage(fijk: f, over: false, edge: unit == 3 and sum == max_dim) when sum <= max_dim
 
   var quadrant = 0
   if ijk.k > 0 {
@@ -846,9 +892,9 @@ pure adjust_overage(f: FaceIjk, res: Int, pent_leading4: Bool) -> Overage {
     ijk = ijk_rotate_ccw(ijk)
   }
 
-  let scale = pow7(res / 2)
   let moved = ijk_normalize(ijk.i + orient[1] * scale, ijk.j + orient[2] * scale, ijk.k + orient[3] * scale)
-  Overage(FaceIjk(orient[0], moved), true)
+  let edge = unit == 3 and moved.i + moved.j + moved.k == max_dim
+  Overage(fijk: FaceIjk(orient[0], moved), over: ! edge, edge:)
 }
 
 pure cell_to_face_ijk(c: Cell) -> FaceIjk {
@@ -885,11 +931,11 @@ pure cell_to_face_ijk(c: Cell) -> FaceIjk {
     adjusted_res = res + 1
   }
 
-  var result = adjust_overage(FaceIjk(face:, c: cur), adjusted_res, pentagon and leading_digit(digits) == 4)
+  var result = adjust_overage(FaceIjk(face:, c: cur), adjusted_res, pentagon and leading_digit(digits) == 4, 1)
   if result.over {
     if pentagon {
       loop {
-        let next = adjust_overage(result.fijk, adjusted_res, false)
+        let next = adjust_overage(result.fijk, adjusted_res, false, 1)
         break when ! next.over
         result = next
       }
@@ -903,26 +949,32 @@ pure cell_to_face_ijk(c: Cell) -> FaceIjk {
   result.fijk
 }
 
-pure face_ijk_to_vec3(f: FaceIjk, res: Int) -> Vec3 {
-  let i = f.c.i - f.c.k
-  let j = f.c.j - f.c.k
-  let vx = i.float() - 0.5 * j.float()
-  let vy = j.float() * M_SQRT3_2
-  var r = (vx * vx + vy * vy).sqrt()
-  return face_center(f.face) when r < EPSILON
+pure ijk_to_hex2d(c: Ijk) -> Vec2 {
+  let i = c.i - c.k
+  let j = c.j - c.k
+  Vec2(x: i.float() - 0.5 * j.float(), y: j.float() * M_SQRT3_2)
+}
 
-  var theta = vy.atan2(vx)
+pure hex2d_to_vec3(v: Vec2, face: Int, res: Int, substrate: Bool) -> Vec3 {
+  var r = (v.x * v.x + v.y * v.y).sqrt()
+  let center = face_center(face)
+  return center when r < EPSILON
+
+  var theta = v.y.atan2(v.x)
   for _ in range(res) {
     r = r * M_RSQRT7
   }
 
+  if substrate {
+    r = r * M_ONETHIRD
+  }
+
   r = (r * RES0_U_GNOMONIC).atan()
-  if res % 2 == 1 {
+  if ! substrate and res % 2 == 1 {
     theta = pos_angle_rads(theta + M_AP7_ROT_RADS)
   }
 
-  theta = pos_angle_rads(FACE_AXIS_AZ[f.face] - theta)
-  let center = face_center(f.face)
+  theta = pos_angle_rads(FACE_AXIS_AZ[face] - theta)
   let basis = tangent_basis(center)
   let ct = theta.cos()
   let st = theta.sin()
@@ -937,7 +989,146 @@ pure face_ijk_to_vec3(f: FaceIjk, res: Int) -> Vec3 {
 ## Convert a valid H3 cell index at any resolution to the coordinate at its center.
 export pure cell_to_lat_lng(id: Int) -> Result[geo.LatLng, CellError] {
   let c = decode(id)?
-  Ok(vec3_to_lat_lng(face_ijk_to_vec3(cell_to_face_ijk(c), c.resolution)))
+  let home = cell_to_face_ijk(c)
+  Ok(vec3_to_lat_lng(hex2d_to_vec3(ijk_to_hex2d(home.c), home.face, c.resolution, false)))
+}
+
+# The quadrant of `face` that borders `neighbor`: 0 for ij, 1 for ki, 2 for jk. H3
+# also falls back to ki, for faces that are not neighbors.
+pure neighbor_quadrant(face: Int, neighbor: Int) -> Int {
+  return 0 when FACE_NEIGHBORS[face * 3][0] == neighbor
+  return 2 when FACE_NEIGHBORS[face * 3 + 2][0] == neighbor
+  1
+}
+
+# Where the segment from `p0` to `p1` meets the edge of a face in a quadrant.
+pure face_edge_intersection(p0: Vec2, p1: Vec2, quadrant: Int, res: Int) -> Vec2 {
+  let max_dim = (2 * pow7(res / 2)).float()
+  let corner0 = Vec2(x: 3.0 * max_dim, y: 0.0)
+  let corner1 = Vec2(x: -1.5 * max_dim, y: 3.0 * M_SQRT3_2 * max_dim)
+  let corner2 = Vec2(x: -1.5 * max_dim, y: -3.0 * M_SQRT3_2 * max_dim)
+  var p2 = corner2
+  var p3 = corner0
+  if quadrant == 0 {
+    p2 = corner0
+    p3 = corner1
+  } else if quadrant == 2 {
+    p2 = corner1
+    p3 = corner2
+  }
+
+  let s1x = p1.x - p0.x
+  let s1y = p1.y - p0.y
+  let s2x = p3.x - p2.x
+  let s2y = p3.y - p2.y
+  let t = (s2x * (p0.y - p2.y) - s2y * (p0.x - p2.x)) / (-s2x * s1y + s1x * s2y)
+  Vec2(x: p0.x + t * s1x, y: p0.y + t * s1y)
+}
+
+pure almost_equal(a: Vec2, b: Vec2) -> Bool {
+  (a.x - b.x).abs() < FLT_EPSILON and (a.y - b.y).abs() < FLT_EPSILON
+}
+
+# Vertex addresses of a cell on the substrate grid, all relative to the cell's own face.
+pure substrate_vertices(home: Ijk, res: Int, count: Int) -> List[Ijk] {
+  var center = down_ap3r(down_ap3(home))
+  var offsets = VERTICES_CLASS_II
+  if res % 2 == 1 {
+    center = down_ap7r(center)
+    offsets = VERTICES_CLASS_III
+  }
+
+  [ijk_normalize(center.i + offsets[v][0], center.j + offsets[v][1], center.k + offsets[v][2]) for v in range(count)]
+}
+
+pure substrate_point(v: Vec2, face: Int, res: Int) -> geo.LatLng {
+  vec3_to_lat_lng(hex2d_to_vec3(v, face, res, true))
+}
+
+pure hexagon_boundary(home: FaceIjk, res: Int) -> List[geo.LatLng] {
+  let class_iii = res % 2 == 1
+  let adjusted_res = res + res % 2
+  let vertices = substrate_vertices(home.c, res, 6)
+  var last_face = -1
+  var last_edge = false
+  collect {
+    # One extra step finds a crossing on the last side.
+    for step in range(7) {
+      let vertex = vertices[step % 6]
+      let moved = adjust_overage(FaceIjk(home.face, vertex), adjusted_res, false, 3)
+      let face = moved.fijk.face
+      if class_iii and step > 0 and face != last_face and ! last_edge {
+        # The side crosses to another icosahedron face, which bends it at the face edge.
+        let from = ijk_to_hex2d(vertices[step - 1])
+        let to = ijk_to_hex2d(vertex)
+        var other = last_face
+        if last_face == home.face {
+          other = face
+        }
+
+        let crossing = face_edge_intersection(from, to, neighbor_quadrant(home.face, other), adjusted_res)
+        if ! almost_equal(from, crossing) and ! almost_equal(to, crossing) {
+          yield substrate_point(crossing, home.face, adjusted_res)
+        }
+      }
+
+      yield substrate_point(ijk_to_hex2d(moved.fijk.c), face, adjusted_res) when step < 6
+
+      last_face = face
+      last_edge = moved.edge
+    }
+  }
+}
+
+pure pentagon_boundary(home: FaceIjk, res: Int) -> List[geo.LatLng] {
+  let class_iii = res % 2 == 1
+  let adjusted_res = res + res % 2
+  let vertices = substrate_vertices(home.c, res, 5)
+  var last = home
+  collect {
+    for step in range(6) {
+      var moved = adjust_overage(FaceIjk(home.face, vertices[step % 5]), adjusted_res, false, 3)
+      while moved.over {
+        moved = adjust_overage(moved.fijk, adjusted_res, false, 3)
+      }
+
+      let vertex = moved.fijk
+      if class_iii and step > 0 {
+        # Every side of a class III pentagon crosses an icosahedron edge. Bring this
+        # vertex onto the face of the last one and cut the side there.
+        let orient = FACE_NEIGHBORS[vertex.face * 3 + neighbor_quadrant(vertex.face, last.face)]
+        var c = vertex.c
+        for _ in range(orient[4]) {
+          c = ijk_rotate_ccw(c)
+        }
+
+        let scale = pow7(adjusted_res / 2) * 3
+        c = ijk_normalize(c.i + orient[1] * scale, c.j + orient[2] * scale, c.k + orient[3] * scale)
+        let face = orient[0]
+        let crossing = face_edge_intersection(
+          ijk_to_hex2d(last.c),
+          ijk_to_hex2d(c),
+          neighbor_quadrant(face, vertex.face),
+          adjusted_res,
+        )
+        yield substrate_point(crossing, face, adjusted_res)
+      }
+
+      yield substrate_point(ijk_to_hex2d(vertex.c), vertex.face, adjusted_res) when step < 5
+
+      last = vertex
+    }
+  }
+}
+
+## The vertices of a valid H3 cell in radians, counterclockwise and without repeating the
+## first, in H3's order. A side of an odd-resolution cell that crosses an icosahedron edge
+## has an extra vertex there, so a boundary holds 5 to 10 vertices.
+export pure cell_to_boundary(id: Int) -> Result[List[geo.LatLng], CellError] {
+  let c = decode(id)?
+  let home = cell_to_face_ijk(c)
+  return Ok(pentagon_boundary(home, c.resolution)) when is_pentagon(id)
+  Ok(hexagon_boundary(home, c.resolution))
 }
 
 ## Convert a radian coordinate to its containing H3 cell index at a resolution from 0 through 15.

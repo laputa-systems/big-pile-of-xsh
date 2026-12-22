@@ -28,3 +28,34 @@ Closed. Fixed in [XSH #968](https://github.com/laputa-systems/xsh/pull/968) (`Fl
   resolutions 0 through 15 and 491,152 of 491,152 on the larger corpus, with no
   excused row. Other platforms' libm may differ by the one ulp that #969 allows;
   no such row has been observed, and the comparison has run only on this host.
+
+## F-02 — `Ok` and `Err` ignore the other operand of `==` (inference, low)
+
+Open, on `fefd5975` (x86_64 Linux musl). The other operand of `==` gives an expected type
+to `.Variant`, but not to `Ok(value)` or `Err(.Variant)`.
+
+```xsh
+enum Fault { Bad }
+
+pure half(n: Int) -> Result[Int, Fault] {
+  fail .Bad when n % 2 == 1
+  Ok(n / 2)
+}
+
+let expected = 2
+print f"{half(4) == Ok(expected)}"
+```
+
+- **Expected:** prints `true`.
+- **Observed:** `check.type-mismatch: expected Result[Int, Fault], found Result[Int, Error]`.
+  `half(3) == Err(.Bad)` fails with `check.inferred-variant`.
+- **Need:** a test cannot compare a fallible function with a computed value directly.
+  `half(4) is Ok(expected)` is rejected by design because patterns do not bind names, and
+  `half(4)?` cannot propagate `Fault` from a `test`. `tests/hierarchy_test.xsh` uses
+  `(half(4) ?? -1) == expected`. An annotated local also works.
+
+## F-03 — `xsht fmt` wraps enum variants at four spaces (tooling, low)
+
+Open, on `fefd5975`. An enum too long for one line is wrapped with four spaces, while records,
+calls, lists and blocks use two. `CellError` in `src/cell.xsh` shows it. The enums in the XSH
+repository's own `showcase` look the same, so this may be intended.
