@@ -55,6 +55,14 @@ cli main encode(rows: Int, output: Path) [fs, error] {
   output.write(ipc.write_stream(batch.fields, [batch])?)
 }
 
+## Encode ROWS, decode them and sum the integer columns of all of them and of the middle half.
+cli main round(rows: Int) [error] {
+  let batch = build_table(rows)
+  let decoded = first_batch(ipc.write_stream(batch.fields, [batch])?)?
+  print (describe(decoded)?)
+  print (describe(types.slice_batch(decoded, rows / 4, rows / 2)?)?)
+}
+
 ## Read the file without decoding it.
 cli main load(input: Path) [fs, error] {
   print f"{input.read_bytes()?.len()}"

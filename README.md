@@ -56,10 +56,11 @@ all three supported platforms.
 
 Run `dev/check performance` for five trials at two sizes of H3
 decoding and three sizes of Arrow, Protobuf and PostgreSQL wire conversion
-and Wasm module re-encoding, plus the [XMCP workloads](#xmcp-workloads). Use
+and Wasm module re-encoding, the lane workloads below and the
+[XMCP workloads](#xmcp-workloads). Use
 `dev/bench /absolute/path/to/runner` to alternate the locked interpreter with
-another executable accepting the same script and arguments. `--only codecs` or
-`--only xmcp` before the runner selects one part. Every trial checks the full output digest.
+another executable accepting the same script and arguments. `--only codecs`,
+`--only lanes` or `--only xmcp` before the runner selects one part. Every trial checks the full output digest.
 Divide rows by elapsed seconds for throughput. CPU and peak RSS include
 startup and output. Short runs can fall below the timer resolution.
 `python3.14 dev/encode_reference.py xarrow 1` prints 64 independent wire rows.
@@ -72,6 +73,20 @@ and verified message bursts. The codec benchmarks use `jaq` to report allocation
 and bytes by phase from a separate, output-checked `xsht runtime-stats`
 run on the pinned interpreter. Its timing is excluded. The optional
 runner and NATS benchmark report no allocation counts.
+
+### Lane workloads
+
+[`dev/workloads`](dev/workloads) lists two sizes of one representative job per lane, with
+the digest of its output. `dev/oracle LANE` takes each digest from the reference again.
+
+| Lane | Work | Expected output from |
+| --- | --- | --- |
+| Arrow | Encode a seven-column table, decode it, sum it and a slice | Python integers |
+| CRDT | Edit a list on three replicas, deliver every change backwards | Python list |
+| H3 | Rings within three steps of each cell | H3 C library |
+| iCalendar | Read a zone, expand daily, weekly and monthly rules in it | Python `zoneinfo` |
+| NATS | Parse PUB frames, route them to plain and queue subscribers, frame the MSGs | Python |
+| Wasm | Store, copy and sum 64-bit words, some across a word boundary | WABT `wasm-interp` |
 
 ### XMCP workloads
 

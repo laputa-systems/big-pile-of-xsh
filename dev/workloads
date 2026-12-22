@@ -1,0 +1,14 @@
+# Lane workloads that dev/bench times and dev/oracle checks against each reference.
+# lane script command input rows sha256-of-output
+xarrow fixtures/table.xsh round 1024 1024 112be7706fcf9d8207d35cb772b86df1ca01b1b3410b8f210f16d359baeb9326
+xarrow fixtures/table.xsh round 16384 16384 c99bdd6a49724d7d643e242b8e5f08c351b3aac80c5712c833908ff4aec5e7e0
+xcrdt fixtures/replay.xsh - 32 32 026170a5a584e5ab2bb81f51309277214f5a587acb529426680856b1b78662dd
+xcrdt fixtures/replay.xsh - 128 128 71edd5e4f068ed28f431ff8ab6489883a6970e6253c03d7a2518de188882ccd9
+xgeo reference/grid.xsh check 256 256 2e56a9a276d22a1fd687a7ca45bbf7c7e965eea838cdb87af6bc325f02405a1b
+xgeo reference/grid.xsh check 1920 1920 1110edb3a6e346ee40cee516e97f0ec38f072b53cddb23b26b65c5693522a1bc
+xical fixtures/recur.xsh - 128 272 5642b632e070d5e83170e724bc911345d8cc348509fb96aa7a730e7daa702977
+xical fixtures/recur.xsh - 1024 2176 5f874f8279ed6a4171ff6384c0b8abb1a2f8d8f5da9179a631d07c3cd03fa09a
+xnats fixtures/route.xsh - 256 256 f0e3129c7d51127c84ec57ac2759feddaa1cf8165ce3401797f068f72190f7d0
+xnats fixtures/route.xsh - 4096 4096 09116d2084ba5e477032702406dd6425cadf61378fab1e67279fd2a5f27ea90c
+xwasm fixtures/memory_work.xsh - fixtures/work-256.wasm 256 a534a691d6f18fa901d5664a989e17e9775cd5b43e984bba39bea5502353a333
+xwasm fixtures/memory_work.xsh - fixtures/work-4096.wasm 4096 a47db36d8300fced725f4b614c1bd6ded376bfee869f6be4059a63f45e31bd94
