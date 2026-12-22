@@ -1,6 +1,5 @@
-#include <ical.h>
-#include <stdio.h>
-#include <string.h>
+#include "calendar.c"
+#include "zones.c"
 
 int main(void) {
     const char *cases[] = {
@@ -43,5 +42,15 @@ int main(void) {
 
     printf("libical matched %zu serialized content lines and rejected %zu malformed cases\n",
            sizeof(cases) / sizeof(cases[0]), sizeof(rejected) / sizeof(rejected[0]));
+
+    /* dev/oracle compiles this file by its absolute path, project/reference/check.c. */
+    char project[] = __FILE__;
+    for (int levels = 0; levels < 2; ++levels) {
+        char *slash = strrchr(project, '/');
+        if (!slash) return 1;
+        *slash = 0;
+    }
+    compare_calendars(project);
+    compare_zones(project);
     return 0;
 }

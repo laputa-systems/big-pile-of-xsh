@@ -115,3 +115,27 @@ test reject_oversized_and_preserve_raw_api {
   let expected: Result[content.ContentLine, lines.LineError] = Ok({name: "DESCRIPTION", value: raw})
   assert content.parse("DESCRIPTION:" + raw) == expected
 }
+
+test name_and_value_characters_match_the_grammar {
+  for code in range(128) {
+    let character = bytes.from_ints([code])?.utf8()?
+    let letter = (code >= 65 and code <= 90) or (code >= 97 and code <= 122)
+    assert content.valid_name(character) == (letter or (code >= 48 and code <= 57) or code == 45)
+    assert content.valid_value(character) == (code == 9 or (code >= 32 and code != 127))
+  }
+
+  assert ! content.valid_name("")
+  assert content.valid_value("")
+  assert ! content.valid_name("é")
+  assert content.valid_value("é")
+}
+
+test parameters_are_written_with_the_quotes_they_need {
+  let line = content.ParameterizedLine(
+    name: "ATTENDEE",
+    parameters: [{name: "CN", values: ["Doe, Jane"]}, {name: "MEMBER", values: ["a:b", "plain", ""]}],
+    value: "mailto:jane@xical.invalid",
+  )
+  let expected = "ATTENDEE;CN=\"Doe, Jane\";MEMBER=\"a:b\",plain,\"\":mailto:jane@xical.invalid\r\n"
+  assert (content.serialize_parameterized(line) ?? "") == expected
+}

@@ -2,24 +2,92 @@
 
 The initial denominator is RFC 5545 content lines and VCALENDAR/VEVENT with
 parameters, TEXT escapes, UTC/date-only/floating values and finite recurrence;
-named zones and tzdata are required in I2. Nothing here qualifies I0 or I1.
+named zones and tzdata are required in I2. The I1 parse and emit row and part of the
+I2 zone row have external evidence below; I0, I2 to I4 and a tzdata release remain
+open.
 
 | Requirement | Status and evidence |
 | --- | --- |
-| CRLF unfolding and 75-octet UTF-8 folding | Native tests cover a continuation, a multibyte boundary and bare newline rejection. UTF-8 folding comparison remains open. |
+| CRLF unfolding and 75-octet UTF-8 folding | Unfolding works on octets, so a fold inside a UTF-8 character is read. Every emitted physical line of the valid fixtures is at most 75 octets, and libical reads the emitted files as it reads the originals. libical folds at other places, so folded bytes are not compared. |
 | Parameter-free content name/value | Native test uses SUMMARY from RFC 5545 section 3.6.1; raw values retain colons and escapes. Names accept ASCII letters, digits and hyphens. |
-| Bounded parameters and TEXT escapes | Additive `parse_parameterized` parses semicolon-separated parameters with comma-separated values, unquotes quoted values, treats quoted `;`, `:` and `,` as data, and rejects malformed syntax with `InvalidLine`. `decode_text` decodes RFC 5545 `\\`, `\,`, `\;`, `\n` and `\N` and rejects other escapes. The original raw `parse`/`serialize` API is unchanged. Limit: no parameter serialization, RFC 6868 caret decoding or value-type validation. |
-| VCALENDAR/VEVENT structure, dates and recurrence | VCALENDAR/VEVENT export, temporal property parsing, RDATE/EXDATE, VTIMEZONE parsing, named zones and tzdata remain not implemented. Additive `timezone` and `recurrence` modules implement explicit-transition timezone resolution and bounded timezone-aware daily, weekly and monthly expansion: required COUNT, INTERVAL, daily/weekly BYDAY with WKST=MO, leap days including 2000 and the nonleap 2100 century boundary, DST gaps (offset before the gap), DST folds (first occurrence) and explicit rejects for unsupported or unsynchronized rules. Monthly expansion skips impossible dates such as the 31st in short months and February 29 in nonleap years without counting them toward COUNT, per RFC 5545 section 3.3.10, and rejects monthly BYDAY with `UnsupportedRule`. |
-| libical differential and timezone fixtures | Pinned libical matched 11 serialized content-line cases, including quoted delimiters, multivalued and empty parameters and TEXT escapes, and rejected 5 malformed cases. It also matched 18 synthetic VTIMEZONE recurrence cases with 67 occurrences, including 9 monthly cases covering a 31st, a 30th, nonleap February 29, leap-day intervals across 2024-2032 and the 2096-2104 century boundary, monthly intervals and DST gap/fold transitions. No tzdata baseline selected. |
-| Bounded resources and performance | Content inputs over 1 MiB are rejected by framing, parsing, parameter parsing and TEXT decoding. Recurrence rejects rule text over 1024 bytes, more than 64 timezone transitions, and COUNT or INTERVAL over 1024, and requires COUNT for a finite result. Monthly expansion bounds scanning by COUNT and the civil year range. No measured CPU, memory, scaling or independent baseline. |
+| Bounded parameters and TEXT escapes | Additive `parse_parameterized` parses semicolon-separated parameters with comma-separated values, unquotes quoted values, treats quoted `;`, `:` and `,` as data, and rejects malformed syntax with `InvalidLine`. `decode_text` decodes RFC 5545 `\\`, `\,`, `\;`, `\n` and `\N` and rejects other escapes. The original raw `parse`/`serialize` API is unchanged. `serialize_parameterized` quotes a parameter value only where needed. Limit: no RFC 6868 caret decoding. |
+| VCALENDAR and VEVENT parse and emit | `calendar.parse`, `event`, `emit` and `event_component`. The 14 files in `fixtures/valid` cover DATE, floating, UTC and TZID starts, DTEND, DURATION and neither, METHOD without DTSTART, lowercase names, attendee parameters, TEXT escapes, folds, and unknown properties, parameters and nested components. The 100 files in `fixtures/invalid`, five of them unsupported instead of invalid, are each refused with the error named in `verdicts.txt`. |
+| Named zones from VTIMEZONE | `zones.resolve`, `instant`, `local`, `event_end` and `event_instants` for yearly rules, UNTIL, COUNT, RDATE and single onsets, in windows of at most 31 years. No tzdata release is pinned, so this does not qualify any real zone. |
+| Recurrence | RRULE in a VEVENT is kept but not expanded; RDATE, EXDATE and RECURRENCE-ID sets are not implemented. Additive `timezone` and `recurrence` modules implement explicit-transition timezone resolution and bounded timezone-aware daily, weekly and monthly expansion: required COUNT, INTERVAL, daily/weekly BYDAY with WKST=MO, leap days including 2000 and the nonleap 2100 century boundary, DST gaps (offset before the gap), DST folds (first occurrence) and explicit rejects for unsupported or unsynchronized rules. Monthly expansion skips impossible dates such as the 31st in short months and February 29 in nonleap years without counting them toward COUNT, per RFC 5545 section 3.3.10, and rejects monthly BYDAY with `UnsupportedRule`. |
+| libical differential and timezone fixtures | `dev/oracle xical` matched 1,011 parsed fields and both emitted copies of the 14 valid files, the verdicts on 100 invalid files, and 30,757 converted times in 8 VTIMEZONE definitions. Pinned libical matched 11 serialized content-line cases, including quoted delimiters, multivalued and empty parameters and TEXT escapes, and rejected 5 malformed cases. It also matched 18 synthetic VTIMEZONE recurrence cases with 67 occurrences, including 9 monthly cases covering a 31st, a 30th, nonleap February 29, leap-day intervals across 2024-2032 and the 2096-2104 century boundary, monthly intervals and DST gap/fold transitions. No tzdata baseline selected. |
+| Bounded resources and performance | Content inputs over 1 MiB are rejected by framing, parsing, parameter parsing and TEXT decoding. Recurrence rejects rule text over 1024 bytes, more than 64 timezone transitions, and COUNT or INTERVAL over 1024, and requires COUNT for a finite result. Monthly expansion bounds scanning by COUNT and the civil year range. Calendars are bounded in octets, lines, components and depth, zones in years, changes and RDATE values. One measurement is recorded below; no scaling study. |
 
 `xsht api module:time` exposes clock and calendar conversion, and
-`time.to_calendar` offers host-local or UTC conversion. Named-zone resolution,
-host timezone database use, streaming behavior and Unicode boundaries beyond
-the tested folding case have not been compiler-probed. The `timezone` and
+`time.to_calendar` offers host-local or UTC conversion.
+Streaming input has not been probed. The `timezone`, `zones` and
 `recurrence` modules are pure functions over bounded Gregorian fields and
 explicit transitions and do not use the `time` module or host zone data. No XSH
-producer defect is claimed.
+producer defect is claimed here.
+
+## Calendar comparison
+
+`reference/check.c` includes `calendar.c` and `zones.c` and runs them after its own
+content-line cases, so `dev/oracle xical` needs no other step. It starts the native
+scripts `read_calendars.xsh` and `convert_times.xsh` and compares their output.
+
+For each valid file libical and the native modules print the same list: every
+component with its depth, every property with its parameters and value or decoded
+text, and for each VEVENT the UID, DTSTAMP, DTSTART, DTEND or DURATION as typed
+fields, the end and the UTC instants. The native side also writes the file twice,
+once as parsed and once with each VEVENT rebuilt from typed values. libical must
+accept both copies and serialize the first exactly as it serializes the original;
+the second must match with the properties of a component in any order.
+
+For the zones libical finds every offset change by scanning, then samples 12 UTC
+times around each and one about every 23 days. Each is converted to local time, and
+the local time back to UTC.
+
+The comparison sets libical to keep unregistered names, because by default it
+replaces such a property with an error and loses it.
+
+### Where libical and RFC 5545 disagree
+
+These modules follow RFC 5545. The comparison asserts each of these except the
+skipped end times, which it converts to a time the zone has before comparing.
+
+- **Invalid input.** libical accepts 54 of the 100 files in `fixtures/invalid` without
+  recording an error. 51 of those break the RFC 5545 section that `verdicts.txt`
+  names. The other three are valid or versioned input that only this library
+  refuses, as unsupported.
+  Among them are February 30, hour 24, a UTC time with a TZID, a DATE value
+  without `VALUE=DATE`, `PT1H30S`, `P1W2D`, `P`, a missing UID, DTSTAMP or DTSTART,
+  DTEND equal to DTSTART, a mismatched END and bare line feeds. The restriction
+  check of libical is included. Its message about VLOCATION is ignored, since it
+  appears for every VALARM without PROXIMITY.
+- **Repeated end times.** When the exact end of a DURATION falls in the second
+  pass of a repeated hour, libical keeps the local time only and resolves it to
+  the first pass. `20241103T013000` plus `PT30M` then ends 30 minutes before it
+  starts. Four events in `offset_changes.ics` show it. Section 3.3.6 makes the
+  time part exact, so the expected instants add it to the instant libical gives
+  for the days.
+- **Skipped end times.** libical writes `20240310T013000` plus `PT1H` as 02:30,
+  which that zone skips; the native result is 03:30, the same instant.
+- **The first change of a zone.** Where a zone's first onset turns the clock back,
+  libical takes the second occurrence of a repeated local time. Section 3.3.5
+  requires the first, which libical does use at later onsets. Four samples in
+  XICAL/South differ by exactly the 30-minute fold.
+
+Also seen while preparing the fixtures and left out of them: libical emits
+`PT1H0M30S` as `PT1H30S`, outside the grammar; writes an X- value with its commas
+unescaped, so that reading it again splits it; replaces the text of a known
+REQUEST-STATUS code with its own; and moves VTIMEZONE components to the front in
+reverse order.
+
+### One measurement
+
+A synthetic file of 3,000 events (774,859 octets) on the shared 4-core Linux x86_64
+cloud machine with XSH `fefd5975`, three runs: 1.5 to 2.0 s to parse and validate,
+1.05 to 1.17 s to emit, 38.7 MB peak RSS. The pinned libical in its Release
+build took 24 to 26 ms and 8 to 11 ms for its parse and emit, which
+check less. Converting 67,317 sample times took 16.7 s, about 0.25 ms each, most of it
+validating the transition list again on every call.
+
+## Content lines and recurrence
 
 The pinned libical C library parsed and reserialized 11 content-line cases byte
 for byte and rejected the 5 malformed cases exercised by `reference/check.c`.
@@ -28,13 +96,14 @@ delimiters, multivalued and empty parameters, an unquoted parameter with a
 space, and RFC 5545 TEXT escapes including UTF-8 text. Configure the source
 archive using CMake and Ninja with LIBICAL_GOBJECT_INTROSPECTION,
 LIBICAL_GLIB_BUILD_DOCS and LIBICAL_GLIB disabled, then build target ical. With ref set to the absolute
-build directory under the source tree, run in the lane
+build directory under the source tree, and the pinned `xsh` on PATH, run in an empty
+directory with `lane` set to the absolute path of this one
 
 ```sh
-cc -I"$ref/src/libical" -I"$ref/../src/libical" reference/check.c -L"$ref/lib" -Wl,-rpath,"$ref/lib" -lical -o "$TMPDIR/check-ical"
-"$TMPDIR/check-ical"
-cc -I"$ref/src/libical" -I"$ref/../src/libical" reference/recurrence.c -L"$ref/lib" -Wl,-rpath,"$ref/lib" -lical -o "$TMPDIR/recurrence-check"
-"$TMPDIR/recurrence-check"
+cc -I"$ref/src/libical" -I"$ref/../src/libical" "$lane/reference/check.c" -L"$ref/lib" -Wl,-rpath,"$ref/lib" -lical -o check-ical
+./check-ical
+cc -I"$ref/src/libical" -I"$ref/../src/libical" "$lane/reference/recurrence.c" -L"$ref/lib" -Wl,-rpath,"$ref/lib" -lical -o recurrence-check
+./recurrence-check
 ```
 
 `reference/recurrence.c` is a dev-only synthetic fixture, not a production
