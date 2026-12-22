@@ -37,8 +37,8 @@ export const MIN_UTC = -62135596800
 ## Maximum supported UTC instant in seconds since the Unix epoch.
 export const MAX_UTC = 253402300799
 
-# Civil date without a time of day.
-type DatePart = {year: Int, month: Int, day: Int}
+## A Gregorian date without a time of day.
+export type Date = {year: Int, month: Int, day: Int}
 
 pure is_leap(year: Int) -> Bool {
   (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
@@ -75,7 +75,7 @@ pure days_from_civil(year: Int, month: Int, day: Int) -> Int {
   era * 146097 + doe - 719468
 }
 
-pure civil_from_days(days: Int) -> DatePart {
+pure civil_from_days(days: Int) -> Date {
   let z = days + 719468
   let era = z / 146097
   let doe = z - era * 146097
@@ -269,4 +269,19 @@ export pure utc_from_local(zone: Timezone, local: DateTime) -> Result[Int, Timez
   let final_candidate = wall - final_offset
   return Err(OutOfRange) when initial_candidate < MIN_UTC or final_candidate > MAX_UTC
   Err(UnresolvedLocal)
+}
+
+## Count the days from 1970-01-01 to a valid date.
+export pure day_number(year: Int, month: Int, day: Int) -> Int {
+  days_from_civil(year, month, day)
+}
+
+## The date a number of days after 1970-01-01, from the year 0 on.
+export pure civil_day(days: Int) -> Date {
+  civil_from_days(days)
+}
+
+## The number of days in a month from 1 to 12.
+export pure month_length(year: Int, month: Int) -> Int {
+  days_in_month(year, month)
 }
