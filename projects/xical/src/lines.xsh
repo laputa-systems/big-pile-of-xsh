@@ -3,10 +3,13 @@
 ## Framing input was invalid or exceeded the size limit.
 export enum LineError { InvalidLine, UnsupportedParameters, TooLarge }
 
+## Maximum octets in one input or line: 1 MiB.
+export const MAX_OCTETS = 1048576
+
 ## Split CRLF-terminated octets into unfolded logical lines without their CRLF.
 ## Folds are removed before UTF-8 decoding, so a fold may split a character.
 export pure logical_lines(input: Bytes) -> Result[List[Str], LineError] {
-  return Err(TooLarge) when input.len() > 1048576
+  return Err(TooLarge) when input.len() > MAX_OCTETS
   return Err(InvalidLine) unless input.ends_with(b"\r\n")
   let physical = input.split(b"\r\n")
   let last = physical.len() - 1
@@ -45,7 +48,7 @@ export pure unfold(input: Str) -> Result[Str, LineError] {
 
 ## Fold one line at UTF-8 boundaries to at most 75 octets per line.
 export pure fold(line: Str) -> Result[Str, LineError] {
-  return Err(TooLarge) when line.byte_len() > 1048576
+  return Err(TooLarge) when line.byte_len() > MAX_OCTETS
   return Err(InvalidLine) when line.find("\r") != null or line.find("\n") != null
   var output = ""
   var offset = 0

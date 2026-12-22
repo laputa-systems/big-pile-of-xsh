@@ -82,9 +82,10 @@ static void compare_zones(const char *project) {
         int first, last;
     } spans[] = {
         {"changed_rules.ics", 1965, 2060},      {"counted.ics", 2008, 2016},
-        {"fixed.ics", 1984, 1990},              {"last_sundays.ics", 1979, 2040},
-        {"listed_dates.ics", 1880, 1997},       {"new_year.ics", 1998, 2030},
-        {"southern_half_hour.ics", 2006, 2110}, {"weekdays.ics", 1999, 2030},
+        {"ended_rules.ics", 1998, 2012},        {"fixed.ics", 1984, 1990},
+        {"last_sundays.ics", 1979, 2040},       {"listed_dates.ics", 1880, 1997},
+        {"new_year.ics", 1998, 2030},           {"southern_half_hour.ics", 2006, 2110},
+        {"weekdays.ics", 1999, 2030},
     };
     char path[4096], command[8192];
     size_t total = 0;

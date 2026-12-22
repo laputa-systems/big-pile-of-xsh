@@ -61,6 +61,10 @@ test unwritable_times_are_rejected {
 test durations_keep_their_fields_and_grammar {
   let cases = [
     ["PT0S", "PT0S"],
+    ["P0D", "P0D"],
+    ["P0W", "P0D"],
+    ["P0DT0S", "PT0S"],
+    ["P1DT0S", "P1D"],
     ["+P15DT5H0M20S", "P15DT5H0M20S"],
     ["PT1H0M30S", "PT1H0M30S"],
     ["-PT15M", "-PT15M"],
@@ -73,6 +77,8 @@ test durations_keep_their_fields_and_grammar {
     assert rewritten(case[0]) == expected
   }
 
-  let mixed = values.Span(negative: false, weeks: 1, days: 1, hours: 0, minutes: 0, seconds: 0)
+  let mixed = values.Span(negative: false, weeks: 1, days: 1, timed: false, hours: 0, minutes: 0, seconds: 0)
   assert values.duration_text(mixed) == Err(values.InvalidDuration)
+  let untimed = values.Span(negative: false, weeks: 0, days: 1, timed: false, hours: 1, minutes: 0, seconds: 0)
+  assert values.duration_text(untimed) == Err(values.InvalidDuration)
 }

@@ -24,10 +24,12 @@ export enum Form { DateOnly, Floating, Utc, Zoned(Str) }
 export type Time = {form: Form, civil: timezone.DateTime}
 
 ## An RFC 5545 duration with its fields as written.
+## `timed` says whether it has a time part, which `PT0S` has and `P0D` has not.
 export type Span = {
   negative: Bool,
   weeks: Int,
   days: Int,
+  timed: Bool,
   hours: Int,
   minutes: Int,
   seconds: Int,
@@ -124,6 +126,13 @@ export pure time_line(name: Str, value: Time) -> Result[content.ParameterizedLin
   }
 }
 
+## Check that a DURATION property names no other value type.
+export pure check_duration_type(line: content.ParameterizedLine) -> Result[Unit, ValueError] {
+  let kind = (lone_parameter(line, "VALUE")? ?? "DURATION").upper()
+  return Err(UnsupportedValueType) when kind != "DURATION"
+  Ok()
+}
+
 ## Parse a DURATION value under the RFC 5545 section 3.3.6 grammar.
 ## Weeks stand alone, and a time part may not skip minutes between H and S.
 export pure parse_duration(text: Str) -> Result[Span, ValueError] {
@@ -181,6 +190,7 @@ export pure parse_duration(text: Str) -> Result[Span, ValueError] {
     negative: first == 45,
     weeks: fields[0],
     days: fields[1],
+    timed,
     hours: fields[2],
     minutes: fields[3],
     seconds: fields[4],
@@ -196,12 +206,13 @@ export pure duration_text(value: Span) -> Result[Str, ValueError] {
 
   let sign = if value.negative { "-" } else { "" }
   let timed = value.hours != 0 or value.minutes != 0 or value.seconds != 0
+  return Err(InvalidDuration) when timed and ! value.timed
   if value.weeks != 0 {
     return Err(InvalidDuration) when value.days != 0 or timed
     return Ok(f"{sign}P{value.weeks}W")
   }
 
-  return Ok(sign + "PT0S") when value.days == 0 and ! timed
+  return Ok(sign + (if value.timed { "PT0S" } else { "P0D" })) when value.days == 0 and ! timed
   let days = if value.days != 0 { f"{value.days}D" } else { "" }
   return Ok(sign + "P" + days) unless timed
   let hours = if value.hours != 0 { f"{value.hours}H" } else { "" }

@@ -44,7 +44,9 @@ lines, 4,096 components and 8 levels. It requires PRODID, `VERSION:2.0`, a
 Gregorian CALSCALE when one is given, and in each VEVENT one UID, a UTC DTSTAMP
 and one DTSTART (optional when the calendar has a METHOD). DTEND and DURATION
 exclude each other, DTEND must match the form of DTSTART and follow it, and a
-DATE event takes only whole days or weeks. Emission makes the same checks.
+DATE event takes a DURATION of days or weeks only, so `PT0S` is refused. Emission
+makes the same checks and refuses a calendar whose written form `parse` would find
+too large or too long.
 
 Unknown components, properties and parameters keep their names, order and raw
 values, as do known ones this library does not interpret, such as RRULE, ATTENDEE
@@ -53,7 +55,8 @@ value, and `begin`/`end` in lowercase. It changes nothing else.
 
 Refused although RFC 5545 allows them: more than one VCALENDAR in a file, a
 seconds value of 60, and a duration field above 2,147,483,647. Component types
-other than VCALENDAR and VEVENT are checked for nesting only. RFC 6868 caret
+other than VCALENDAR and VEVENT are checked for nesting only, and in a VEVENT only
+the five properties named above are checked (see `PARITY.md`). RFC 6868 caret
 escapes stay raw.
 
 ## Named zones
@@ -62,8 +65,10 @@ escapes stay raw.
 TZOFFSETFROM, TZOFFSETTO, RDATE and at most one RRULE of the form `FREQ=YEARLY`
 with an optional BYMONTH, a BYDAY from 1 to 4 or -1 to -4, COUNT or a UTC UNTIL.
 Every other rule part is `UnsupportedRule`, including BYMONTHDAY and a fifth
-weekday. DTSTART must match its rule, and each TZOFFSETFROM must be the offset in
-force before it.
+weekday. DTSTART must match its rule. From two days before the window on, each
+TZOFFSETFROM must be the offset in force before it; earlier changes are not checked
+for that. Two different changes at one instant are refused at any time up to the
+end of the window. Properties a component should not have, such as EXDATE, are ignored.
 
 A zone covers at most 31 UTC years and 64 changes, and a time outside its years
 is `OutsideWindow`. A TZID without a VTIMEZONE in the same calendar is
