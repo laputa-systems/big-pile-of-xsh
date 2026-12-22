@@ -171,6 +171,427 @@ table_set 1 module unsupported: reference types
 table_size 2 assert_invalid unsupported: reference types
 table_size 37 assert_return unsupported: reference types
 table_size 1 module unsupported: reference types
+core-address 1 assert_malformed unsupported: text format
+core-address 206 assert_return passed
+core-address 49 assert_trap passed
+core-address 4 module passed
+core-align 38 assert_invalid passed
+core-align 3 assert_malformed passed
+core-align 2 assert_malformed unsupported: multiple memories
+core-align 46 assert_malformed unsupported: text format
+core-align 47 assert_return passed
+core-align 1 assert_trap passed
+core-align 25 module passed
+core-binary-leb128 49 assert_malformed passed
+core-binary-leb128 1 assert_malformed unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-binary-leb128 2 assert_malformed unsupported: encodings that WABT accepts too
+core-binary-leb128 6 assert_malformed unsupported: imports
+core-binary-leb128 29 module passed
+core-binary-leb128 1 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-binary-leb128 3 module unsupported: imports
+core-binary 92 assert_malformed passed
+core-binary 2 assert_malformed unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-binary 1 assert_malformed unsupported: block types given by a type index
+core-binary 8 assert_malformed unsupported: encodings that WABT accepts too
+core-binary 8 assert_malformed unsupported: imports
+core-binary 5 assert_malformed unsupported: passive, declarative and expression segments
+core-binary 18 module passed
+core-binary 2 module unsupported: passive, declarative and expression segments
+core-block 133 assert_invalid passed
+core-block 22 assert_invalid unsupported: block types given by a type index
+core-block 15 assert_malformed unsupported: text format
+core-block 52 assert_return unsupported: block types given by a type index
+core-block 1 module unsupported: block types given by a type index
+core-br 20 assert_invalid passed
+core-br 76 assert_return unsupported: block types given by a type index
+core-br 1 module unsupported: block types given by a type index
+core-br_if 29 assert_invalid passed
+core-br_if 88 assert_return passed
+core-br_if 1 module passed
+core-br_table 24 assert_invalid passed
+core-br_table 149 assert_return unsupported: reference types
+core-br_table 1 module unsupported: reference types
+core-bulk 28 action unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-bulk 10 action unsupported: passive, declarative and expression segments
+core-bulk 44 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-bulk 4 assert_return unsupported: passive, declarative and expression segments
+core-bulk 11 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-bulk 7 assert_trap unsupported: passive, declarative and expression segments
+core-bulk 7 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-bulk 6 module unsupported: passive, declarative and expression segments
+core-call 2 assert_exhaustion passed
+core-call 18 assert_invalid passed
+core-call 64 assert_return passed
+core-call 4 assert_return unsupported: calls nested more than 64 deep
+core-call 1 assert_return unsupported: float instructions
+core-call 1 assert_trap passed
+core-call 1 module passed
+core-call_indirect 2 assert_exhaustion passed
+core-call_indirect 23 assert_invalid passed
+core-call_indirect 1 assert_invalid unsupported: reference types
+core-call_indirect 11 assert_malformed unsupported: text format
+core-call_indirect 87 assert_return passed
+core-call_indirect 4 assert_return unsupported: calls nested more than 64 deep
+core-call_indirect 23 assert_return unsupported: float instructions
+core-call_indirect 18 assert_trap passed
+core-call_indirect 3 module passed
+core-comments 3 assert_return passed
+core-comments 5 module passed
+core-const 76 assert_malformed unsupported: text format
+core-const 300 assert_return passed
+core-const 402 module passed
+core-conversions 25 assert_invalid passed
+core-conversions 526 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-conversions 67 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-conversions 1 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-custom 8 assert_malformed passed
+core-custom 3 module passed
+core-data 14 assert_invalid passed
+core-data 2 assert_invalid unsupported: constant expressions other than one const
+core-data 5 assert_invalid unsupported: imports
+core-data 1 assert_invalid unsupported: reference instructions
+core-data 10 assert_uninstantiable passed
+core-data 4 assert_uninstantiable unsupported: imports
+core-data 10 module passed
+core-data 15 module unsupported: imports
+core-elem 9 assert_invalid passed
+core-elem 2 assert_invalid unsupported: constant expressions other than one const
+core-elem 5 assert_invalid unsupported: imports
+core-elem 6 assert_invalid unsupported: passive, declarative and expression segments
+core-elem 1 assert_invalid unsupported: reference instructions
+core-elem 3 assert_invalid unsupported: reference types
+core-elem 6 assert_return passed
+core-elem 2 assert_return unsupported: imports
+core-elem 2 assert_return unsupported: passive, declarative and expression segments
+core-elem 8 assert_return unsupported: reference types
+core-elem 5 assert_return unsupported: results that depend on a module with imports
+core-elem 1 assert_trap passed
+core-elem 1 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-elem 1 assert_trap unsupported: passive, declarative and expression segments
+core-elem 8 assert_uninstantiable passed
+core-elem 4 assert_uninstantiable unsupported: imports
+core-elem 9 module passed
+core-elem 1 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-elem 15 module unsupported: imports
+core-elem 4 module unsupported: passive, declarative and expression segments
+core-elem 2 module unsupported: reference types
+core-elem 3 register unsupported: imports
+core-endianness 68 assert_return passed
+core-endianness 1 module passed
+core-exports 27 assert_invalid passed
+core-exports 4 assert_invalid unsupported: imports
+core-exports 9 assert_return passed
+core-exports 56 module passed
+core-f32 11 assert_invalid passed
+core-f32 2 assert_malformed unsupported: text format
+core-f32 2500 assert_return unsupported: float instructions
+core-f32 1 module passed
+core-f32_bitwise 3 assert_invalid passed
+core-f32_bitwise 360 assert_return unsupported: float instructions
+core-f32_bitwise 1 module passed
+core-f32_cmp 6 assert_invalid passed
+core-f32_cmp 2400 assert_return unsupported: float instructions
+core-f32_cmp 1 module passed
+core-f64 11 assert_invalid passed
+core-f64 2 assert_malformed unsupported: text format
+core-f64 2500 assert_return unsupported: float instructions
+core-f64 1 module passed
+core-f64_bitwise 3 assert_invalid passed
+core-f64_bitwise 360 assert_return unsupported: float instructions
+core-f64_bitwise 1 module passed
+core-f64_cmp 6 assert_invalid passed
+core-f64_cmp 2400 assert_return unsupported: float instructions
+core-f64_cmp 1 module passed
+core-fac 1 assert_exhaustion unsupported: block types given by a type index
+core-fac 6 assert_return unsupported: block types given by a type index
+core-fac 1 module unsupported: block types given by a type index
+core-float_exprs 8 action passed
+core-float_exprs 2 action unsupported: float instructions
+core-float_exprs 10 assert_return passed
+core-float_exprs 795 assert_return unsupported: float instructions
+core-float_exprs 14 assert_return unsupported: results that depend on a call stopped at a float instruction
+core-float_exprs 98 module passed
+core-float_literals 78 assert_malformed unsupported: text format
+core-float_literals 99 assert_return passed
+core-float_literals 2 module passed
+core-float_memory 24 action passed
+core-float_memory 60 assert_return passed
+core-float_memory 6 module passed
+core-float_misc 470 assert_return unsupported: float instructions
+core-float_misc 1 module passed
+core-forward 4 assert_return passed
+core-forward 1 module passed
+core-func 49 assert_invalid passed
+core-func 23 assert_malformed unsupported: text format
+core-func 7 assert_return passed
+core-func 89 assert_return unsupported: block types given by a type index
+core-func 3 module passed
+core-func 1 module unsupported: block types given by a type index
+core-func_ptrs 1 action unsupported: imports
+core-func_ptrs 6 assert_invalid passed
+core-func_ptrs 1 assert_invalid unsupported: imports
+core-func_ptrs 16 assert_return passed
+core-func_ptrs 3 assert_return unsupported: imports
+core-func_ptrs 6 assert_trap passed
+core-func_ptrs 2 module passed
+core-func_ptrs 1 module unsupported: imports
+core-global 28 assert_invalid passed
+core-global 2 assert_invalid unsupported: constant expressions other than one const
+core-global 10 assert_invalid unsupported: imports
+core-global 2 assert_malformed passed
+core-global 2 assert_malformed unsupported: imports
+core-global 3 assert_malformed unsupported: text format
+core-global 57 assert_return unsupported: reference types
+core-global 1 assert_trap unsupported: reference types
+core-global 3 module passed
+core-global 1 module unsupported: imports
+core-global 1 module unsupported: reference types
+core-i32 83 assert_invalid passed
+core-i32 2 assert_malformed unsupported: text format
+core-i32 364 assert_return passed
+core-i32 10 assert_trap passed
+core-i32 1 module passed
+core-i64 29 assert_invalid passed
+core-i64 2 assert_malformed unsupported: text format
+core-i64 374 assert_return passed
+core-i64 10 assert_trap passed
+core-i64 1 module passed
+core-if 60 assert_invalid passed
+core-if 32 assert_invalid unsupported: block types given by a type index
+core-if 24 assert_malformed unsupported: text format
+core-if 123 assert_return unsupported: block types given by a type index
+core-if 1 assert_trap unsupported: block types given by a type index
+core-if 1 module unsupported: block types given by a type index
+core-imports 3 assert_invalid unsupported: imports
+core-imports 1 assert_invalid unsupported: multiple memories
+core-imports 16 assert_malformed unsupported: text format
+core-imports 26 assert_return unsupported: imports
+core-imports 8 assert_trap unsupported: imports
+core-imports 71 assert_unlinkable unsupported: imports
+core-imports 2 module passed
+core-imports 49 module unsupported: imports
+core-imports 2 register unsupported: imports
+core-inline-module 1 module passed
+core-int_exprs 75 assert_return passed
+core-int_exprs 14 assert_trap passed
+core-int_exprs 19 module passed
+core-int_literals 20 assert_malformed unsupported: text format
+core-int_literals 30 assert_return passed
+core-int_literals 1 module passed
+core-labels 3 assert_invalid passed
+core-labels 25 assert_return passed
+core-labels 1 module passed
+core-left-to-right 69 assert_return passed
+core-left-to-right 26 assert_return unsupported: float instructions
+core-left-to-right 1 module passed
+core-linking 12 assert_return passed
+core-linking 43 assert_return unsupported: imports
+core-linking 10 assert_return unsupported: results that depend on a module with imports
+core-linking 6 assert_trap passed
+core-linking 12 assert_trap unsupported: imports
+core-linking 7 assert_uninstantiable unsupported: imports
+core-linking 12 assert_unlinkable unsupported: imports
+core-linking 6 module passed
+core-linking 13 module unsupported: imports
+core-linking 2 module unsupported: reference types
+core-linking 9 register unsupported: imports
+core-load 46 assert_invalid passed
+core-load 13 assert_malformed unsupported: text format
+core-load 37 assert_return passed
+core-load 1 module passed
+core-local_get 16 assert_invalid passed
+core-local_get 17 assert_return passed
+core-local_get 2 assert_return unsupported: float instructions
+core-local_get 1 module passed
+core-local_set 33 assert_invalid passed
+core-local_set 18 assert_return passed
+core-local_set 1 assert_return unsupported: float instructions
+core-local_set 1 module passed
+core-local_tee 41 assert_invalid passed
+core-local_tee 51 assert_return passed
+core-local_tee 4 assert_return unsupported: float instructions
+core-local_tee 1 module passed
+core-loop 15 assert_invalid passed
+core-loop 12 assert_invalid unsupported: block types given by a type index
+core-loop 15 assert_malformed unsupported: text format
+core-loop 77 assert_return unsupported: block types given by a type index
+core-loop 1 module unsupported: block types given by a type index
+core-memory 16 assert_invalid passed
+core-memory 1 assert_invalid unsupported: imports
+core-memory 1 assert_invalid unsupported: multiple memories
+core-memory 6 assert_malformed unsupported: text format
+core-memory 52 assert_return passed
+core-memory 1 assert_return unsupported: float instructions
+core-memory 11 module passed
+core-memory_copy 1 action passed
+core-memory_copy 14 action unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_copy 64 assert_invalid unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_copy 30 assert_return passed
+core-memory_copy 4290 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_copy 18 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_copy 1 module passed
+core-memory_copy 32 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_fill 5 action unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_fill 64 assert_invalid unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_fill 14 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_fill 6 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_fill 11 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_grow 7 assert_invalid passed
+core-memory_grow 72 assert_return passed
+core-memory_grow 6 assert_return unsupported: calls longer than 400,000 instructions
+core-memory_grow 2 assert_return unsupported: imports
+core-memory_grow 7 assert_trap passed
+core-memory_grow 6 module passed
+core-memory_grow 2 module unsupported: imports
+core-memory_grow 2 register unsupported: imports
+core-memory_init 8 action unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_init 1 action unsupported: passive, declarative and expression segments
+core-memory_init 67 assert_invalid unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_init 96 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_init 30 assert_return unsupported: passive, declarative and expression segments
+core-memory_init 14 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_init 23 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-memory_init 1 module unsupported: passive, declarative and expression segments
+core-memory_redundancy 3 action passed
+core-memory_redundancy 4 assert_return passed
+core-memory_redundancy 1 module passed
+core-memory_size 2 assert_invalid passed
+core-memory_size 36 assert_return passed
+core-memory_size 4 module passed
+core-memory_trap 10 assert_return passed
+core-memory_trap 170 assert_trap passed
+core-memory_trap 2 module passed
+core-names 481 assert_return passed
+core-names 1 assert_return unsupported: imports
+core-names 3 module passed
+core-names 1 module unsupported: imports
+core-nop 4 assert_invalid passed
+core-nop 83 assert_return passed
+core-nop 1 module passed
+core-obsolete-keywords 11 assert_malformed unsupported: text format
+core-ref_func 2 action unsupported: imports
+core-ref_func 1 assert_invalid unsupported: imports
+core-ref_func 2 assert_invalid unsupported: reference instructions
+core-ref_func 8 assert_return unsupported: imports
+core-ref_func 1 module passed
+core-ref_func 1 module unsupported: imports
+core-ref_func 1 module unsupported: reference types
+core-ref_func 1 register unsupported: imports
+core-ref_is_null 2 action unsupported: reference types
+core-ref_is_null 2 assert_invalid unsupported: reference instructions
+core-ref_is_null 11 assert_return unsupported: reference types
+core-ref_is_null 1 module unsupported: reference types
+core-ref_null 2 assert_return unsupported: reference types
+core-ref_null 1 module unsupported: reference types
+core-return 20 assert_invalid passed
+core-return 63 assert_return passed
+core-return 1 module passed
+core-select 25 assert_invalid passed
+core-select 2 assert_invalid unsupported: reference instructions
+core-select 1 assert_invalid unsupported: reference types
+core-select 116 assert_return unsupported: reference types
+core-select 2 assert_trap unsupported: reference types
+core-select 1 module unsupported: reference instructions
+core-select 1 module unsupported: reference types
+core-skip-stack-guard-page 10 assert_exhaustion passed
+core-skip-stack-guard-page 1 module passed
+core-stack 5 assert_return passed
+core-stack 2 module passed
+core-start 4 action passed
+core-start 3 assert_invalid passed
+core-start 1 assert_malformed unsupported: text format
+core-start 6 assert_return passed
+core-start 1 assert_uninstantiable passed
+core-start 2 module passed
+core-start 3 module unsupported: imports
+core-store 51 assert_invalid passed
+core-store 7 assert_malformed unsupported: text format
+core-store 9 assert_return passed
+core-store 1 module passed
+core-switch 1 assert_invalid passed
+core-switch 26 assert_return passed
+core-switch 1 module passed
+core-table-sub 1 assert_invalid unsupported: passive, declarative and expression segments
+core-table-sub 1 assert_invalid unsupported: reference types
+core-table 4 assert_invalid passed
+core-table 6 assert_malformed unsupported: text format
+core-table 8 module passed
+core-table 1 module unsupported: imports
+core-table_copy 18 action unsupported: imports
+core-table_copy 8 action unsupported: passive, declarative and expression segments
+core-table_copy 109 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-table_copy 334 assert_return unsupported: imports
+core-table_copy 446 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-table_copy 746 assert_trap unsupported: imports
+core-table_copy 14 assert_trap unsupported: passive, declarative and expression segments
+core-table_copy 1 module passed
+core-table_copy 11 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-table_copy 18 module unsupported: imports
+core-table_copy 22 module unsupported: passive, declarative and expression segments
+core-table_copy 1 register unsupported: imports
+core-table_fill 9 assert_invalid unsupported: reference types
+core-table_fill 32 assert_return unsupported: reference types
+core-table_fill 3 assert_trap unsupported: reference types
+core-table_fill 1 module unsupported: reference types
+core-table_get 1 action unsupported: reference types
+core-table_get 5 assert_invalid unsupported: reference types
+core-table_get 5 assert_return unsupported: reference types
+core-table_get 4 assert_trap unsupported: reference types
+core-table_get 1 module unsupported: reference types
+core-table_grow 7 assert_invalid unsupported: reference types
+core-table_grow 2 assert_return unsupported: imports
+core-table_grow 1 assert_return unsupported: passive, declarative and expression segments
+core-table_grow 1 assert_return unsupported: reference instructions
+core-table_grow 31 assert_return unsupported: reference types
+core-table_grow 6 assert_trap unsupported: reference types
+core-table_grow 2 module unsupported: imports
+core-table_grow 1 module unsupported: passive, declarative and expression segments
+core-table_grow 1 module unsupported: reference instructions
+core-table_grow 4 module unsupported: reference types
+core-table_grow 2 register unsupported: imports
+core-table_init 6 action unsupported: imports
+core-table_init 9 action unsupported: passive, declarative and expression segments
+core-table_init 2 assert_invalid unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+core-table_init 65 assert_invalid unsupported: passive, declarative and expression segments
+core-table_init 80 assert_return unsupported: imports
+core-table_init 100 assert_trap unsupported: imports
+core-table_init 482 assert_trap unsupported: passive, declarative and expression segments
+core-table_init 1 module passed
+core-table_init 6 module unsupported: imports
+core-table_init 28 module unsupported: passive, declarative and expression segments
+core-table_init 1 register unsupported: imports
+core-table_set 7 assert_invalid unsupported: reference types
+core-table_set 10 assert_return unsupported: reference types
+core-table_set 8 assert_trap unsupported: reference types
+core-table_set 1 module unsupported: reference types
+core-table_size 2 assert_invalid unsupported: reference types
+core-table_size 36 assert_return unsupported: reference types
+core-table_size 1 module unsupported: reference types
+core-token 23 assert_malformed unsupported: text format
+core-token 19 module passed
+core-token 1 module unsupported: imports
+core-token 15 module unsupported: passive, declarative and expression segments
+core-traps 24 assert_trap passed
+core-traps 8 assert_trap unsupported: float instructions
+core-traps 4 module passed
+core-type 2 assert_malformed unsupported: text format
+core-type 1 module passed
+core-unreachable 5 assert_return passed
+core-unreachable 58 assert_trap passed
+core-unreachable 1 module passed
+core-unreached-invalid 117 assert_invalid passed
+core-unreached-invalid 1 assert_invalid unsupported: reference types
+core-unreached-valid 1 assert_trap passed
+core-unreached-valid 4 assert_trap unsupported: reference instructions
+core-unreached-valid 1 module passed
+core-unreached-valid 1 module unsupported: reference instructions
+core-unwind 41 assert_return passed
+core-unwind 8 assert_trap passed
+core-unwind 1 module passed
+core-utf8-custom-section-id 176 assert_malformed passed
+core-utf8-import-field 176 assert_malformed unsupported: imports
+core-utf8-import-module 176 assert_malformed unsupported: imports
+core-utf8-invalid-encoding 176 assert_malformed unsupported: text format
 memory-pinned 19 assert_invalid passed
 memory-pinned 3 assert_invalid unsupported: imports
 memory-pinned 3 assert_malformed unsupported: text format
@@ -186,55 +607,105 @@ call_indirect-derived 4 assert_return unsupported: calls nested more than 64 dee
 call_indirect-derived 23 assert_return unsupported: float instructions
 call_indirect-derived 18 assert_trap passed
 call_indirect-derived 3 module passed
-total 1 action passed
-total 27 action unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 41 action passed
+total 82 action unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
 total 64 action unsupported: 64-bit memories and tables
-total 27 action unsupported: imports
-total 18 action unsupported: passive, declarative and expression segments
-total 1 action unsupported: reference types
+total 2 action unsupported: float instructions
+total 54 action unsupported: imports
+total 46 action unsupported: passive, declarative and expression segments
+total 4 action unsupported: reference types
+total 14 assert_exhaustion passed
 total 2 assert_exhaustion unsupported: 64-bit memories and tables
-total 66 assert_invalid passed
-total 201 assert_invalid unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 1 assert_exhaustion unsupported: block types given by a type index
+total 1125 assert_invalid passed
+total 398 assert_invalid unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
 total 278 assert_invalid unsupported: 64-bit memories and tables
-total 4 assert_invalid unsupported: imports
-total 65 assert_invalid unsupported: passive, declarative and expression segments
-total 30 assert_invalid unsupported: reference types
+total 66 assert_invalid unsupported: block types given by a type index
+total 6 assert_invalid unsupported: constant expressions other than one const
+total 34 assert_invalid unsupported: imports
+total 2 assert_invalid unsupported: multiple memories
+total 137 assert_invalid unsupported: passive, declarative and expression segments
+total 8 assert_invalid unsupported: reference instructions
+total 67 assert_invalid unsupported: reference types
 total 6 assert_invalid unsupported: text format
-total 143 assert_malformed passed
-total 3 assert_malformed unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 473 assert_malformed passed
+total 6 assert_malformed unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
 total 1 assert_malformed unsupported: 64-bit memories and tables
-total 1 assert_malformed unsupported: block types given by a type index
-total 14 assert_malformed unsupported: imports
-total 5 assert_malformed unsupported: passive, declarative and expression segments
-total 94 assert_malformed unsupported: text format
-total 347 assert_return passed
-total 8350 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 2 assert_malformed unsupported: block types given by a type index
+total 10 assert_malformed unsupported: encodings that WABT accepts too
+total 382 assert_malformed unsupported: imports
+total 2 assert_malformed unsupported: multiple memories
+total 10 assert_malformed unsupported: passive, declarative and expression segments
+total 675 assert_malformed unsupported: text format
+total 3416 assert_return passed
+total 13429 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
 total 1237 assert_return unsupported: 64-bit memories and tables
-total 2 assert_return unsupported: float instructions
-total 482 assert_return unsupported: imports
-total 31 assert_return unsupported: passive, declarative and expression segments
-total 1 assert_return unsupported: reference instructions
-total 165 assert_return unsupported: reference types
+total 423 assert_return unsupported: block types given by a type index
+total 6 assert_return unsupported: calls longer than 400,000 instructions
+total 8 assert_return unsupported: calls nested more than 64 deep
+total 11845 assert_return unsupported: float instructions
+total 983 assert_return unsupported: imports
+total 68 assert_return unsupported: passive, declarative and expression segments
+total 2 assert_return unsupported: reference instructions
+total 622 assert_return unsupported: reference types
+total 14 assert_return unsupported: results that depend on a call stopped at a float instruction
+total 15 assert_return unsupported: results that depend on a module with imports
 total 36 assert_return unsupported: vector types
-total 54 assert_trap passed
-total 495 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 438 assert_trap passed
+total 1058 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
 total 259 assert_trap unsupported: 64-bit memories and tables
-total 904 assert_trap unsupported: imports
-total 496 assert_trap unsupported: passive, declarative and expression segments
-total 30 assert_trap unsupported: reference types
+total 1 assert_trap unsupported: block types given by a type index
+total 8 assert_trap unsupported: float instructions
+total 1770 assert_trap unsupported: imports
+total 1000 assert_trap unsupported: passive, declarative and expression segments
+total 4 assert_trap unsupported: reference instructions
+total 54 assert_trap unsupported: reference types
 total 2 assert_trap unsupported: vector instructions
 total 4 assert_trap unsupported: vector types
-total 123 assert_unlinkable unsupported: imports
-total 79 module passed
-total 89 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 19 assert_uninstantiable passed
+total 15 assert_uninstantiable unsupported: imports
+total 206 assert_unlinkable unsupported: imports
+total 880 module passed
+total 176 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
 total 135 module unsupported: 64-bit memories and tables
-total 113 module unsupported: imports
+total 6 module unsupported: block types given by a type index
+total 245 module unsupported: imports
 total 1 module unsupported: memories above 1024 pages
 total 5 module unsupported: multiple memories
-total 54 module unsupported: passive, declarative and expression segments
-total 1 module unsupported: reference instructions
-total 8 module unsupported: reference types
+total 133 module unsupported: passive, declarative and expression segments
+total 4 module unsupported: reference instructions
+total 26 module unsupported: reference types
 total 2 module unsupported: vector instructions
 total 1 module unsupported: vector types
-total 6 register unsupported: imports
+total 27 register unsupported: imports
+core-address disputed by WABT: line 214
+core-align disputed by WABT: line 949
+core-align disputed by WABT: line 968
+core-binary-leb128 disputed by WABT: line 218
+core-binary-leb128 disputed by WABT: line 226
+core-binary-leb128 disputed by WABT: line 526
+core-binary-leb128 disputed by WABT: line 534
+core-binary-leb128 disputed by WABT: line 542
+core-binary-leb128 disputed by WABT: line 551
+core-binary disputed by WABT: line 126
+core-binary disputed by WABT: line 146
+core-binary disputed by WABT: line 166
+core-binary disputed by WABT: line 185
+core-binary disputed by WABT: line 204
+core-binary disputed by WABT: line 224
+core-binary disputed by WABT: line 243
+core-binary disputed by WABT: line 262
+core-binary disputed by WABT: line 280
+core-binary disputed by WABT: line 298
+core-imports disputed by WABT: line 488
+core-imports disputed by WABT: line 492
+core-imports disputed by WABT: line 496
+core-memory disputed by WABT: line 10
+core-memory disputed by WABT: line 11
+core-memory disputed by WABT: line 80
+core-memory disputed by WABT: line 84
+core-memory disputed by WABT: line 88
+core-table disputed by WABT: line 28
+core-table disputed by WABT: line 32
+core-table disputed by WABT: line 36
 not readable by wast2json: table

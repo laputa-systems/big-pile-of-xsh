@@ -129,7 +129,9 @@ xical)
 xwasm)
     source_sha=$(pin '.oracles[0].archive_sha256')
     memory_sha=$(pin .memory_corpus.sha256)
+    suite_sha=$(pin .test_suite.archive_sha256)
     archive WebAssembly/wabt "$(pin '.oracles[0].commit')" "$source_sha"
+    archive WebAssembly/testsuite "$(pin .test_suite.commit)" "$suite_sha"
     fetch "https://raw.githubusercontent.com/WebAssembly/spec/$(pin .spec.commit)/test/core/memory.wast" "$memory_sha"
     ;;
 xpg)
@@ -261,6 +263,8 @@ xical)
 xwasm)
     source_tree "$source_sha"
     cp "$cache/$memory_sha" memory.wast
+    mkdir testsuite
+    tar -xf "$cache/$suite_sha" -C testsuite --strip-components=1
     cmake -S source -B build -G Ninja -DBUILD_TESTS=OFF -DBUILD_LIBWASM=OFF
     cmake --build build -j2 --target wast2json wasm-validate wat2wasm wasm-interp
     export PATH="$work/build:$PATH"
@@ -297,7 +301,7 @@ xwasm)
     awk 'NF != 3 || $2 != "=>" || $3 != "i32:1" {exit 1} END {if (NR != 9) exit 1}' values
     wat2wasm "$project/reference/float_bits.wat" -o float_bits.wasm
     cmp float_bits.wasm "$project/fixtures/float_bits.wasm"
-    (cd "$project" && reference/execution.sh "$work/execution")
+    (cd "$project" && reference/execution.sh "$work/execution" "$work/testsuite")
     workloads assembled
     (cd "$project" && xsht test tests/integers_test.xsh)
     ;;
