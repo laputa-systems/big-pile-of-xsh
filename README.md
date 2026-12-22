@@ -22,23 +22,35 @@ directory. A direct `xsht test` also discovers all eight test roots.
 
 ## External qualification
 
-Run `dev/check qualification` manually on macOS arm64. The eight
+Run `dev/check qualification` manually on macOS arm64 or Linux x86_64. The eight
 `oracle-<lane>` profiles can also run independently, for example
 `dev/check oracle-xpg`. Each runs its native suite before the reference.
 A failed prerequisite fails that run. The default profile stays offline
 after acquisition and excludes these comparisons.
 
 The [launcher](dev/oracle) uses the lane locks, fresh scratch directories
-and loopback servers. It downloads and checks source archives and uses
-Go modules with checked-in checksums. Use a non-root account with Go
+and loopback servers. It keeps each verified download in `.work/oracle`
+under its SHA-256 and uses Go modules with checked-in checksums, so only the
+first run needs a network. `dev/oracle acquire xpg` stops after one lane's
+downloads. Use a non-root account with Go
 1.27.5, Node 26.14, Python 3.14.11, uv, jaq, curl, sha256sum,
 unzip, tar, CMake, Ninja, Make, Bison 3.8, Flex and a C/C++ toolchain.
-On Apple Silicon Homebrew, prepend `/opt/homebrew/opt/bison/bin` to PATH.
-Install the [pinned NATS server](projects/xnats/reference.lock.json)
-with the recorded Go command. Set NATS_SERVER to its absolute path
-if outside the default Go bin directory. The server digest, Python
-wheel and protoc download currently target this host. The native
-profile runs on all three supported platforms.
+
+The locks name the NATS server digest, PyArrow wheel and protoc archive for
+each target, and a host without an entry fails with an error that names it.
+
+- **macOS arm64:** with Homebrew, prepend `/opt/homebrew/opt/bison/bin` to PATH.
+  Install the [pinned NATS server](projects/xnats/reference.lock.json) with the
+  recorded Go command. Set NATS_SERVER to its absolute path if it is outside the
+  default Go bin directory.
+- **Linux:** use a glibc host, because the reference tools are glibc builds. The
+  XSH under test stays the static musl release. The launcher builds the NATS
+  server itself. It also needs `musl-gcc` (Ubuntu `musl-tools`): H3 is built
+  against musl so that both sides use the
+  [same libm](projects/xgeo/PARITY.md#the-reference-libm).
+
+Linux arm64 entries are pinned but have not run. The native profile runs on
+all three supported platforms.
 
 ## Performance
 

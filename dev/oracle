@@ -1,10 +1,19 @@
 #!/bin/sh
+# Compare one lane with its pinned reference. Every download is verified and kept in
+# .work/oracle by digest, so a later run needs no network.
+# Usage: dev/oracle LANE, or dev/oracle acquire LANE to stop after the downloads.
 set -eu
+usage() { echo 'usage: dev/oracle [acquire] LANE' >&2; exit 2; }
+acquire=
+if [ "${1-}" = acquire ]; then acquire=1; shift; fi
+[ "$#" -eq 1 ] || usage
 root=$PWD
 lane=$1
+[ -f "$root/projects/$lane/reference.lock.json" ] || usage
 project=$root/projects/$lane
 lock=$project/reference.lock.json
-mkdir -p "$root/.work/tmp"
+cache=$root/.work/oracle
+mkdir -p "$root/.work/tmp" "$cache"
 work=$(mktemp -d "$root/.work/tmp/$lane.XXXXXXXX")
 export TMPDIR=$work GOWORK=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 export PYTHONNOUSERSITE=1 PYTHONOPTIMIZE=0
@@ -28,7 +37,21 @@ trap cleanup EXIT
 trap 'trap - INT; kill -s INT "$$"' INT
 trap 'trap - TERM; kill -s TERM "$$"' TERM
 trap 'trap - HUP; kill -s HUP "$$"' HUP
+# Reference tools are development-only, so Linux hosts use glibc builds of them.
+case $(uname -s)-$(uname -m) in
+    Darwin-arm64) target=aarch64-apple-darwin ;;
+    Linux-aarch64 | Linux-arm64) target=aarch64-unknown-linux-gnu ;;
+    Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
+    *) target=$(uname -s)-$(uname -m) ;;
+esac
 pin() { jaq -er "$1" "$lock"; }
+# Read one field of a table keyed by target.
+target_pin() {
+    jaq -er --arg target "$target" "$1[\$target].$2 // empty" "$lock" || {
+        echo "No $lane reference is pinned for $target" >&2
+        return 1
+    }
+}
 verify() {
     digest=$(sha256sum "$1")
     if [ "${digest%% *}" != "$2" ]; then
@@ -36,17 +59,72 @@ verify() {
         exit 1
     fi
 }
+# Download into the cache unless the pinned bytes are there already.
 fetch() {
-    curl -qfsSL --retry 2 --max-time 300 "$1" -o "$2"
-    verify "$2" "$3"
+    kept=$cache/$2
+    if [ -f "$kept" ]; then
+        verify "$kept" "$2"
+        return
+    fi
+    curl -qfsSL --retry 2 --max-time 300 "$1" -o "$work/download"
+    verify "$work/download" "$2"
+    mv "$work/download" "$kept"
 }
+modules() { (cd "$1" && go mod download); }
 source_tree() {
-    fetch "https://codeload.github.com/$1/tar.gz/$2" source.tgz "$3"
     mkdir source
-    tar -xf source.tgz -C source --strip-components=1
+    tar -xf "$cache/$1" -C source --strip-components=1
 }
+archive() { fetch "https://codeload.github.com/$1/tar.gz/$2" "$3"; }
 port() { xsh "$root/dev/port.xsh"; }
 cd "$work"
+case "$lane" in
+xnats)
+    modules "$project/oracle"
+    if [ "$target" != aarch64-apple-darwin ] && [ -z "${NATS_SERVER-}" ]; then
+        modules "$project/oracle/server"
+    fi
+    ;;
+xarrow)
+    wheel_url=$(target_pin .independent_verification.pyarrow.wheels url)
+    wheel_sha=$(target_pin .independent_verification.pyarrow.wheels sha256)
+    fetch "$wheel_url" "$wheel_sha"
+    ;;
+xcrdt)
+    package_sha=$(pin .sample_oracle.sha256)
+    fetch "$(pin .sample_oracle.url)" "$package_sha"
+    ;;
+xgeo)
+    source_sha=$(pin .reference.archive_sha256)
+    archive uber/h3 "$(pin .reference.commit)" "$source_sha"
+    ;;
+xical)
+    source_sha=$(pin .libical.sha256)
+    fetch "$(pin .libical.archive)" "$source_sha"
+    ;;
+xwasm)
+    source_sha=$(pin '.oracles[0].archive_sha256')
+    memory_sha=$(pin .memory_corpus.sha256)
+    archive WebAssembly/wabt "$(pin '.oracles[0].commit')" "$source_sha"
+    fetch "https://raw.githubusercontent.com/WebAssembly/spec/$(pin .spec.commit)/test/core/memory.wast" "$memory_sha"
+    ;;
+xpg)
+    source_sha=$(pin '.references[2].archive_sha256')
+    archive postgres/postgres "$(pin '.references[2].commit')" "$source_sha"
+    modules "$project/reference"
+    ;;
+xgrpc)
+    source_sha=$(pin '.references[0].archive_sha256')
+    generator_url=$(target_pin '.references[0].generators' url)
+    generator_sha=$(target_pin '.references[0].generators' sha256)
+    archive protocolbuffers/protobuf "$(pin '.references[0].commit')" "$source_sha"
+    fetch "$generator_url" "$generator_sha"
+    modules "$project/dev/oracle"
+    ;;
+*) usage ;;
+esac
+if [ -n "$acquire" ]; then exit 0; fi
+export GOPROXY=off UV_OFFLINE=1
 case "$lane" in
 xarrow|xgrpc|xpg)
     generator=$root/dev/encode_reference.py
@@ -64,8 +142,17 @@ xarrow|xgrpc|xpg)
 esac
 case "$lane" in
 xnats)
-    binary=${NATS_SERVER:-$(go env GOPATH)/bin/nats-server}
-    verify "$binary" "$(pin '.references[0].observed_binary_sha256')"
+    if [ "$target" = aarch64-apple-darwin ]; then
+        binary=${NATS_SERVER:-$(go env GOPATH)/bin/nats-server}
+        server_sha=$(pin '.references[0].observed_binary_sha256')
+    else
+        binary=${NATS_SERVER:-$work/nats-server}
+        server_sha=$(target_pin '.references[0].linux_build.binaries' sha256)
+        if [ -z "${NATS_SERVER-}" ]; then
+            (cd "$project/oracle/server" && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$binary" github.com/nats-io/nats-server/v2)
+        fi
+    fi
+    verify "$binary" "$server_sha"
     listen=$(port)
     "$binary" -a 127.0.0.1 -p "$listen" -ports_file_dir "$work" > server.log 2>&1 &
     server=$!
@@ -82,17 +169,15 @@ xnats)
     go test -count=1 -v
     ;;
 xarrow)
-    url=$(pin '.independent_verification.pyarrow.url')
-    wheel=$work/${url##*/}
-    fetch "$url" "$wheel" "$(pin '.independent_verification.pyarrow.sha256')"
+    wheel=$work/${wheel_url##*/}
+    ln -s "$cache/$wheel_sha" "$wheel"
     cd "$project"
     python3 fixtures/verify.py fixtures/expected_stream.hex
     uv run --no-project --python 3.14.11 --with "$wheel" python fixtures/interop.py
     ;;
 xcrdt)
-    fetch "$(pin '.sample_oracle.url')" package.tgz "$(pin '.sample_oracle.sha256')"
     mkdir -p node_modules/@automerge/automerge
-    tar -xf package.tgz -C node_modules/@automerge/automerge --strip-components=1
+    tar -xf "$cache/$package_sha" -C node_modules/@automerge/automerge --strip-components=1
     cp "$project/reference/check.cjs" .
     node check.cjs
     cp -R "$project/reference" "$project/fixtures" .
@@ -100,10 +185,16 @@ xcrdt)
     NODE_PATH="$work/node_modules" node "$project/reference/encode_check.cjs"
     ;;
 xgeo)
-    source_tree uber/h3 "$(pin .reference.commit)" "$(pin .reference.archive_sha256)"
+    source_tree "$source_sha"
+    # Points on a cell edge follow the last bit of libm. The Linux XSH release uses musl's,
+    # so H3 has to as well.
+    if [ "$target" != aarch64-apple-darwin ]; then
+        export CC=musl-gcc
+        cc() { musl-gcc -static "$@"; }
+    fi
     cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DENABLE_DOCS=OFF -DENABLE_FORMAT=OFF -DENABLE_LINTING=OFF
     cmake --build build -j2 --target h3
-    cc -std=c11 -O3 -Ibuild/src/h3lib/include "$project/reference/cells.c" build/lib/libh3.a -o cells
+    cc -std=c11 -O3 -Ibuild/src/h3lib/include "$project/reference/cells.c" build/lib/libh3.a -lm -o cells
     ./cells generate > ids
     test "$(wc -l < ids)" -eq 3968
     ./cells < ids > expected
@@ -132,9 +223,7 @@ xgeo)
     ./resolutions centers < res-centers
     ;;
 xical)
-    fetch "$(pin .libical.archive)" source.tgz "$(pin .libical.sha256)"
-    mkdir source
-    tar -xf source.tgz -C source --strip-components=1
+    source_tree "$source_sha"
     cmake -S source -B build -G Ninja -Wno-dev -DLIBICAL_GOBJECT_INTROSPECTION=OFF -DLIBICAL_GLIB_BUILD_DOCS=OFF -DLIBICAL_GLIB=OFF
     cmake --build build -j2 --target ical
     cc -Ibuild/src/libical -Isource/src/libical "$project/reference/check.c" -Lbuild/lib -Wl,-rpath,"$work/build/lib" -lical -o check
@@ -143,8 +232,8 @@ xical)
     ./recurrence
     ;;
 xwasm)
-    source_tree WebAssembly/wabt "$(pin '.oracles[0].commit')" "$(pin '.oracles[0].archive_sha256')"
-    fetch "https://raw.githubusercontent.com/WebAssembly/spec/$(pin .spec.commit)/test/core/memory.wast" memory.wast "$(pin .memory_corpus.sha256)"
+    source_tree "$source_sha"
+    cp "$cache/$memory_sha" memory.wast
     cmake -S source -B build -G Ninja -DBUILD_TESTS=OFF -DBUILD_LIBWASM=OFF
     cmake --build build -j2 --target wast2json wasm-validate wat2wasm wasm-interp
     export PATH="$work/build:$PATH"
@@ -184,7 +273,7 @@ xwasm)
     (cd "$project" && xsht test tests/integers_test.xsh)
     ;;
 xpg)
-    source_tree postgres/postgres "$(pin '.references[2].commit')" "$(pin '.references[2].archive_sha256')"
+    source_tree "$source_sha"
     (cd source && ./configure --prefix="$work/pg" --without-icu --without-readline --without-zlib && make -j2 && make install)
     (cd "$project/reference" && go test -c -o "$work/pgxoracle")
     pg/bin/initdb -D data -A trust -U xpg --no-locale --encoding=UTF8
@@ -194,9 +283,8 @@ xpg)
     (cd "$project" && xsh tests/postgres_check.xsh "$listen")
     ;;
 xgrpc)
-    source_tree protocolbuffers/protobuf "$(pin '.references[0].commit')" "$(pin '.references[0].archive_sha256')"
-    fetch "$(pin '.references[0].generator')" protoc.zip "$(pin '.references[0].generator_sha256')"
-    unzip -q protoc.zip bin/protoc
+    source_tree "$source_sha"
+    unzip -q "$cache/$generator_sha" bin/protoc
     cd source
     ../bin/protoc -Isrc --edition_defaults_out=defaults src/google/protobuf/descriptor.proto
     verify defaults "$(pin '.references[0].edition_defaults_sha256')"
@@ -213,5 +301,4 @@ xgrpc)
     (cd "$project" && xsh fixtures/words.xsh) > "$work/xsh-words"
     cmp "$work/go-words" "$work/xsh-words"
     ;;
-*) exit 2 ;;
 esac

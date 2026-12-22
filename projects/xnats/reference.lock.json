@@ -18,7 +18,17 @@
       "build": "go install github.com/nats-io/nats-server/v2@99d56b4888e14d33fa42bae3cf9cc3e81607291f (go1.27.5 darwin/arm64)",
       "observed_version": "nats-server: v2.16.0-dev",
       "observed_binary_sha256": "f3ebaefcdc774d7ecbb6cfd830fd3c7ba8d2bc04ce6bafd211dbf6a527462922",
-      "observed_binary_path": "~/go/bin/nats-server (dev-only; not on production import path)"
+      "observed_binary_path": "~/go/bin/nats-server (dev-only; not on production import path)",
+      "linux_build": {
+        "module": "oracle/server (go.mod and go.sum pin the same commit)",
+        "command": "CGO_ENABLED=0 go build -trimpath -buildvcs=false github.com/nats-io/nats-server/v2",
+        "go": "go1.27.5",
+        "binaries": {
+          "x86_64-unknown-linux-gnu": { "sha256": "ac031657125d92ca7d9b9c2c468e756f4ed1b5e56219f140420453e6da411da4", "size": 26167764 },
+          "aarch64-unknown-linux-gnu": { "sha256": "66afe34d323ef940e27b04b91f2dce30ea915459a5c1bc16cf3c3a50100d8c36", "size": 24204206 }
+        },
+        "evidence": "The x86_64 digest repeated from two source paths and two empty module and build caches. The aarch64 binary was cross-built and has not run."
+      }
     },
     {
       "name": "nats.go",
