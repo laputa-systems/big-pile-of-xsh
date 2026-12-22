@@ -36,8 +36,13 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-20 | [A call that misses the scalar call plan costs 10,000 to 17,000 instructions; a scalar-plan call costs 400](#call-and-construction-cost) | xmcp | performance | high | XSH-558, [XSH #982](https://github.com/laputa-systems/xsh/pull/982) | reduced in `fefd5975`, the 3× target is unmet |
 | FB-21 | [Constructing a record costs 12,000 instructions for three fields, 19,000 for five, and 29,000 when two of the five take defaults](#call-and-construction-cost) | xmcp | performance | medium | XSH-558, [XSH #982](https://github.com/laputa-systems/xsh/pull/982) | reduced in `fefd5975`, the 3× target is unmet |
 | FB-22 | [A `proc` called through a record field costs 1.9 times the same call by name](#call-and-construction-cost) | xmcp | performance | medium | XSH-558, [XSH #982](https://github.com/laputa-systems/xsh/pull/982) | reduced in `fefd5975`, the 3× target is unmet |
-| FB-23 | [`if let w = a.b.c { return f(a, w) }` with an optional `proc` field `c` fails at run time with `compact.indexed-build` after `xsht check` passes](#optional-proc-field-in-a-nested-if-let) | xmcp | bug | medium | XSH-559 | open, still fails on `fefd5975` |
+| FB-23 | [`if let w = a.b.c { return f(a, w) }` with an optional `proc` field `c` fails at run time with `compact.indexed-build` after `xsht check` passes](#optional-proc-field-in-a-nested-if-let) | xmcp | bug | medium | XSH-559, [XSH #995](https://github.com/laputa-systems/xsh/pull/995) | fixed on master, awaiting a release. The same test through `guard` or an early return still fails (XSH-563) |
 | FB-24 | [`xsht profile` records nothing for code that a queue-fed `par-map` runs](#profiling-a-queue-fed-par-map) | xmcp | tooling | medium | XSH-560 | consumed in `fefd5975`: the XMCP server profile now lists `perform` and what it calls |
+| FB-25 | [`Bytes.hex()` has no inverse, while `Bytes.base64()` has `Str.base64_decode()`](#reading-a-hex-digest) | xcrdt | missing primitive | medium | — | open on `fefd5975` |
+| FB-26 | [`half(4) == Ok(expected)` is a type error when the error type is an enum: `Ok` and `Err` ignore the type of the other operand, `.Variant` uses it](../projects/xgeo/FEEDBACK.md#f-02--ok-and-err-ignore-the-other-operand-of--inference-low) | xgeo, xical | inference | medium | — | open on `fefd5975` |
+| FB-27 | [Two record literal shapes lose the expected type](#record-literals-that-lose-the-expected-type): a nested list whose records differ in an optional field, and `{}` for a `Map` field in a spread. The first reports "expected List[Record], found List[Record]" | xcrdt | inference | low | — | open on `fefd5975` |
+| FB-28 | A failed `assert a == b` on two Results prints `left: Result`, `right: Result`. Records, lists and optionals print their content | xical | diagnostics | low | — | open on `fefd5975` |
+| FB-29 | `{name.upper(): 1 for name in names}` is answered with "write `set.from([])`". The fix is `[name.upper()]: 1` | xical | diagnostics | low | — | open on `fefd5975` |
 
 ## Release comparison on Linux arm64 musl
 
@@ -275,6 +280,35 @@ proc main() [error] {
 ## Profiling a queue-fed par-map
 
 `xsht profile --quiet fixtures/bench.xsh < requests.jsonl` on the XMCP stdio server reports only the main-thread loop (`serve`, `method:push`, `method:remove`). Every function that `perform` runs inside the queue-fed `par-map` is absent, although the profile header lists "fused par-map/reduce workers" as unobserved. A server whose work happens in a work list cannot be profiled by function. XMCP profiled a copy of its server that drains the queue sequentially instead.
+
+## Reading a hex digest
+
+Dependency hashes and lock files carry digests as hex text. The best form found reads four bytes at a time through `Int`. On `fefd5975`, x86_64, one 32-byte digest took 24 us this way, 96 us digit by digit and 1 us through `base64_decode`. Using it cut one xcrdt replay from 4.4 s to 3.1 s.
+
+```xsh
+pure unhex(text: Str) -> Result[Bytes, Error] {
+  return Err(error.failure("invalid hex")) unless rx"\A(?:[0-9a-f]{8})*\z".matches(text)
+  Ok(bytes.concat([bytes.pack_be(f"0x{text.byte_slice(i * 8, 8)}" as Int, 4)? for i in range(text.byte_len() / 8)]))
+}
+```
+
+`xsht api search:hex` lists only the encoder.
+
+## Record literals that lose the expected type
+
+```xsh
+type Edit = {value: Str?}
+let edit = Edit(value: null)
+let flat = [edit, {...edit, value: "v"}]        # accepted
+let nested = [[edit], [{...edit, value: "v"}]]  # expected List[Record], found List[Record]
+
+type State = {names: Map[Int], order: List[Int]}
+let state = State(names: {a: 1}, order: [1])
+let list = [state, {...state, order: []}]       # accepted
+let map = [state, {...state, names: {}}]        # expected names: Map[Int], found names: Record
+```
+
+Annotating the binding accepts the last one.
 
 ## Producer review order
 

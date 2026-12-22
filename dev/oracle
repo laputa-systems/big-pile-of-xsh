@@ -221,6 +221,7 @@ xgeo)
     test "$(wc -l < res-cells)" -eq 39409
     (cd "$project" && xsh reference/resolutions.xsh centers "$work/res-cells") > res-centers
     ./resolutions centers < res-centers
+    (cd "$project" && reference/topology.sh "$work/build" "$work/topology")
     ;;
 xical)
     source_tree "$source_sha"

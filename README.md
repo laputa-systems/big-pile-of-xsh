@@ -212,9 +212,9 @@ Foreign tools stay outside the production import path.
 | [xgrpc](projects/xgrpc/PARITY.md) | 53 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries and descriptor metadata, no RPC transport |
 | [xpg](projects/xpg/PARITY.md) | 25 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of nullable bound parameters, multiple results and error recovery on 20devel |
 | [xwasm](projects/xwasm/PARITY.md) | 146 | Two official memory bounds, 68 WAT validation cases, 17 integer assertions, nine word assertions and raw float constants with pinned WABT |
-| [xcrdt](projects/xcrdt/PARITY.md) | 28 | Six byte-identical scalar change pairs exported to Automerge, 16 Automerge 3.6.0 change fixtures, keyed conflicts, concurrent list inserts, dependencies, actor forks and replay |
-| [xical](projects/xical/PARITY.md) | 36 | Pinned libical, 11 serialized content lines, five malformed cases and 67 daily, weekly and monthly recurrence instants |
-| [xgeo](projects/xgeo/PARITY.md) | 22 | H3 C, 3,968 IDs, 65,385 resolution-zero points, 27,152 point-to-cell comparisons and 39,409 cell centers at resolutions 0-15, all matching, ten great-circle pairs |
+| [xcrdt](projects/xcrdt/PARITY.md) | 41 | Automerge 3.6.0 in both directions: scalar map changes, list creation, insertion, update and deletion. 742 exported changes from 40 seeded histories are byte-identical, and heads, order and conflict sets agree after every step |
+| [xical](projects/xical/PARITY.md) | 56 | Pinned libical: 1,011 fields of 14 calendars, parsed and emitted, 100 refused files, 30,757 time conversions in zones a calendar defines, content lines and 67 recurrence instants |
+| [xgeo](projects/xgeo/PARITY.md) | 39 | H3 C: IDs, point-to-cell and cell centers at resolutions 0-15, 3,178,980 hierarchy rows, boundaries of 82,076 cells and 229,227 disk, ring and neighbor rows, all matching |
 
 See the [feedback index](docs/feedback-index.md) for reproductions and
 producer priorities and its consumption log for the producer fixes in use.
