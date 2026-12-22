@@ -125,3 +125,13 @@ test split_needs_complete_crlf {
     test.fail("missing CRLF")
   }
 }
+
+# Without these two limits a peer could make a buffer grow for ever.
+test an_incomplete_frame_has_a_bounded_length {
+  let line = b"A".repeat(frame.MAX_HEADER)?
+  assert frame.parse_frame(line)? == null
+  assert frame.parse_frame(bytes.concat([line, b"\r"]))? == null
+  assert frame.parse_frame(bytes.concat([line, b"\r\n"])) is Ok(_)
+  assert frame.parse_frame(bytes.concat([line, b"A\r"])) is Err(.TooLong)
+  assert frame.parse_frame(bytes.concat([line, b"A\r\n"])) is Err(.TooLong)
+}

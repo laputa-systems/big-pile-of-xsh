@@ -551,3 +551,22 @@ test dropping_a_peer_needs_no_stderr { |ctx|
   let _ = drop_with_stderr(ctx.core_dir, "2>&-")?
   if p"/dev/full".exists() { let _ = drop_with_stderr(ctx.core_dir, "2>/dev/full")? }
 }
+
+test full_payloads_may_be_pipelined { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let sub = connect_sub(srv.port, "a", null)?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  let payload = b"z".repeat(frame.MAX_PAYLOAD)?
+  let one = frame.encode_pub("a", null, payload)
+  # All but the end of a frame first, so that the next read holds that end and
+  # the start of another frame.
+  let cut = one.len() - 7
+  let _ = publisher.conn.send(one[..cut], timeout: 5 * 1s)?
+  let _ = time.sleep(200 * 1ms)
+  let _ = publisher.conn.send(bytes.concat([one[cut..], one]), timeout: 5 * 1s)?
+  let got = read_messages(sub.client, 2)?
+  assert got.payloads == [payload, payload]
+  let _ = client.close(client.ping(publisher)?)?
+  let _ = client.close(got.client)?
+  let _ = srv.handle.cancel()
+}

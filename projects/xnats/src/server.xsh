@@ -298,7 +298,7 @@ proc poll_conns(start: Live, limits: outbox.Limits) -> Result[Round, Error] {
       Ok(data) => {
         active = true
         let now = time.monotonic()?
-        if data.is_empty() or peer.buf.len() + data.len() > broker.MAX_BUFFER {
+        if data.is_empty() {
           live = finish_peer(live, peer, now)
         } else {
           live = read_frames(live, peer, data, limits, now)

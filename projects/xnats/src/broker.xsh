@@ -7,9 +7,6 @@
 # the broker process, so no shared mutable state or threads are needed.
 # The loop runs until the deadline passes or the listener closes.
 
-## Maximum bytes buffered for one connection before a frame completes.
-export const MAX_BUFFER = 1114112
-
 ## Idle sleep between poll rounds when nothing changed.
 export const POLL_IDLE_MS = 2
 

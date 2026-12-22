@@ -47,10 +47,14 @@ export pure parse_header(line: Bytes) -> Result[Frame, FrameError] {
 }
 
 # Parses one frame from `buf`. Returns null when more bytes are needed,
-## Err on malformed input, Ok(Frame) with `consumed` bytes used.
+## Err on malformed input, Ok(Frame) with `consumed` bytes used. So a buffer
+## that needs more bytes is never longer than one header line and one payload,
+## and a caller that parses before it reads again has a bounded buffer.
 export pure parse_frame(buf: Bytes) -> Result[Frame?, FrameError] {
   let idx = buf.find(b"\r\n")
   guard let at = idx else {
+    # One more byte can be the CR of a line that still fits.
+    fail .TooLong() when buf.len() > MAX_HEADER + 1
     return Ok(null)
   }
   let header = parse_header(buf.slice(0, at))?
