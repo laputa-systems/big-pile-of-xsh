@@ -225,8 +225,11 @@ test values_outside_the_type_are_rejected {
 
   assert typed.decode_value(1082, words(-2451546)?) is Err(pg.PgError.Protocol {..})
   assert typed.decode_value(1114, words(2147483647, -2)?) is Err(pg.PgError.Protocol {..})
-  assert typed.encode_value(700, .Float4(3.5e38)) is Err(pg.PgError.Protocol {..})
-  assert typed.encode_value(700, .Float4(-1e-46)) is Err(pg.PgError.Protocol {..})
+  for number in [3.5e38, 1e-46, 1e300] {
+    assert typed.encode_value(700, .Float4(number)) is Err(pg.PgError.Protocol {..}), f"{number}"
+    assert typed.encode_value(700, .Float4(-number)) is Err(pg.PgError.Protocol {..}), f"-{number}"
+  }
+
   assert typed.decode_value(2950, b"short") is Err(pg.PgError.Protocol {..})
   assert typed.decode_value(3802, b"") is Err(pg.PgError.Protocol {..})
   assert typed.decode_value(3802, b"\x02[1]") is Err(pg.PgError.Protocol {..})
@@ -241,6 +244,10 @@ test malformed_and_unsupported_arrays_are_rejected {
     words(0, 0, 25)?,
     words(0, 0, 23, 1)?,
     words(1, 0, 23)?,
+    # array_recv takes only 0 or 1 as the word that says whether NULLs follow.
+    words(0, 2, 23)?,
+    words(1, 255, 23, 1, 1, 4, 7)?,
+    words(1, -1, 23, 1, 1, 4, 7)?,
     words(1, 0, 25, 1, 1, 4, 7)?,
     words(1, 0, 23, 2, 1, 4, 7)?,
     words(1, 0, 23, 0, 1)?,
