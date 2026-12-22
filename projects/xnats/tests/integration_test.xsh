@@ -511,3 +511,43 @@ test limits_out_of_range_are_refused { |ctx|
     let _ = broker.cancel()
   }
 }
+
+## Drops one slow consumer of a broker whose stderr is as `redirect` says.
+proc drop_with_stderr(root: Path, redirect: Str) {
+  let sh = process.which("sh")?
+  let xsh = process.which("xsh")?
+  let script = f"exec \"$@\" {redirect}"
+  let cmd = process.command_argv(
+    sh,
+    ["sh", "-c", script, "sh", f"{xsh}", f"{root / p"src/server.xsh"}", "serve", "127.0.0.1", "0", "--max-pending=1048576"],
+  )
+  let handle = process.spawn_duplex(cmd, lifetime: 60 * 1s)?
+  let line = handle.read_stdout_line(256, timeout: 5 * 1s)?
+  if line == null { fail "broker did not print READY" }
+  let port = (line as Str).split(" ")[1].parse_int_decimal()?
+  let stalled = connect_sub(port, "large", null)?
+  var pub = client.connect("127.0.0.1", port)?
+  let payload = b"z".repeat(1048576)?
+  for _ in range(16) {
+    pub = client.ping(client.publish(pub, "large", null, payload)?)?
+  }
+
+  # The stalled peer was dropped, so its stream ends early.
+  var cur = stalled.client
+  var count = 0
+  loop {
+    guard let got = client.next_msg(cur) else { break }
+    cur = got.client
+    count += 1
+  }
+
+  if count >= 16 { fail "no peer was dropped" }
+  let _ = client.close(client.ping(pub)?)?
+  let _ = handle.cancel()
+  Ok(())
+}
+
+test dropping_a_peer_needs_no_stderr { |ctx|
+  let _ = drop_with_stderr(ctx.core_dir, "2>&-")?
+  if p"/dev/full".exists() { let _ = drop_with_stderr(ctx.core_dir, "2>/dev/full")? }
+}

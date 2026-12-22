@@ -63,10 +63,11 @@ proc drop_peer(live: Live, peer: broker.ConnState) [net, error] -> Live {
   {state: broker.remove_conn(live.state, peer.id), out: live.out.remove(peer.id)}
 }
 
-# Drops a peer that does not read fast enough, and says so on stderr.
+# Drops a peer that does not read fast enough, and says so on stderr. Nobody may
+# be reading that, which is no reason to stop serving the others.
 proc drop_slow(live: Live, peer: broker.ConnState, box: outbox.Outbox, reason: Str) -> Live {
-  io.write_stderr(f"slow consumer {peer.id}: {reason}, {box.bytes} bytes and {box.frames} messages pending\n")
-  io.flush_stderr()
+  let _ = io.write_stderr(f"slow consumer {peer.id}: {reason}, {box.bytes} bytes and {box.frames} messages pending\n")
+  let _ = io.flush_stderr()
   drop_peer(live, peer)
 }
 
