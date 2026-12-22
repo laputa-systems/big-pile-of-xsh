@@ -153,6 +153,8 @@ test malformed_and_unsupported_observances_are_refused {
     "FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU;UNTIL=20151025": "invalid-rule",
     "FREQ=YEARLY;COUNT=2;UNTIL=20151025T010000Z": "invalid-rule",
     "FREQ=YEARLY;COUNT=0": "invalid-rule",
+    "FREQ=YEARLY;COUNT=9223372036854775807": "accepted",
+    "FREQ=YEARLY;COUNT=9223372036854775808": "invalid-rule",
     "FREQ=YEARLY;BYMONTH=13": "invalid-rule",
     "FREQ=YEARLY;BYMONTH=10;BYMONTH=10": "invalid-rule",
     "FREQ=YEARLY;BYMONTH=10;BYDAY=0SU": "invalid-rule",
@@ -192,4 +194,26 @@ test observances_must_chain_and_stay_bounded {
     + "BEGIN:STANDARD\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0000\r\nDTSTART:20150101T120000\r\n"
     + f"RDATE:{dates.replace("T00", with: "T12")}\r\nEND:STANDARD\r\n"
   assert zones.resolve(source(zone_text("Z", many)), "Z", 2015, 2015) == Err(zones.TooManyTransitions)
+}
+
+test ended_rules_still_set_the_offset_after_them {
+  # Daylight time began three times and ended twice, so it stays in force from 2002.
+  let ended = "BEGIN:DAYLIGHT\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nDTSTART:20000402T020000\r\n"
+    + "RRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=1SU;COUNT=3\r\nEND:DAYLIGHT\r\n"
+    + "BEGIN:STANDARD\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nDTSTART:20001029T020000\r\n"
+    + "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU;COUNT=2\r\nEND:STANDARD\r\n"
+  guard let zone = zones.resolve(source(zone_text("Z", ended)), "Z", 2010, 2012) else { |error|
+    fail zones.describe(error)
+  }
+  assert instant_of(zone, at(2011, 1, 1, 0, 0)) == 1293840000 + 4 * 3600
+}
+
+test onsets_at_one_instant_must_agree {
+  # Both start at 2011-01-01 00:00 UTC, and each offset follows from the one before it.
+  let first = "BEGIN:STANDARD\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0100\r\nDTSTART:20110101T000000\r\nEND:STANDARD\r\n"
+  let second = "BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nDTSTART:20110101T010000\r\nEND:DAYLIGHT\r\n"
+  let twice = source(zone_text("Z", first + first))
+  assert zones.resolve(twice, "Z", 2010, 2012) is Ok(_)
+  let conflicting = source(zone_text("Z", first + second))
+  assert zones.resolve(conflicting, "Z", 2010, 2012) == Err(zones.InconsistentOffsets)
 }

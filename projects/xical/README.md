@@ -62,8 +62,10 @@ escapes stay raw.
 TZOFFSETFROM, TZOFFSETTO, RDATE and at most one RRULE of the form `FREQ=YEARLY`
 with an optional BYMONTH, a BYDAY from 1 to 4 or -1 to -4, COUNT or a UTC UNTIL.
 Every other rule part is `UnsupportedRule`, including BYMONTHDAY and a fifth
-weekday. DTSTART must match its rule, and each TZOFFSETFROM must be the offset in
-force before it.
+weekday. DTSTART must match its rule. From two days before the window on, each
+TZOFFSETFROM must be the offset in force before it; earlier changes are not checked
+for that. Two different changes at one instant are refused at any time up to the
+end of the window. Properties a component should not have, such as EXDATE, are ignored.
 
 A zone covers at most 31 UTC years and 64 changes, and a time outside its years
 is `OutsideWindow`. A TZID without a VTIMEZONE in the same calendar is
