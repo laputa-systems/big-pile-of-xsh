@@ -2,6 +2,11 @@
 
 use lines
 
+const NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
+
+# Every ASCII control character except tab.
+const CONTROLS = "\0\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\n\u{b}\u{c}\r\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}\u{7f}"
+
 ## A property name and its uninterpreted wire value.
 export type ContentLine = {name: Str, value: Str}
 
@@ -13,19 +18,7 @@ export type ParameterizedLine = {name: Str, parameters: List[Parameter], value: 
 
 ## Whether a name uses only ASCII letters, digits and hyphens.
 export pure valid_name(name: Str) -> Bool {
-  return false when name.is_empty()
-
-  var i = 0
-  while i < name.byte_len() {
-    let b = name.byte_at(i) ?? 0
-    if ! ((b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45) {
-      return false
-    }
-
-    i += 1
-  }
-
-  true
+  ! name.is_empty() and name.delete(NAME_CHARS).is_empty()
 }
 
 pure valid_safe_char(b: Int) -> Bool {
@@ -60,12 +53,9 @@ export pure parse_parameterized(input: Str) -> Result[ParameterizedLine, lines.L
   fail .TooLarge when input.byte_len() > 1048576
   fail .InvalidLine when input.find("\r") != null or input.find("\n") != null
   let length = input.byte_len()
-  var index = 0
-  while index < length {
-    let b = input.byte_at(index) ?? 0
-    break when b == 59 or b == 58
-    index += 1
-  }
+  let colon = input.find(":") ?? length
+  let semicolon = input.find(";") ?? length
+  var index = if semicolon < colon { semicolon } else { colon }
 
   fail .InvalidLine when index >= length
   let name = input.byte_slice(0, index)
@@ -198,11 +188,7 @@ export pure encode_text(text: Str) -> Result[Str, lines.LineError] {
 
 ## Whether raw value text is free of the control characters RFC 5545 excludes.
 export pure valid_value(value: Str) -> Bool {
-  for b in bytes.from_text(value) {
-    return false when b == 127 or (b < 32 and b != 9)
-  }
-
-  true
+  value.delete(CONTROLS).byte_len() == value.byte_len()
 }
 
 # RFC 5545 has no escape for a double quote inside a parameter value.
