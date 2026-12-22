@@ -25,7 +25,7 @@ The record types are exported, so a caller can build a wrong one. Every function
 Encoding checks counters, actors, dependency order and the age of references. Whether a reference exists in the history is known only at import, which refuses a change when
 
 - its operation counters do not follow those of all its dependencies,
-- its dependencies do not cover the author's previous change, the list, or an element or value it names,
+- its dependencies do not cover the author's previous change, the list, or an element or value it names, in a list or a register,
 - it forks an actor's sequence, repeats a dependency or reuses an operation id,
 - it updates or deletes an element without naming a value it replaces,
 - it writes a string to a key that holds a list, or creates a list at a key that holds anything.
@@ -36,7 +36,7 @@ Automerge 3.6.0 applies some of these. `reference/list_check.cjs` lists which, a
 
 One byte per actor. 256 operations, 1024 dependencies, 32 columns and 1 MiB per change. 256 writes per register; 256 insertions and 256 updates and deletions per list; 16 predecessors per operation; 4096 UTF-8 bytes per value or key. 4096 changes per unordered delivery. Operation counters up to 4294967294, the highest one from which Automerge 3.6.0 can still list its changes.
 
-These return an error: compressed chunks and columns, trailing extra bytes, overlong LEB128, messages when encoding, more than one key or list per change, map creation, nested lists, text, counters, marks, map deletions, and any value that is not a string. A message in an imported change is dropped, and so is its time.
+These return an error: compressed chunks and columns, trailing extra bytes, overlong LEB128, columns, actors or predecessors in a form Automerge would not write itself, messages when encoding, more than one key or list per change, map creation, nested lists, text, counters, marks, map deletions, and any value that is not a string. A message in an imported change is dropped, and so is its time.
 
 ## Tests
 

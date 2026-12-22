@@ -1,5 +1,6 @@
 // Compare list changes made by XSH with the locked @automerge/automerge
-// release, both ways, on seeded random editing histories. Set NODE_PATH as
+// release, both ways, on seeded random editing histories, and what both sides
+// make of crafted and damaged list and register changes. Set NODE_PATH as
 // described in PARITY.md and run from projects/xcrdt:
 //   node reference/list_check.cjs [SCENARIOS] [SEED]
 const assert = require("node:assert/strict");
@@ -44,25 +45,31 @@ const hex = bytes => Buffer.from(bytes).toString("hex");
 const TEXTS = ["", "", "a", "a", "b", "é", "日本", "😀", "x".repeat(40), "y".repeat(300)];
 const TIMES = [0, 1, -1, 1760000000, -62135596800, 2 ** 33, 63, 64, -64, -65];
 
-// The document as the XSH probe reports it: sorted heads, and every root list
-// with each element's conflict set as (counter, actor, value).
+// The document as the XSH probe reports it: sorted heads, and the conflict set
+// of every root register and list element as (counter, actor, value).
 function view(doc, change = "") {
   const backend = A.getBackend(doc);
   const lists = {};
-  for (const key of Object.keys(doc)) {
-    const object = A.getObjectId(doc[key]);
-    lists[key] = [...doc[key]].map((visible, index) => {
-      const entries = backend.getAll(object, index).map(([type, value, id]) => {
-        assert.equal(type, "str");
-        const [counter, actor] = id.split("@");
-        return { counter: Number(counter), actor: parseInt(actor, 16), value };
-      });
-      entries.sort((a, b) => a.counter - b.counter || a.actor - b.actor);
-      assert.equal(String(visible), entries.at(-1).value);
-      return entries;
+  const registers = {};
+  const conflicts = (object, at, visible) => {
+    const entries = backend.getAll(object, at).map(([type, value, id]) => {
+      assert.equal(type, "str");
+      const [counter, actor] = id.split("@");
+      return { counter: Number(counter), actor: parseInt(actor, 16), value };
     });
+    entries.sort((a, b) => a.counter - b.counter || a.actor - b.actor);
+    assert.equal(String(visible), entries.at(-1).value);
+    return entries;
+  };
+  for (const key of Object.keys(doc)) {
+    if (Array.isArray(doc[key])) {
+      const object = A.getObjectId(doc[key]);
+      lists[key] = [...doc[key]].map((visible, index) => conflicts(object, index, visible));
+    } else {
+      registers[key] = conflicts("_root", key, doc[key]);
+    }
   }
-  return { change, heads: [...A.getHeads(doc)].sort(), lists };
+  return { change, heads: [...A.getHeads(doc)].sort(), lists, registers };
 }
 
 function randomScenario() {
@@ -231,10 +238,11 @@ for (const [number, run] of runs.entries()) {
 assert.equal(at, imported.length);
 // Changes no editor makes, built with Automerge's own encoder on one shared
 // base. Each row says whether Automerge takes the change and then shows
-// the result and lists its changes, whether it can then save and reload the document, and whether XSH
-// takes the change. XSH is stricter: it refuses every history Automerge
-// cannot reload, and references the dependencies do not cover. The one
-// exception is a counter near the limit, where Automerge runs out of memory.
+// the result and lists its changes, whether it can then save and reload the
+// document, and whether XSH takes the change. XSH is stricter: in these tables
+// it refuses what Automerge cannot reload, and references the dependencies do
+// not cover. The one exception is a counter near the limit, where Automerge
+// runs out of memory.
 now = 0;
 const base = A.change(A.from({ items: [] }, "05"), doc => {
   doc.items.push(scalar("a"), scalar("b"), scalar("c"));
@@ -301,17 +309,160 @@ for (const [i, [name, bytes, taken, reloads, xsh]] of offers.entries()) {
   assert.equal(offered[i + 1].change === "accepted", xsh, `XSH taking: ${name}`);
 }
 
-// Damaged changes: one to three bytes of a valid change replaced, with the
-// checksum made right again. Whatever XSH takes, Automerge has to take too,
-// with the same result. XSH may refuse more.
-const history = ["list_create", "list_left", "list_right", "list_update", "list_delete"].map(name =>
-  fs.readFileSync(path.join(root, "fixtures", "changes", `${name}.bin`)),
-);
-const sources = ["list_mixed", "list_mixed", "list_after"].map(name =>
-  fs.readFileSync(path.join(root, "fixtures", "changes", `${name}.bin`)),
-);
-const damaged = Array.from({ length: 1500 }, () => {
-  const chunk = Buffer.from(pick(sources));
+const fixture = name => fs.readFileSync(path.join(root, "fixtures", "changes", `${name}.bin`));
+
+// Take a change apart into the bytes before its columns, the other actors apart
+// from those, and its columns; and put it together with the right lengths and
+// checksum.
+function takeApart(chunk) {
+  let at = 9;
+  const number = () => {
+    let value = 0;
+    for (let place = 1; ; place *= 128) {
+      assert.ok(at < chunk.length);
+      const byte = chunk[at++];
+      value += (byte & 127) * place;
+      if (byte < 128) return value;
+    }
+  };
+  const run = length => [...chunk.subarray(at, (at += length))];
+  number();
+  const start = at;
+  run(32 * number());
+  run(number());
+  for (let field = 0; field < 3; field++) number(); // sequence, first counter, time
+  run(number());
+  const head = [...chunk.subarray(start, at)];
+  const others = Array.from({ length: number() }, () => run(number()));
+  const columns = Array.from({ length: number() }, () => [number(), number()]).map(([spec, length]) => [spec, run(length)]);
+  assert.equal(at, chunk.length);
+  return { head, others, columns };
+}
+function number(value) {
+  return value < 128 ? [value] : [(value % 128) + 128, ...number(Math.floor(value / 128))];
+}
+function sign(chunk) {
+  createHash("sha256").update(chunk.subarray(8)).digest().copy(chunk, 4, 0, 4);
+  return chunk;
+}
+function putTogether({ head, others, columns }) {
+  const body = [
+    ...head,
+    ...number(others.length), ...others.flatMap(actor => [...number(actor.length), ...actor]),
+    ...number(columns.length), ...columns.flatMap(([spec, data]) => [...number(spec), ...number(data.length)]),
+    ...columns.flatMap(([, data]) => data),
+  ];
+  return sign(Buffer.from([133, 111, 74, 131, 0, 0, 0, 0, 1, ...number(body.length), ...body]));
+}
+for (const file of fs.readdirSync(path.join(root, "fixtures", "changes"))) {
+  const chunk = fixture(path.basename(file, ".bin"));
+  assert.deepEqual(putTogether(takeApart(chunk)), chunk);
+}
+
+// Register changes and other spellings of a change's columns. Each row gives a
+// whole history in dependency order, and then the same answers as above. XSH
+// has to give its answer for every order in which the changes can arrive.
+// Automerge does not: it panics when a predecessor its change does not depend
+// on arrives later.
+const write = (actor, startOp, deps, ops = [{}], seq = 1) =>
+  Buffer.from(A.encodeChange({
+    actor, seq, startOp, time: 0, message: null, deps: deps.map(b => A.decodeChange(b).hash).sort(),
+    ops: ops.map(op => ({ action: "set", obj: "_root", key: "x", value: actor, pred: [], ...op })),
+  }));
+const w1 = write("01", 1, []);
+const w2 = write("02", 1, []);
+const otherKey = write("04", 1, [], [{ key: "y" }]);
+const late = write("02", 2, [otherKey]);
+const w1b = write("01", 2, [w1], [{ pred: ["1@01"] }], 2);
+const w1c = write("01", 3, [w1b], [{ pred: ["2@01"] }, { pred: ["3@01"] }], 3);
+const replacing = (startOp, deps, ...pred) => write("03", startOp, deps, [{ pred }]);
+const respelled = (name, edit) => {
+  const parts = takeApart(fixture(name));
+  const columns = new Map(parts.columns);
+  edit(columns, parts);
+  return putTogether({ ...parts, columns: [...columns].sort(([a], [b]) => a - b) });
+};
+const single = edit => [respelled("single_first", edit)];
+const lists = ["list_create", "list_left", "list_right"].map(fixture);
+const listed = edit => [...lists, respelled("list_after", edit)];
+const pushed = edit => [lists[0], respelled("list_left", edit)];
+const branches = ["single_first", "single_second", "branch_left", "branch_right"].map(fixture);
+const merged = edit => [...branches, respelled("resolved", edit)];
+const histories = [
+  ["replacing write", [w1, replacing(2, [w1], "1@01")], true, true, true],
+  ["write without a predecessor", [w1, replacing(2, [w1])], true, true, true],
+  ["two writes with one predecessor", [w1, write("03", 2, [w1], [{ pred: ["1@01"] }, { pred: ["1@01"] }])], true, true, true],
+  ["predecessor of an earlier change", [w1, w1b, w1c, replacing(5, [w1c], "1@01")], true, true, true],
+  ["predecessor outside its history", [w1, w2, replacing(2, [w1], "1@02")], true, true, false],
+  ["predecessor held back by its own dependency", [w1, otherKey, late, replacing(3, [w1], "2@02")], true, true, false],
+  ["one of two predecessors outside its history", [w1, w2, replacing(2, [w1], "1@01", "1@02")], true, true, false],
+  ["predecessor in a later change of a known actor", [w1, w1b, w1c, replacing(5, [w1b], "3@01")], true, true, false],
+  ["unknown predecessor", [w1, replacing(2, [w1], "1@02")], false, false, false],
+  ["predecessor of another key", [w1, otherKey, replacing(2, [w1, otherKey], "1@04")], false, false, false],
+  ["predecessor made by the same operation", [w1, replacing(2, [w1], "2@03")], false, false, false],
+  ["repeated predecessor", [w1, replacing(2, [w1], "1@01", "1@01")], true, true, false],
+  ["same columns", single(() => {}), true, true, true],
+  ["single value as a run of one", single(c => c.set(112, [1, 0])), true, false, false],
+  ["single key as a run of one", single(c => c.set(21, [1, 1, 120])), true, false, false],
+  ["null run of none", single(c => c.set(112, [127, 0, 0, 0])), true, false, false],
+  ["run in two parts", pushed(c => c.set(66, [127, 1, 127, 1])), true, false, false],
+  ["run as single values", pushed(c => c.set(66, [126, 1, 1])), true, false, false],
+  ["insert flags with an empty run", single(c => c.set(52, [1, 0])), true, false, false],
+  ["empty object columns", single(c => c.set(1, []).set(2, [])), true, false, false],
+  ["object columns of nulls", single(c => c.set(1, [0, 1]).set(2, [0, 1])), true, false, false],
+  ["empty element column", single(c => c.set(17, [])), true, false, false],
+  ["empty key column", listed(c => c.set(21, [])), true, false, false],
+  ["key column of nulls", listed(c => c.set(21, [0, 1])), true, false, false],
+  ["empty predecessor actors", single(c => c.set(113, [])), false, false, false],
+  ["empty predecessor counters", single(c => c.set(115, [])), false, false, false],
+  ["empty predecessor columns", single(c => c.set(113, []).set(115, [])), true, false, false],
+  ["mark expansion of false", single(c => c.set(148, [1])), true, false, false],
+  ["mark names of null", listed(c => c.set(165, [0, 1])), true, false, false],
+  ["predecessors in another order", merged(c => c.set(113, [126, 2, 1])), true, false, false],
+  ["actors in another order", merged((c, parts) => parts.others.reverse() && c.set(113, [126, 2, 1])), true, false, false],
+  ["repeated actor", merged((_, parts) => parts.others.push([2])), true, false, false],
+  ["author among the other actors", merged((_, parts) => parts.others.push([3])), true, false, false],
+  ["unused actor", merged((_, parts) => parts.others.push([9])), false, false, false],
+];
+function orders(items) {
+  if (items.length < 2) return [items];
+  return items.flatMap((item, i) => orders(items.toSpliced(i, 1)).map(rest => [item, ...rest]));
+}
+const arrivals = histories.flatMap(([name, changes, , , xsh]) => orders(changes).map(order => ({ name, changes, order, xsh })));
+const given = [...new Set(arrivals.flatMap(({ changes }) => changes))];
+const answers = runXsh([
+  {
+    actors: [0],
+    given: given.map(b => b.toString("base64")),
+    steps: arrivals.map(({ order }) => ({
+      kind: "offer", replica: 0, key: "", actions: [], time: 0, changes: order.map(b => given.indexOf(b)),
+    })),
+  },
+]);
+for (const [name, changes, taken, reloads] of histories) {
+  const offer = () => {
+    const [doc] = A.applyChanges(A.init(), changes);
+    // Automerge keeps quiet about a change it holds back.
+    assert.equal(A.getAllChanges(doc).length, changes.length);
+    return doc;
+  };
+  assert.equal(attempt(() => view(offer())), taken, `Automerge taking: ${name}`);
+  assert.equal(attempt(() => assert.deepEqual(view(A.load(A.save(offer()))), view(offer()))), reloads, `Automerge reloading: ${name}`);
+}
+for (const [i, { name, changes, xsh }] of arrivals.entries()) {
+  assert.equal(answers[i].change === "accepted", xsh, `XSH taking: ${name}`);
+  if (xsh) assert.deepEqual(answers[i], { ...view(A.applyChanges(A.init(), changes)[0], "accepted"), pending: 0 }, name);
+}
+
+// Damaged changes with the checksum made right again. In the first group one to
+// three bytes are replaced. In the others bytes of the columns are inserted,
+// deleted or replaced, runs are spelled another way or the other actors change,
+// one to three times, and the lengths are made right too. Whatever XSH takes, Automerge has to take, show
+// and reload with the same result. XSH may refuse more.
+const listHistory = ["list_create", "list_left", "list_right", "list_update", "list_delete"].map(fixture);
+const listSources = ["list_mixed", "list_mixed", "list_after"].map(fixture);
+function replaceBytes(source) {
+  const chunk = Buffer.from(source);
   // The magic, checksum, type and length take the first 11 bytes at most, and
   // the dependencies follow. Leave those alone: they would only go missing.
   const start = 11 + 1 + 32 * chunk[chunk[9] & 128 ? 11 : 10];
@@ -319,27 +470,66 @@ const damaged = Array.from({ length: 1500 }, () => {
     const at = start + below(chunk.length - start);
     chunk[at] = pick([0, 1, 2, 3, 127, 128, 255, chunk[at] ^ (1 << below(8)), (chunk[at] + 1) & 255]);
   }
-  createHash("sha256").update(chunk.subarray(8)).digest().copy(chunk, 4, 0, 4);
-  return chunk;
-});
-const judged = runXsh([
-  {
-    actors: [0],
-    given: [...history, ...damaged].map(b => b.toString("base64")),
-    steps: [history.map((_, i) => i), ...damaged.map((_, i) => [i + history.length])].map((changes, i) => ({
-      kind: i ? "offer" : "deliver", replica: 0, key: "", actions: [], time: 0, changes,
-    })),
-  },
-]);
-let survived = 0;
-for (const [i, chunk] of damaged.entries()) {
-  const { change, pending, ...held } = judged[i + 1];
-  if (change !== "accepted") continue;
-  survived += 1;
-  const [doc] = A.applyChanges(A.applyChanges(A.init(), history)[0], [chunk]);
-  assert.deepEqual(held, { heads: view(doc).heads, lists: view(doc).lists }, `damaged change ${chunk.toString("hex")}`);
+  return sign(chunk);
 }
-assert.ok(survived > 0 && survived < damaged.length);
+function editColumns(source) {
+  const parts = takeApart(source);
+  const byte = () => pick([0, 0, 1, 2, 3, 4, 125, 126, 127, 128, below(256)]);
+  for (let edits = 1 + below(3); edits > 0; edits--) {
+    if (below(12) === 0) {
+      if (below(2)) parts.others.reverse();
+      else parts.others.splice(below(parts.others.length + 1), below(2), [below(10)]);
+      continue;
+    }
+    const spec = pick([1, 2, 17, 19, 21, 52, 66, 86, 87, 112, 113, 115, 148, 165]);
+    if (below(5) === 0 && !parts.columns.some(([known]) => known === spec)) {
+      parts.columns.push([spec, pick([[], [byte()], [0, byte()], [byte(), byte()]])]);
+      parts.columns.sort(([a], [b]) => a - b);
+      continue;
+    }
+    const [, data] = pick(parts.columns);
+    const at = below(data.length + 1);
+    const kind = below(5);
+    if (kind === 0) data.splice(at, 0, byte());
+    else if (kind === 1) data.splice(at, 1);
+    else if (kind === 2) data.splice(at, 1, byte());
+    else if (kind === 3) data.splice(at, 0, ...pick([[0, 0], [0, 1], [1, byte()], [127, byte()]]));
+    // One value as a run, or a run of the same value split in two.
+    else if (data[at] === 127) data[at] = 1;
+    else if (data[at] > 1 && data[at] < 64) data.splice(at, 1, data[at] - 1, data[at + 1] ?? 0, 1);
+  }
+  return putTogether(parts);
+}
+const groups = [
+  ["replaced bytes", 1500, listHistory, listSources, replaceBytes],
+  ["list columns", 1500, listHistory, listSources, editColumns],
+  ["register columns", 1500, branches, ["resolved", "resolved", "multi"].map(fixture), editColumns],
+];
+const damage = groups.map(([name, size, history, sources, spoil]) => {
+  const damaged = Array.from({ length: size }, () => spoil(pick(sources)));
+  const judged = runXsh([
+    {
+      actors: [0],
+      given: [...history, ...damaged].map(b => b.toString("base64")),
+      steps: [history.map((_, i) => i), ...damaged.map((_, i) => [i + history.length])].map((changes, i) => ({
+        kind: i ? "offer" : "deliver", replica: 0, key: "", actions: [], time: 0, changes,
+      })),
+    },
+  ]);
+  let survived = 0;
+  for (const [i, chunk] of damaged.entries()) {
+    const actual = judged[i + 1];
+    if (actual.change !== "accepted") continue;
+    survived += 1;
+    const [doc] = A.applyChanges(A.applyChanges(A.init(), history)[0], [chunk]);
+    const message = `${name}: ${chunk.toString("hex")}`;
+    assert.deepEqual(actual, { ...view(doc, "accepted"), pending: 0 }, message);
+    assert.doesNotThrow(() => A.load(A.save(doc)), message);
+    assert.deepEqual(view(A.load(A.save(doc))), view(doc), message);
+  }
+  assert.ok(survived > 0 && survived < damaged.length);
+  return `${survived} of ${size} with ${name}`;
+});
 
 // A full run has to reach the interesting cases.
 if (count >= 40) assert.ok(totals.held > 0 && totals.heads > 0 && totals.conflicts > 0 && totals.unchanged > 0);
@@ -348,5 +538,6 @@ console.log(
   `${count} random list histories matched Automerge 3.6.0: ${totals.made} changes byte for byte, ` +
     `${views.length} states (${totals.heads} with several heads, ${totals.conflicts} with element conflicts, ` +
     `${totals.held} with changes held back), ${totals.delivered} deliveries, both imports ` +
-    `and ${offers.length} crafted changes; of ${damaged.length} damaged changes XSH took ${survived}, as Automerge did`,
+    `and ${offers.length} crafted changes; ${histories.length} crafted register and column histories in ${arrivals.length} orders; ` +
+    `of the damaged changes XSH took ${damage.join(", ")}, and Automerge took and reloaded all of these`,
 );

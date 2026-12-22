@@ -104,12 +104,28 @@ At the end every replica receives everything. The script then checks that
   shuffled with repeats;
 - XSH reaches the same state from Automerge's bytes, one at a time,
   shuffled with repeats;
-- both sides treat 22 crafted changes as the script's table says. It
+- both sides treat 22 crafted list changes as the script's table says. It
   records where Automerge applies what XSH refuses, and whether Automerge
-  can then reload its own document;
-- of 1500 valid changes with one to three bytes replaced and the checksum
-  made right again, Automerge takes each one that XSH takes, with the same
-  result.
+  can then reload its own document. XSH takes one that Automerge cannot
+  reload: the highest operation counter, which makes it run out of memory;
+- both sides treat 34 small histories as a second table says: register
+  writes with various predecessors, and changes whose columns, other
+  actors or predecessors are not written as Automerge would. XSH gives
+  the same answer for all 790 orders in which these can arrive;
+- of 4500 damaged changes with the checksum made right again, Automerge
+  takes each one that XSH takes, shows the same result, and still does
+  after a save and a reload. In 1500 list changes one to three bytes are
+  replaced. In 1500 list and 1500 register changes, column bytes are
+  inserted, deleted or replaced, runs split, or other actors changed. With
+  the default seed XSH takes 99, 128 and 95 of them.
+
+These differences are deliberate. Automerge applies a register write that
+names a predecessor its dependencies do not cover if that write is already
+there, and panics if it is not; XSH refuses it either way. Automerge also
+applies most unusual spellings, such as a single value written as a run of
+one, an empty column, or a column of nulls, but it writes the
+usual form when it saves, so the document it saved no longer loads. XSH
+refuses them when it decodes the change.
 
 Change bytes are comparable because both sides sort dependencies and
 other actors, chain values that are inserted together, and use the same
