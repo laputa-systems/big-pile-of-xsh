@@ -38,7 +38,7 @@ test what_the_broker_cannot_do_is_refused_by_name {
     {text: "{\"protocol\":-1}", want: "invalid client protocol"},
     {text: "{\"account\":\"a\"}", want: "Authorization Violation"},
     {text: "{\"new_account\":true}", want: "Authorization Violation"},
-    {text: "{\"headers\":true,\"no_responders\":true}", want: "no responders requires headers support"},
+    {text: "{\"headers\":false,\"no_responders\":true}", want: "no responders requires headers support"},
   ] {
     if let Err(.Refused as failure) = options.read_connect(options.defaults(), item.text) {
       assert failure.message == item.want, item.text
@@ -47,6 +47,9 @@ test what_the_broker_cannot_do_is_refused_by_name {
     }
   }
 
-  let accepted = "{\"protocol\":1,\"headers\":true,\"no_responders\":false,\"tls_required\":true,\"account\":\"\"}"
-  assert options.read_connect(options.defaults(), accepted) is Ok(_)
+  let accepted = "{\"protocol\":1,\"headers\":true,\"no_responders\":true,\"tls_required\":true,\"account\":\"\"}"
+  let first = options.read_connect(options.defaults(), accepted)?
+  assert first.headers and first.no_responders and first.protocol == 1
+  # Fields of an earlier CONNECT stay, so taking headers away needs both.
+  assert options.read_connect(first, "{\"headers\":false}") is Err(.Refused)
 }

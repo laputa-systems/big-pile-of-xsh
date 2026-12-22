@@ -13,20 +13,22 @@ use options
 export const POLL_IDLE_MS = 2
 
 ## One live connection: owned socket, the start of a frame that is not complete
-## yet, whether it has sent CONNECT, and what that asked for.
+## yet, whether it has sent CONNECT, and what that asked for. `info` is the
+## second INFO, which follows the first PONG after CONNECT, or empty after that.
 export type ConnState = {
   id: Int,
   conn: TcpConnection,
   buf: Bytes,
   connected: Bool,
   options: options.Options,
+  info: Bytes = b"",
 }
 
-## One subscription record. `delivered` counts deliveries so far and
+## One subscription record. The client chose `sid`, which may be any token. `delivered` counts deliveries so far and
 ## `max_msgs` is an absolute delivery limit (0 means unlimited).
 export type Sub = {
   conn_id: Int,
-  sid: Int,
+  sid: Str,
   subject: Str,
   queue: Str?,
   delivered: Int,
@@ -125,7 +127,7 @@ export pure drop_subs_for(state: BrokerState, conn_id: Int) -> BrokerState {
 }
 
 ## Removes one subscription by sid on one connection.
-export pure drop_sub(state: BrokerState, conn_id: Int, sid: Int) -> BrokerState {
+export pure drop_sub(state: BrokerState, conn_id: Int, sid: Str) -> BrokerState {
   var subs: List[Sub] = [s for s in state.subs if s.conn_id != conn_id or s.sid != sid]
   {
     next_conn_id: state.next_conn_id,
@@ -139,7 +141,7 @@ export pure drop_sub(state: BrokerState, conn_id: Int, sid: Int) -> BrokerState 
 }
 
 ## Whether a connection has a subscription with this sid.
-export pure has_sub(state: BrokerState, conn_id: Int, sid: Int) -> Bool {
+export pure has_sub(state: BrokerState, conn_id: Int, sid: Str) -> Bool {
   for sub in state.subs {
     return true when sub.conn_id == conn_id and sub.sid == sid
   }
@@ -148,10 +150,10 @@ export pure has_sub(state: BrokerState, conn_id: Int, sid: Int) -> Bool {
 }
 
 ## Adds a subscription; returns the new state and the assigned sid.
-export type SubResult = {state: BrokerState, sid: Int}
+export type SubResult = {state: BrokerState, sid: Str}
 
 ## Adds a subscription; returns the new state and the assigned sid.
-export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?, sid: Int) -> SubResult {
+export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?, sid: Str) -> SubResult {
   for sub in state.subs {
     return {state: state, sid: sid} when sub.conn_id == conn_id and sub.sid == sid
   }
@@ -175,7 +177,7 @@ export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?,
 ## greater than the subscription's delivered count sets an absolute delivery
 ## limit; otherwise the subscription is removed immediately. Repeated requests
 ## replace the limit, and unknown subscriptions are ignored.
-export pure unsub(state: BrokerState, conn_id: Int, sid: Int, max_msgs: Int) -> BrokerState {
+export pure unsub(state: BrokerState, conn_id: Int, sid: Str, max_msgs: Int) -> BrokerState {
   var found = false
   var delivered = 0
   for sub in state.subs {
@@ -227,6 +229,17 @@ export pure remove_conn(state: BrokerState, conn_id: Int) -> BrokerState {
     pinged: state.pinged,
     queue_cursors: dropped.queue_cursors,
   }
+}
+
+## The sid under which a connection itself hears `subject` outside any queue
+## group, or null. That is where it learns that nobody answers its request.
+export pure sid_for(state: BrokerState, conn_id: Int, subject: Str) -> Str? {
+  return null when has_empty_token(subject)
+  for sub in state.subs {
+    return sub.sid when sub.conn_id == conn_id and sub.queue == null and subject_matches(sub.subject, subject)
+  }
+
+  null
 }
 
 ## Recipients selected for one published message plus the updated state.

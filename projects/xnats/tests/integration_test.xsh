@@ -594,6 +594,15 @@ test bad_input_closes_only_its_own_connection { |ctx|
     b"MSG a 1 1\r\nx",
     b"HPUB",
     b"HMSG a 1 1\r\nx",
+    b"HPUB a 1 1\r\nx",
+    b"CONNECT {\"headers\":true}\r\nHPUB a 2 1\r\nx",
+    b"CONNECT {\"headers\":true}\r\nHPUB a x 1\r\nx",
+    b"CONNECT {\"headers\":true}\r\nHPUB a 1\r\nx",
+    b"CONNECT {\"headers\":true}\r\nHPUB a 1048577 1048577",
+    b"INFO [",
+    b"PING a\rb",
+    b"PUB a 1\r\nxy\r\n",
+    bytes.concat([b"SUB ", b"a".repeat(4095)?, b" 2"]),
     b"QUIT",
     b"BOGUS",
     b"\xff\xfe",
@@ -640,7 +649,7 @@ test options_and_subjects_answer_as_nats_server_does { |ctx|
     },
     {
       sent: b"connect {\"VERBOSE\":false}\r\nsub a 1\r\nPub\ta\t001\r\nx\r\nPONG\r\nping\r\n",
-      want: b"MSG a 1 1\r\nx\r\nPONG\r\n",
+      want: b"MSG a 1 001\r\nx\r\nPONG\r\n",
     },
     {
       sent: b"CONNECT {\"verbose\":false}\r\nSUB a 1\r\nCONNECT {\"echo\":false}\r\nPUB a 1\r\nx\r\nSUB a 1\r\nPUB a 1\r\nx\r\nPING\r\n",
@@ -653,6 +662,18 @@ test options_and_subjects_answer_as_nats_server_does { |ctx|
     {
       sent: b"CONNECT {\"verbose\":false,\"pedantic\":false}\r\nSUB > 1\r\nPUB a..b 1\r\nx\r\nPUB a.* 1\r\ny\r\nPING\r\n",
       want: b"MSG a.* 1 1\r\ny\r\nPONG\r\n",
+    },
+    {
+      sent: b"CONNECT {\"verbose\":false}\nSUB a x7\nSUB b 007\r\n+OK\r\nINFO {}\r\nPUB a 1\nx\r\nUNSUB 7\r\nPUB b 1\r\ny\r\nPINGX\r\n",
+      want: b"MSG a x7 1\r\nx\r\nMSG b 007 1\r\ny\r\nPONG\r\n",
+    },
+    {
+      sent: b"CONNECT {\"verbose\":false,\"headers\":true}\r\nSUB a 1\r\nHPUB a r 24 25\r\nNATS/1.0\r\nKey: value\r\n\r\nx\r\nHPUB a 0 1\r\ny\r\nPING\r\n",
+      want: b"HMSG a 1 r 24 25\r\nNATS/1.0\r\nKey: value\r\n\r\nx\r\nMSG a 1 1\r\ny\r\nPONG\r\n",
+    },
+    {
+      sent: b"CONNECT {\"verbose\":false,\"headers\":true}\r\nCONNECT {\"headers\":false}\r\nSUB a 1\r\nCONNECT {\"headers\":true,\"no_responders\":true}\r\nSUB in.* 2\r\nPUB svc in.x 1\r\nx\r\nPING\r\n",
+      want: b"HMSG in.x 2 35 35\r\nNATS/1.0 503\r\nNats-Subject: svc\r\n\r\n\r\nPONG\r\n",
     },
   ]
   for item in cases {

@@ -17,7 +17,14 @@ const TEXTS = [
 ]
 
 ## Options that change what the broker sends to one client.
-export type Options = {echo: Bool, verbose: Bool, pedantic: Bool}
+export type Options = {
+  echo: Bool,
+  verbose: Bool,
+  pedantic: Bool,
+  headers: Bool = false,
+  no_responders: Bool = false,
+  protocol: Int = 0,
+}
 
 ## What nats-server assumes until a CONNECT says otherwise.
 export pure defaults() -> Options {
@@ -33,7 +40,7 @@ export error OptionsError = Malformed(message: Str) | Refused(message: Str)
 ## any case, unknown fields are ignored and a wrong type is an error.
 export pure read_connect(before: Options, text: Str) -> Result[Options, OptionsError] {
   var flags: Map[Bool] = {}
-  var protocol = 0
+  var protocol = before.protocol
   var account = ""
   match json.decode(text) {
     Ok(document) => {
@@ -78,13 +85,17 @@ export pure read_connect(before: Options, text: Str) -> Result[Options, OptionsE
 
   fail .Refused("Authorization Violation") when (flags.get("new_account") ?? false) or ! account.is_empty()
   fail .Refused("invalid client protocol") when protocol < 0 or protocol > 1
-  # INFO does not offer headers, so asking for them has no effect, and what needs them fails.
-  fail .Refused("no responders requires headers support") when flags.get("no_responders") ?? false
+  let headers = flags.get("headers") ?? before.headers
+  let no_responders = flags.get("no_responders") ?? before.no_responders
+  fail .Refused("no responders requires headers support") when no_responders and ! headers
   Ok(
     Options(
       echo: flags.get("echo") ?? before.echo,
       verbose: flags.get("verbose") ?? before.verbose,
       pedantic: flags.get("pedantic") ?? before.pedantic,
+      headers:,
+      no_responders:,
+      protocol:,
     ),
   )
 }
