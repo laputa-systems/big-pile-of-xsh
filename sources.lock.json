@@ -66,11 +66,11 @@
     },
     {
       "name": "xmcp",
-      "commit": "8ea07d1646aef9cd7c5532026bda328ce1e5a9bf",
-      "xsh": "release-6c3cd5e98272001908f5612e24573e5320658af4",
-      "sha256": "a10084903c9185cbed295a7bfea06a8b8256f365517a6e64286f1f42546ec973",
-      "url": "https://codeload.github.com/laputa-systems/xmcp/tar.gz/8ea07d1646aef9cd7c5532026bda328ce1e5a9bf",
-      "size": 111637,
+      "commit": "88ad74fb8a835d669e0849db2a177c1893319221",
+      "xsh": "release-fefd597571d17aa6b399dda961c5e9b18d4ad4ab",
+      "sha256": "32325de372a67f9b364521aa3d20964cbaea45587bc148e295dcc67070d61c8b",
+      "url": "https://codeload.github.com/laputa-systems/xmcp/tar.gz/88ad74fb8a835d669e0849db2a177c1893319221",
+      "size": 115225,
       "role": "benchmark-source",
       "target": "portable"
     }

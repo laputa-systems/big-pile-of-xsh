@@ -91,8 +91,8 @@ the digest of its output. `dev/oracle LANE` takes each digest from the reference
 ### XMCP workloads
 
 [XMCP](https://github.com/laputa-systems/xmcp) stays in its own repository.
-`sources.lock.json` pins commit `8ea07d16` by archive SHA-256 and size, with the
-XSH release `6c3cd5e9` its own lock must name. `dev/acquire-xmcp` downloads that
+`sources.lock.json` pins commit `88ad74fb` by archive SHA-256 and size, with the
+XSH release `fefd5975` its own lock must name. `dev/acquire-xmcp` downloads that
 archive once into `.work/xmcp`, then verifies and extracts it offline.
 `dev/bench` puts the tree on the module path and runs three scripts from
 [dev/xmcp](dev/xmcp):
@@ -135,6 +135,25 @@ Between sizes, one in-process call costs about 1.03 million instructions and
 
 The earlier pair, `86778977` against `763c36a8` at XMCP `4ecb45c8`, differed
 by under 0.2% in instructions, so #944 and #945 do not move these XMCP paths.
+
+### Effect of newer XMCP sources
+
+The benchmark source moved from `8ea07d16` to `88ad74fb`, which cuts XMCP's own
+request path ([XMCP #11](https://github.com/laputa-systems/xmcp/pull/11)). Both
+sources ran on the same `fefd5975` runtime, so the runtime is not part of the
+difference. Every reply matched the same digest. Instructions come from callgrind
+and cover both processes for stdio.
+
+| Workload | Instructions, M | Execution allocations | Allocated MB |
+|---|---:|---:|---:|
+| dispatch, 1 tool, 4,096 calls | 4,420.3 → 2,992.6 (-32%) | 1,889,293 → 1,470,176 | 253.4 → 191.8 |
+| dispatch, 31 tools, 4,096 calls | 4,528.0 → 3,092.3 (-32%) | 1,907,851 → 1,488,734 | 255.9 → 194.3 |
+| stdio, 64 calls | 1,742.2 → 1,657.1 (-5%) | server 16,754 → 16,290 | server 3.1 → 3.0 |
+| stdio, 512 calls | 2,923.4 → 2,588.0 (-11%) | server 88,462 → 84,862 | server 16.7 → 15.7 |
+
+Between the two sizes, an in-process call falls from 957,000 to 608,000
+instructions (-36%) and a stdio call from 2.64 to 2.08 million (-21%). CPU time was
+not compared because the machine was busy.
 
 ### Effect of XSH #982
 
