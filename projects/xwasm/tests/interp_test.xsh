@@ -694,3 +694,43 @@ test loop_backedge_keeps_zero_values {
   assert r.trap == null
   assert first_i32(r) == 2
 }
+
+pure typed_instance(code: List[decode.Instr]) -> interp.Instance {
+  let m = decode.WasmModule(
+    types: [{params: [.I32, .I64], results: [.I32]}],
+    func_types: [0],
+    memories: [{flags: 0, min: 1, max: 0}],
+    exports: [{name: "f", kind: .Func, index: 0}],
+    bodies: [{locals: [.I32], instrs: code}],
+  )
+  interp.Instance(module: m, memory: interp.empty_memory(1))
+}
+
+test arguments_must_match_the_function_type {
+  let inst = typed_instance([.LocalGet(2), .End])
+  assert interp.call(inst, "f", [.I32(1), .I64(2)], 10).values == [interp.I32(0)]
+  let wrong: List[List[interp.Value]] = [
+    [],
+    [.I32(1)],
+    [.I32(1), .I64(2), .I32(100)],
+    [.I64(1), .I32(2)],
+    [.F32(1), .I64(2)],
+  ]
+  for args in wrong {
+    for result in [interp.call(inst, "f", args, 10), interp.invoke(inst, 0, args, 10)] {
+      assert result.trap == interp.BadArguments
+      assert result.values.is_empty()
+      assert result.fuel == 10
+    }
+  }
+}
+
+test unchecked_offsets_trap_without_overflow {
+  for offset in [65533, 4294967296, 9223372036854775807] {
+    let load = typed_instance([.I32Const(-1), .I32Load({align: 2, offset: offset}), .End])
+    let store = typed_instance([.I32Const(-1), .I32Const(1), .I32Store({align: 2, offset: offset}), .I32Const(0), .End])
+    for inst in [load, store] {
+      assert interp.call(inst, "f", [.I32(1), .I64(2)], 10).trap == interp.OutOfBoundsMemoryAccess
+    }
+  }
+}

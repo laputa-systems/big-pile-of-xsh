@@ -23,6 +23,7 @@ export enum Trap {
     BadFuncIndex(Int),
     BadLocalIndex(Int),
     BadExport(Str),
+    BadArguments,
     MemoryTooLarge,
 }
 
@@ -281,38 +282,45 @@ pure find_export(m: decode.WasmModule, name: Str) -> Result[Int, Trap] {
 ## Calls an exported function with `args`. Returns a CallResult.
 export pure call(inst: Instance, name: Str, args: List[Value], fuel: Int) -> CallResult {
   match find_export(inst.module, name) {
-    Ok(idx) => execute(inst, idx, args, fuel)
+    Ok(idx) => invoke(inst, idx, args, fuel)
     Err(t) => halt(t, inst.memory.chunks, inst.memory.size, fuel)
   }
 }
 
-## Calls function `func` of the module by index.
+## Calls function `func` of the module by index. `args` must match its parameters in number and type.
 export pure invoke(inst: Instance, func: Int, args: List[Value], fuel: Int) -> CallResult {
   if func < 0 or func >= inst.module.bodies.len() {
     return halt(BadFuncIndex(func), inst.memory.chunks, inst.memory.size, fuel)
   }
 
+  let params = inst.module.types[inst.module.func_types[func]].params
+  if ! accepts(params, args) {
+    return halt(BadArguments, inst.memory.chunks, inst.memory.size, fuel)
+  }
+
   execute(inst, func, args, fuel)
+}
+
+pure type_of(v: Value) -> decode.ValType {
+  match v {
+    I32(_) => .I32
+    I64(_) => .I64
+    F32(_) => .F32
+    F64(_) => .F64
+  }
+}
+
+pure accepts(params: List[decode.ValType], args: List[Value]) -> Bool {
+  [type_of(v) for v in args] == params
 }
 
 pure halt(t: Trap, chunks: Map[Int, List[Int]], size: Int, fuel: Int) -> CallResult {
   {values: [], trap: t, memory: {size: size, chunks: chunks}, fuel: fuel}
 }
 
-# Arguments, then zero values for missing parameters and declared locals.
-pure entry_locals(ft: decode.FuncType, body: decode.FuncBody, args: List[Value]) -> List[Value] {
-  var locals = args
-  var i = args.len()
-  while i < ft.params.len() {
-    locals = locals + [default_value(ft.params[i])]
-    i = i + 1
-  }
-
-  for t in body.locals {
-    locals = locals + [default_value(t)]
-  }
-
-  locals
+# Arguments, then zero values for the declared locals.
+pure entry_locals(body: decode.FuncBody, args: List[Value]) -> List[Value] {
+  args + [default_value(t) for t in body.locals]
 }
 
 # Precomputes, for each instruction index, the index of the matching
@@ -405,7 +413,7 @@ pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallRe
   var func = entry
   var body = inst.module.bodies[func]
   var ft = inst.module.types[inst.module.func_types[func]]
-  var locals = entry_locals(ft, body, args)
+  var locals = entry_locals(body, args)
   var ends = compute_ends(body)
   var elses = compute_else(body)
   var stack: List[Value] = []
@@ -547,7 +555,7 @@ pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallRe
         func = idx
         body = inst.module.bodies[func]
         ft = cft
-        locals = entry_locals(ft, body, cargs)
+        locals = entry_locals(body, cargs)
         ends = compute_ends(body)
         elses = compute_else(body)
         stack = []
@@ -984,8 +992,9 @@ pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallRe
 
     if load >= 0 {
       let popped = pop_val(stack)
-      let addr = u32(popped.value) + offset
-      return halt(OutOfBoundsMemoryAccess, chunks, size, remaining) when addr + load_size(load) > size
+      let base = u32(popped.value)
+      return halt(OutOfBoundsMemoryAccess, chunks, size, remaining) when offset > size - load_size(load) - base
+      let addr = base + offset
 
       # `chunks` is read here, not in a function: once it has been passed to one,
       # the next store walks every chunk (FEEDBACK.md, F12).
@@ -1005,8 +1014,9 @@ pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallRe
     } else if store_width > 0 {
       let p = pop2(stack)
       stack = p.stack
-      let addr = u32(p.a) + offset
-      return halt(OutOfBoundsMemoryAccess, chunks, size, remaining) when addr + store_width > size
+      let base = u32(p.a)
+      return halt(OutOfBoundsMemoryAccess, chunks, size, remaining) when offset > size - store_width - base
+      let addr = base + offset
 
       let shift = addr % 8 * 8
       let mask = low_bits(store_width * 8)
