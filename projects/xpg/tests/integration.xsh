@@ -12,6 +12,8 @@
 
 use src.pg
 
+use src.typed
+
 error HarnessError = Boom
 
 type TestCtx = {core_dir: Path, file: Path, name: Str, temp_root: Path, xsh_bin: Path}
@@ -388,5 +390,26 @@ test extended_max_rows_guard { |ctx|
   assert pg.query_params(conn, "SELECT $1::text AS value", ["x"], 0) is Err(pg.PgError.Protocol {..})
   assert pg.query_params(conn, "SELECT $1::text AS value", ["x"], pg.MAX_EXTENDED_ROWS + 1) is Err(pg.PgError.Protocol {..})
   let _ = pg.close(conn)?
+  stop_server(server.child)
+}
+
+# The mock knows unnamed statements only, so it answers a named one with
+# an error. The real server covers the successful path.
+test typed_prepare_error_leaves_connection_usable { |ctx|
+  let server = start_server(ctx)?
+  let conn = pg.connect(pg.LOOPBACK_HOST, server.port, "xpg", "postgres")?
+  if let Err(pg.PgError.Server {code, detail, position, ..}) = typed.prepare(conn, "named", "SELECT 1") {
+    assert code == "08P01"
+    assert detail == null
+    assert position == null
+  } else {
+    test.fail("expected a server error")
+  }
+
+  let current = typed.refresh(conn)?
+  assert current.transaction_status == .Idle
+  let next = pg.query(current, "SELECT 1")?
+  assert next.result.rows[0][0] == "1"
+  let _ = pg.close(next.conn)?
   stop_server(server.child)
 }

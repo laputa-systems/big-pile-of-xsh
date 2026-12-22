@@ -25,7 +25,7 @@
 ## PostgreSQL client errors.
 export error PgError =
   Protocol(message: Str) |
-  Server(severity: Str, code: Str, message: Str) |
+  Server(severity: Str, code: Str, message: Str, detail: Str?, hint: Str?, position: Int?, schema: Str?, table: Str?, column: Str?, data_type: Str?, constraint: Str?) |
   Io(message: Str) |
   Auth(message: Str) |
   Closed(message: Str)
@@ -283,11 +283,13 @@ export pure query_message(sql: Str) -> Result[Bytes, PgError] {
   framed_message("Q", bytes.concat([text_bytes(sql)?, zero_byte()?]))
 }
 
-## Parse message for an unnamed statement with server-inferred parameter types.
-export pure parse_message(sql: Str) -> Result[Bytes, PgError] {
+## Parse message. The server infers the type of a parameter whose type is 0
+## or missing.
+export pure parse_message(sql: Str, name = "", types: List[Int] = []) -> Result[Bytes, PgError] {
   fail .Protocol("NUL in query text") when "\0" in sql
-  fail .Protocol("Parse exceeds 16 MiB guard") when sql.byte_len() > MAX_BODY - 4
-  let payload = bytes.concat([zero_byte()?, text_bytes(sql)?, zero_byte()?, i16_bytes(0)?])
+  fail .Protocol("Parse exceeds 16 MiB guard") when sql.byte_len() + name.byte_len() + 4 * types.len() > MAX_BODY - 4
+  let head = [text_bytes(name)?, zero_byte()?, text_bytes(sql)?, zero_byte()?, i16_bytes(types.len())?]
+  let payload = bytes.concat(head + [i32_bytes(oid)? for oid in types])
   framed_message("P", payload)
 }
 
@@ -321,18 +323,28 @@ export pure bind_message(params: List[Str?]) -> Result[Bytes, PgError] {
   framed_message("B", bytes.concat(parts))
 }
 
-## Describe message for the unnamed portal ('P').
+## Describe message for the unnamed portal.
 export pure describe_portal_message() -> Result[Bytes, PgError] {
-  framed_message("D", bytes.concat([one_byte(80)?, zero_byte()?]))
+  describe_message("P", "")
 }
 
-## Execute message for an unnamed portal with a maximum row count.
-export pure execute_message(max_rows: Int) -> Result[Bytes, PgError] {
+## Describe message for a portal ("P") or a statement ("S").
+export pure describe_message(kind: Str, name: Str) -> Result[Bytes, PgError] {
+  framed_message("D", text_bytes(f"{kind}{name}\0")?)
+}
+
+## Close message for a portal ("P") or a statement ("S").
+export pure close_message(kind: Str, name: Str) -> Result[Bytes, PgError] {
+  framed_message("C", text_bytes(f"{kind}{name}\0")?)
+}
+
+## Execute message with a maximum row count.
+export pure execute_message(max_rows: Int, portal = "") -> Result[Bytes, PgError] {
   if max_rows < 0 or max_rows > 2147483647 {
     fail .Protocol(f"Execute max_rows out of range: {max_rows}")
   }
 
-  framed_message("E", bytes.concat([zero_byte()?, i32_bytes(max_rows)?]))
+  framed_message("E", bytes.concat([text_bytes(portal)?, zero_byte()?, i32_bytes(max_rows)?]))
 }
 
 ## Sync message (empty body).
@@ -357,6 +369,14 @@ export pure parse_error_response(body: Bytes) -> Result[PgError, PgError] {
   var severity = ""
   var code = ""
   var message = ""
+  var detail = null
+  var hint = null
+  var position = null
+  var schema = null
+  var table = null
+  var column = null
+  var data_type = null
+  var constraint = null
   var offset = 0
   while offset < body.len() {
     let field = body.byte_at(offset) ?? -1
@@ -367,6 +387,14 @@ export pure parse_error_response(body: Bytes) -> Result[PgError, PgError] {
       83 => severity = parsed.value
       67 => code = parsed.value
       77 => message = parsed.value
+      68 => detail = parsed.value
+      72 => hint = parsed.value
+      80 => position = text_to_int(parsed.value)?
+      115 => schema = parsed.value
+      116 => table = parsed.value
+      99 => column = parsed.value
+      100 => data_type = parsed.value
+      110 => constraint = parsed.value
       else => {}
     }
 
@@ -377,7 +405,21 @@ export pure parse_error_response(body: Bytes) -> Result[PgError, PgError] {
     message = "(no message)"
   }
 
-  Ok(.Server(severity:, code:, message:))
+  Ok(
+    .Server(
+      severity:,
+      code:,
+      message:,
+      detail:,
+      hint:,
+      position:,
+      schema:,
+      table:,
+      column:,
+      data_type:,
+      constraint:,
+    ),
+  )
 }
 
 ## parse_row_description (public).
@@ -528,21 +570,24 @@ export proc send_all(conn: PgConn, data: Bytes) -> Result[Unit, PgError] {
 
 ## recv_exact (public).
 export proc recv_exact(conn: PgConn, want: Int) -> Result[Bytes, PgError] {
-  var buffer = b""
-  while buffer.len() < want {
-    match conn.sock.recv(want - buffer.len()) {
-      Ok(chunk) => {
-        if chunk.is_empty() {
-          fail .Io(f"connection closed while reading {want} bytes (got {buffer.len()})")
-        }
+  var got = 0
+  let chunks: List[Bytes] = collect {
+    while got < want {
+      match conn.sock.recv(want - got) {
+        Ok(chunk) => {
+          if chunk.is_empty() {
+            fail .Io(f"connection closed while reading {want} bytes (got {got})")
+          }
 
-        buffer = bytes.concat([buffer, chunk])
+          yield chunk
+          got += chunk.len()
+        }
+        Err(e) => fail .Io(f"recv failed: {e.message}")
       }
-      Err(e) => fail .Io(f"recv failed: {e.message}")
     }
   }
 
-  buffer
+  bytes.concat(chunks)
 }
 
 ## read_message (public).

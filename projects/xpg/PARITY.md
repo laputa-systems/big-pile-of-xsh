@@ -1,7 +1,8 @@
 # xpg parity ledger
 
-Frozen at L0/L1 plus the bounded L2 extended-query slice, 2026-12-20. Pins in `reference.lock.json`.
-The 16.16 run covered startup, simple queries, NULL and syntax-error
+Frozen at L0/L1 plus the bounded L2 extended-query slice, 2026-12-20. Typed
+prepared statements and portals added 2026-12-22. Pins in
+`reference.lock.json`. The 16.16 run covered startup, simple queries, NULL and syntax-error
 recovery. The expanded tests below use the locked 20devel build and pgx.
 The mock backend shares no code with the client.
 
@@ -70,8 +71,6 @@ packet regression also runs in the ordinary `xsh ../../dev/test.xsh` suite.
 | Cleartext / MD5 password auth | NOT IMPLEMENTED | `PgError.Auth` boundary; no password primitive needed for MD5 hash (see FEEDBACK) |
 | SCRAM-SHA-256 | NOT IMPLEMENTED | No PBKDF2 / client TLS primitives in XSH (FEEDBACK) |
 | TLS (`SSLRequest`) | NOT IMPLEMENTED | No TLS-client API on `TcpConnection` (server-side `tls_accept` only) |
-| Extended query protocol beyond the bounded unnamed text slice above | NOT IMPLEMENTED | Named/prepared statements, portal resume/Close and binary formats; see L2 denominator |
-| Binary result formats | NOT IMPLEMENTED | Text only in L1 |
 | Transactions (BEGIN/COMMIT/ROLLBACK control) | NOT IMPLEMENTED | BEGIN and ROLLBACK exercised via simple SQL, no transaction API |
 | COPY, notices-as-events, cancellation, pooling | NOT IMPLEMENTED | L2/L3 |
 
@@ -103,17 +102,58 @@ and the mock both suspend a five-row query at limits two and five.
 A limit of six yields CommandComplete with the SELECT 5 tag.
 The pgx comparison covers bound values and reuse after a type error.
 
+## Prepared statements, typed values and portals (2026-12-22)
+
+`reference/typed_steps.json` holds 105 steps: statements to prepare, values to
+bind, portals to open, read and close, and statements that fail. The pgx test
+`TestTypedTranscript` runs them with pgproto3 messages and pgtype codecs and
+stores a transcript in the table `xpg_transcript` of the disposable server.
+`tests/typed_check.xsh` runs the same steps and compares line by line. A line
+holds a parameter type list, a column (name, type, size, modifier, format), a
+row, a command tag, a suspension, an error with its eleven fields, or the
+transaction status. The transcript has 1,568 lines, all equal on Linux x86_64
+with PostgreSQL 20devel at the locked revision.
+
+The steps cover:
+
+- each type at its limits, all NULL, empty text and bytea, negative zero, the
+  smallest subnormal, NaN and infinities;
+- 15 single numerics plus a 1,000-row series with powers of ten from -20 to
+  20, a 131,072-digit integer and a 16,383-digit fraction. The series also
+  returns `n::text`, so the server confirms the decimal text and scale;
+- errors at Parse (42601, 42703, 42883, 42P05), Bind (34000, 42P03, 26000)
+  and Execute (22003, 22012, 22001, 23502, 23505, 23514, 0A000, 25P02), with
+  more steps on the same connection after each;
+- two portals read in turn, a portal closed twice, read after its end, after
+  Close and after COMMIT, a failed transaction (25P02) and a savepoint.
+
+pgx drops nothing on an error, but this client returns the error alone, so
+the oracle leaves out rows that came before one. A NaN keeps no payload bits.
+
+XSH-only checks on the same server: wrong parameter count, type or range,
+NUL in text, unsupported column type, row limits, a portal outside a
+transaction, COPY in both directions, an 80 MB reply over the 64 MiB guard and a
+connection that the server ends. The connection is used again after each
+one except the last.
+
+One indicative measurement, on a busy shared machine: reading rows of five columns
+(int4, int8, float8, numeric, text) through a portal in batches of 1,000
+took 1.48 million instructions per row under callgrind. Peak RSS was 29.1 MB
+for 1,000 rows and 30.1 MB for 50,000. The time goes to many small function
+calls (FB-20). pgx was not timed.
+
 ## L2 denominator (partial)
 
 | Feature | Status | Evidence |
 | --- | --- | --- |
 | Bounded unnamed Parse/Bind/Describe portal/Execute/Sync with nullable text parameters | PASS (mock and pinned 20devel) | `extended_*` tests in `tests/integration.xsh` and `tests/row_test.xsh` |
-| Named/prepared statements and statement reuse | NOT IMPLEMENTED | Unnamed statement/portal only; Parse always sends an empty name |
-| Resumable portals after PortalSuspended and Close | NOT IMPLEMENTED | `suspended` is reported after Sync; no resume or Close message |
-| Binary parameter or result formats | NOT IMPLEMENTED | Bind sends text format codes only; RowDescription tests assert text |
-| Arrays, date/time/numeric/UUID/JSON typed codecs | NOT IMPLEMENTED | Text converters cover int/bool/float only |
+| Named prepared statements, reuse and Close | PASS (pinned 20devel, pgx transcript) | `tests/typed_check.xsh` |
+| Named portals, reading on after PortalSuspended, Close | PASS (pinned 20devel, pgx transcript) | `tests/typed_check.xsh`; only inside an open transaction |
+| Binary parameters and results: bool, int2, int4, int8, float8, text, varchar, bytea, numeric | PASS (pinned 20devel, pgx transcript) | `tests/typed_check.xsh`, `tests/typed_test.xsh` |
+| Arrays, date/time, UUID, JSON and float4 typed codecs | NOT IMPLEMENTED | `execute` and `open_portal` refuse such columns before sending |
+| TLS and SCRAM-SHA-256 | BLOCKED (FB-8) | On `fefd5975`, `xsht api` has no client TLS upgrade for a `TcpConnection` and no PBKDF2 or SCRAM. Tests use trust authentication on loopback only |
 | Transactions and rollback API | NOT IMPLEMENTED | BEGIN/ROLLBACK issued as simple SQL; status observed only |
-| Notices as events, cancellation, COPY in/out, pooling | NOT IMPLEMENTED | L2/L3 |
+| Notices as events, cancellation, COPY in/out, pooling | NOT IMPLEMENTED | COPY is refused and the connection stays usable |
 
 Each remaining item needs an explicit disposition before being marked
 done; none is silently claimed.
@@ -130,3 +170,5 @@ done; none is silently claimed.
   Execute with `max_rows`, Sync), PortalSuspended reporting and
   ReadyForQuery error recovery. Named/prepared statements, portal
   resume/Close, binary formats and other L2 items remain excluded.
+- 2026-12-22 (L2 slice): named prepared statements, binary values for nine
+  types and named portals with Close moved from excluded to covered.
