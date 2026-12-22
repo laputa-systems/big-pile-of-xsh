@@ -9,10 +9,14 @@ use frame
 ## Starts the broker subprocess; returns the handle and bound port.
 type BrokerHandle = {handle: ProcessHandle, port: Int}
 
-proc start_broker(root: Path) [fs, net, process, error] -> Result[BrokerHandle, Error] {
+proc start_broker(root: Path) -> Result[BrokerHandle, Error] {
+  start_broker_with(root, [])
+}
+
+proc start_broker_with(root: Path, options: List[Str]) [fs, net, process, error] -> Result[BrokerHandle, Error] {
   let xsh = process.which("xsh")?
   let server = root / p"src/server.xsh"
-  let cmd = process.command_argv(xsh, [xsh, server, "serve", "127.0.0.1", "0"])
+  let cmd = process.command_argv(xsh, [f"{xsh}", f"{server}", "serve", "127.0.0.1", "0", @options])
   let handle = process.spawn_duplex(cmd, lifetime: 60 * 1s)?
   let line = handle.read_stdout_line(256, timeout: 5 * 1s)?
   if line == null { fail "broker did not print READY" }
@@ -452,4 +456,58 @@ test clear_partial_frame_after_delivery { |ctx|
   let _ = client.close(again)?
   let _ = client.close(second.client)?
   let _ = srv.handle.cancel()
+}
+
+test message_limit_drops_only_the_peer_that_stops_reading { |ctx|
+  let srv = start_broker_with(ctx.core_dir, ["--max-pending-messages=2"])?
+  let stalled = connect_sub(srv.port, "large", null)?
+  let healthy = connect_sub(srv.port, "large", null)?
+  var pub = client.connect("127.0.0.1", srv.port)?
+  var reader = healthy.client
+  let filler = b"z".repeat(1048570)?
+  # More than the socket buffers hold, so that messages have to queue.
+  for i in range(24) {
+    let payload = bytes.concat([bytes.pack_le(i, 4)?, filler])
+    pub = client.publish(pub, "large", null, payload)?
+    let got = client.next_msg(reader)?
+    assert got.frame.payload == payload
+    reader = got.client
+  }
+
+  # The dropped peer still reads what the host had accepted: whole messages in
+  # order, then a cut one.
+  var cur = stalled.client
+  var count = 0
+  var open = true
+  while open {
+    if let Ok(got) = client.next_msg(cur) {
+      assert got.frame.payload[..4] == bytes.pack_le(count, 4)?
+      count += 1
+      cur = got.client
+    } else {
+      open = false
+    }
+  }
+
+  assert count < 22
+  let _ = client.close(cur)?
+  let _ = client.close(reader)?
+  let _ = client.close(pub)?
+  let _ = srv.handle.cancel()
+}
+
+test limits_out_of_range_are_refused { |ctx|
+  let xsh = process.which("xsh")?
+  let server = ctx.core_dir / p"src/server.xsh"
+  for option in [
+    "--max-pending=1048575",
+    "--max-pending-messages=0",
+    "--write-deadline-ms=0",
+    "--write-deadline-ms=3600001",
+  ] {
+    let cmd = process.command_argv(xsh, [xsh, server, "serve", "127.0.0.1", "0", option])
+    let broker = process.spawn_duplex(cmd, lifetime: 10 * 1s)?
+    assert broker.read_stdout_line(256, timeout: 5 * 1s)? == null, option
+    let _ = broker.cancel()
+  }
 }

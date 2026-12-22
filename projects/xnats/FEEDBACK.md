@@ -103,6 +103,20 @@ print ${main()?}
 
 ## XNATS-7 — Owned sockets lack multi-handle readiness and resumable writes (feature/perf, high)
 
+**Update on `fefd5975`:** the broker no longer waits for a stalled peer, see
+[Slow consumers](PARITY.md#slow-consumers). The missing primitive is now narrow.
+`send(data, timeout: 0ms)` already writes what the host takes and counts it, but
+`NetError.Timeout` carries the count only in its text. Offering 16,777,216 bytes
+to a peer that does not read fails after 5 ms with `send: sent 3919872 of
+16777216 bytes`, and the peer then reads exactly 3,919,872. By the documented
+contract alone, "some of data may then have been sent", so only one-byte sends
+are safe to retry. Those take 4.4 us each, 0.23 MB/s, against about 1,800 MB/s
+for 16 KiB sends. Wanted: a documented count, either a `sent: Int` field on the
+timeout or a method that writes once and returns the number of bytes, as
+`ProcessHandle.write_stdin` and `unix.write_fd` do. Readiness over several
+connections would still replace the 2 ms sleep. The text below describes the
+broker before this change.
+
 - **Expected:** concurrent server I/O where a stalled peer does not block
   unrelated peers; readiness across many owned connections without one probe
   per connection; bounded per-connection outbound queuing; and explicit
@@ -204,6 +218,33 @@ print ${main()?}
     counts, while remaining portable and not exposing OS-specific fds.
   No API names or production architecture changes are asserted here; this is
   the producer input for the next gate.
+
+## XNATS-8 — Rebuilding a record walks every list inside it (perf, high)
+
+- **Expected:** `Box(blocks: box.blocks, count: box.count + 1)` shares the list,
+  so its cost does not depend on the length.
+- **Observed on `fefd5975`, x86_64, callgrind:** with `blocks: List[{data: Bytes,
+  n: Int}]` one step costs 30,000 instructions at 10 elements and 1,280,000 at
+  1,000. A spread, or `var next = box` followed by `next.count = 1`, costs half
+  that. Passing and returning the record stays at 13,000, and changing a field of
+  a local that is not shared at 7,000. Lists of `Int` or `Bytes` cost about 166
+  per element, and nesting the list one record deeper does not help. FB-30 is the
+  same walk for a store into the collection itself; here only another field
+  changes.
+- **Repro:**
+
+  ```xsh
+  type Block = {data: Bytes, n: Int}
+  type Box = {blocks: List[Block], count: Int}
+  pure build(box: Box) -> Box { Box(blocks: box.blocks, count: box.count + 1) }
+  var box = Box(blocks: [Block(data: b"x", n: i) for i in range(1000)], count: 0)
+  for _ in range(2000) { box = build(box) }
+  print f"{box.count}"
+  ```
+- **Consequence:** the first outgoing queue kept one list entry for each 256
+  frames, and each push got slower as the queue grew. The queue now merges its
+  blocks so that the list stays short. The routing state is still rebuilt for
+  each message, so its cost grows with the number of subscriptions.
 
 ## Not deficiencies
 

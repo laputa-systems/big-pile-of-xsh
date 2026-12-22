@@ -12,13 +12,15 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 |---|---|
 | `src/frame.xsh` | Pure incremental frame parser + encoders (bounded, split-safe) |
 | `src/broker.xsh` | Broker state: wildcard matching, sub registry, connection list |
+| `src/outbox.xsh` | Pure bounded outgoing queue for one peer: merge, partial sends, limits |
 | `src/server.xsh` | Broker entry point (`cli main serve`) — poll loop, INFO, routing |
 | `src/client.xsh` | XSH client: connect, ping, subscribe, publish, request |
 | `src/client_demo.xsh` | Client demo entry point (`cli main demo`) |
 | `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main, loopback poll contract) |
 | `tests/frame_test.xsh` | 14 pure parser/encoder tests (spec-derived vectors) |
 | `tests/broker_test.xsh` | 18 pure routing tests: queue fairness, fanout, multiple groups, bounded UNSUB limits, UNSUB/connection removal |
-| `tests/integration_test.xsh` | 19 end-to-end tests: broker subprocess + XSH client on loopback |
+| `tests/outbox_test.xsh` | 7 tests of the queue and of the send progress it relies on |
+| `tests/integration_test.xsh` | 21 end-to-end tests: broker subprocess + XSH client on loopback |
 | `tests/concurrency_test.xsh` | 3 concurrency regressions: bounded loopback poll contract, shared-listener par-map accept, owner-driven work-list queue |
 | `bench/` | Throughput smoke notes (see below) |
 
@@ -30,6 +32,10 @@ export PATH="$bin:$PATH" XSH_MODULE_PATH='' XSH_PREPARED_CACHE=off
 xsh projects/xnats/src/server.xsh serve 127.0.0.1 0   # prints READY <port>
 xsh projects/xnats/src/client_demo.xsh demo 127.0.0.1 <port>
 ```
+
+Options of `serve`: `--max-pending` (bytes, 67108864), `--max-pending-messages`
+(524288) and `--write-deadline-ms` (10000). A peer over a limit is dropped with
+one line on stderr.
 
 Tests (from `projects/xnats`):
 
@@ -47,9 +53,9 @@ xsht test
 - `recv` distinguishes no-data (`Err` Timeout) from EOF (`Ok` empty), which
   makes the poll loop sound.
 - Owned `TcpConnection`s expose only per-handle zero-timeout probing: no
-  multi-handle readiness/select, no raw fd, and a `send` timeout exposes no
-  resumable progress. A stalled subscriber therefore stalls the single poll
-  loop until the two-second send timeout. `tests/concurrency_test.xsh`
+  multi-handle readiness/select, no raw fd, and a `send` that times out tells how
+  much it sent only in its error text. The broker reads that text strictly and
+  closes the connection when it does not match. `tests/concurrency_test.xsh`
   checks idle timeouts and EOF. See `FEEDBACK.md`
   XNATS-7 and `PARITY.md` next gate.
 - Use one entry point. An explicit call to `main()` can precede its implicit invocation.
@@ -62,9 +68,9 @@ See `PARITY.md`. Required at L1: handshake, PING/PONG, PUB/SUB, MSG,
 request/reply, UNSUB (including bounded `UNSUB sid max_msgs`), wildcards,
 binary payloads, malformed-input rejection.
 Excluded at L1: JetStream, clustering, MQTT, auth/TLS, headers (HPUB/HMSG),
-per-client pending-byte limits and reconnect. The broker closes a connection
-on a failed delivery, including a two-second send timeout. A blocked peer
-can still stall the single poll loop until that timeout.
+and reconnect. Each peer has a bounded queue and the broker never waits for a
+peer to read. A peer that falls too far behind is dropped, as nats-server does
+([limits and comparison](PARITY.md#slow-consumers)).
 
 ## Interop evidence (2026-12-20)
 
@@ -75,7 +81,7 @@ can still stall the single poll loop until that timeout.
 - Official nats.go client against XSH broker, including binary queue delivery, request/reply and `AutoUnsubscribe` absolute limits. See `oracle/` and `PARITY.md`.
 - Raw-socket Python client against XSH broker: INFO, PONG, MSG delivery,
   wildcard, binary, UNSUB, malformed rejection — all observed.
-- Native suite: 54 passed, 0 failed, including deterministic queue-group
+- Native suite: 63 passed, 0 failed, including deterministic queue-group
   round-robin, fanout to plain subscribers, multiple independent groups,
   bounded UNSUB limits with already-delivered, repeated-request and queue
   cleanup cases, UNSUB/disconnect member removal, the bounded loopback poll
