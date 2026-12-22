@@ -10,8 +10,8 @@ out=$2
 mkdir -p "$out"
 static=
 if [ "$(uname -s)" = Linux ]; then static=-static; fi
-for name in hierarchy; do
-    "${CC:-cc}" $static -std=c11 -Wall -Wextra -Werror -O3 -I"$h3/src/h3lib/include" \
+for name in hierarchy grid; do
+    "${CC:-cc}" $static -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O3 -I"$h3/src/h3lib/include" \
         "reference/$name.c" "$h3/lib/libh3.a" -lm -o "$out/$name"
     "$out/$name" generate > "$out/$name.queries"
     test -s "$out/$name.queries"

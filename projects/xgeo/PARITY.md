@@ -20,13 +20,13 @@ The corpus covers all 122 base cells at resolutions 0–15, each with one bit fl
 
 For the paired comparison, concatenate 26 copies of the ID file. Use identical copies of `reference/inspect.xsh` and `xsht-config.ini` with either the current `src/cell.xsh` or the version at `80a19ba`. Time each process with `/usr/bin/time -l` on macOS, alternating C/old/new and new/old/C for five rounds. Compare every output to the C output. The end-to-end workload includes startup, parsing, decoding and writing all rows. Run `xsht profile reference/inspect.xsh -- "$TMPDIR/ids"` separately.
 
-The rolling divisor removed 51,009 power calculations per corpus. On a busy M5 Max the median paired CPU ratio was 4.14× for baseline over revised XSH. The reference C process still used far fewer instructions. See the performance commit for spread and memory. This comparison covers ID decoding only. Native boundaries, neighborhoods and a million-point geometry workload remain open.
+The rolling divisor removed 51,009 power calculations per corpus. On a busy M5 Max the median paired CPU ratio was 4.14× for baseline over revised XSH. The reference C process still used far fewer instructions. See the performance commit for spread and memory. This comparison covers ID decoding only. Vertex indexes and a million-point geometry workload remain open.
 
 ## Geometry at resolutions 0-15 and great-circle distance
 
 `geo.great_circle_distance_rads`, `_km` and `_m` implement the haversine formula with the same clamping and WGS84 authalic Earth radius (`6371.007180918475` km) as H3. `cell.lat_lng_to_cell(g, resolution)` supports resolutions 0 through 15: it chooses the closest of the 20 icosahedron face centers, projects into face hex2d coordinates scaled by the square root of seven per resolution (rotated for odd resolutions), rounds to IJK, walks up the aperture-7 hierarchy to the base cell lattice, and looks up the base cell and its rotation. Pentagons use H3's rotation that skips the deleted subsequence and its clockwise-offset faces. `CellError.UnsupportedResolution` rejects resolutions below 0 or above 15; `CellError.InvalidLatLng` rejects nonfinite coordinates. `cell.cell_to_lat_lng` accepts a valid ID at any resolution: it walks the digits down from the base cell's home face and IJK position, corrects overage onto the adjacent face (with the pentagon leading-digit rules), and projects back to latitude and longitude. Invalid IDs return `CellError.Invalid`.
 
-Not implemented: vertex indexes, neighborhoods and distances between cells, polygon coverage, and batch interfaces. A million-point geometry workload remains unmeasured.
+Not implemented: vertex indexes, distances between cells, polygon coverage, and batch interfaces. A million-point geometry workload remains unmeasured.
 
 The geometry tables in `src/cell.xsh` are derived data from the pinned H3 source: face centers and class-II axis azimuths from `faceijk.c`, the face-IJK-to-base-cell table with its rotation counts from `baseCells.c`, the pentagon clockwise-offset faces and the base-cell home face-IJK positions (as encoded indices rather than expected coordinates) from `baseCells.c`, and the face-neighbor translations and rotations from `faceijk.c`. The table extraction is a one-time transcription checked by the corpus below; no generator ships. The algorithms follow `faceijk.c`, `h3Index.c`, `coordijk.h`, `vec3d.h`, `latLng.c` and `constants.h`, whose hashes are recorded in `reference.lock.json`. No H3 source or expected center table is in the production path.
 
@@ -85,41 +85,23 @@ xsh reference/resolutions.xsh centers "$TMPDIR/cells" > "$TMPDIR/centers"
 
 The native run took 5.6 s of CPU for the 27,152 encodes and 4.4 s for the 39,409 centers on a loaded 32-thread host (about 4,900 and 9,000 conversions per second including startup), with 28 MB and 33 MB peak RSS. Decoding is unchanged by the extension. Five interleaved base/new pairs of the 103,168-ID decode workload (`reference/inspect.xsh` with `cell.xsh` at `b838496` against this change, load average 2.2 to 2.4, outputs identical to the C reference) measured median CPU of 0.97 s and 0.99 s, with pair ratios of 1.04, 0.98, 0.97, 0.99 and 0.99, so no change beyond noise. Median peak RSS rose from 36.1 to 37.8 MB for the larger module, and the 3,968-ID run from 25.8 to 27.0 MB at 0.04 s of CPU either way. The existing resolution-0 comparisons (225 and 65,160 points, 122 centers, 3,968 decode IDs) still match unchanged, and the base-cell center worst difference fell from 4.4e-16 rad to 0 after the vector normalization copied H3's reciprocal multiply.
 
-### The reference libm
+## Neighbors, disks and rings
 
-Points on a cell edge follow the last bit of `acos` and `atan`, so the reference has to use the same libm as the runtime. The Linux XSH release links a musl libm. Against H3 built with `musl-gcc` 1.2.4 on an x86_64 Ubuntu host, all 27,152 comparisons and both resolution-0 corpora match. Against the same source built with glibc 2.39, 27,136 match. The other 16 are points on icosahedron edges, 5 at resolution 0, 4 each at 4 and 6, and 3 at 8, where the glibc build picks the neighbouring cell. `dev/oracle` therefore builds H3 with `musl-gcc` on Linux, and nothing is excused.
+`src/grid.xsh` implements `neighbors`, `are_neighbors` (`areNeighborCells`), `grid_rings` (`gridDiskDistances`, one list per distance), `grid_disk` and `grid_ring`. It walks outward ring by ring with H3's safe neighbor step for every cell, pentagon or not, so it has no `E_PENTAGON` failures. H3's faster spiral walk (`gridDiskUnsafe`) is not ported. The base cell neighbor and rotation tables come from `baseCells.c` and the digit step tables from `algos.c`.
 
-## Hierarchy
+`reference/topology.sh` compares it with `reference/grid.c`. H3 does not specify an order, so each ring is sorted by ID and the outputs must then be byte-identical. On x86_64 Linux with `fefd5975` and a `musl-gcc` H3 all 229,227 rows matched:
 
-`src/hierarchy.xsh` implements `cellToParent`, `cellToChildren`, `cellToChildrenSize`, `cellToCenterChild`, `cellToChildPos` and `childPosToCell`. With the built H3 directory as `$h3`, run from this lane:
+- 60,290 disks holding 643,617 cells. Distance 1 for all 48,008 cells at resolutions 0 through 3, answered by `neighbors`. Distance 2 for every descendant two levels below each pentagon down to resolution 15, distance 5 around all 180 pentagons at resolutions 1 through 15 and distance 4 around their neighbors. Distances 0 to 3 for 200 seeded random cells per resolution, and distance 3 for a seeded point on each of the 30 icosahedron edges at every resolution. Points at the poles and the antimeridian, and distances 12, 40 and 60. 2,602 disks are smaller than a full one because of a pentagon and 123 cover the whole grid.
+- 32,446 pairs of valid cells, 10,205 of them neighbors, including each cell with itself, cells two steps away and cells of different resolutions.
+- Rejected input: 400 cells with a bit flipped, five fixed invalid patterns, negative distances and distances over the limit.
 
-```sh
-CC=musl-gcc reference/topology.sh "$h3" "$TMPDIR/topology"
-```
+**Errors.** A negative distance is `CellError.InvalidDistance` (`E_DOMAIN`) and comes before the cell check, as in H3. An invalid cell is `Invalid`; H3 does not check it and may return success or an error. Cells of different resolutions give `ResolutionMismatch`. Distances over 576 give `TooManyCells`, a native limit that keeps a result under a million cells.
 
-It compiles `reference/hierarchy.c` against H3, writes a query file, answers it once with H3 and once with `reference/hierarchy.xsh`, and requires both outputs to be byte-identical. On x86_64 Linux with `fefd5975` and `musl-gcc` all 3,178,980 rows matched:
+**Where H3 disagrees with itself.** `gridRing` returns 72 entries with 61 different cells for the ring at distance 12 around `8108bffffffffff`, where `gridDiskDistances` finds 50. Its fast walk goes around the globe without touching a pentagon and closes on itself. In a separate C sweep this happened for 48 of the 842 resolution-1 cells, only at distance 12, and for no cell at resolution 0 up to distance 6, resolution 2 up to 20, or every seventh cell of resolution 3 up to 12. `grid_ring` follows `gridDiskDistances`. The checker accepts a `gridRing` difference only when `gridRing` repeats a cell, and prints how often: 4 rings here.
 
-- 9,213 IDs, each at the 18 resolutions -1 through 16 for the parent, children count, center child and child position. The IDs are all 122 base cells, all 192 pentagons, every direct child of every pentagon above resolution 15, 244 seeded random valid cells per resolution (two on each base cell, some with leading zeros so that pentagon descendants occur at depth), each of those with one random bit flipped, and 11 hand-picked invalid patterns: zero, all ones, the high bit, base cells 122 and 127, a deleted pentagon direction, unused digits in use and a directed edge.
-- 2,911 child lists holding 3,086,030 children in order: every base cell down to resolution 3, every pentagon three levels down, one pentagon and one hexagon six levels down, one hexagon seven levels down (823,543 cells) and random cells one and two levels down.
-- 80,826 child positions, including -1, the first, the last, the count itself and the 64-bit extremes, for every resolution from the parent to 15.
+**Negative controls.** Each change below makes `cmp` fail: always turning counterclockwise out of the deleted direction (4,267 rows), ignoring the clockwise-offset faces (254), skipping the turn at a deleted base cell edge (536), and letting a resolution-0 pentagon step in its deleted direction (12). The last was a real defect in the first draft: `neighbors` listed one cell twice, and the comparison missed it until distance 1 went through `neighbors`.
 
-**Errors.** H3 checks the resolution argument first and never checks the cell, so 75,689 of these answers are ones where H3 returned success for an invalid cell. The comparison applies one rule: a resolution error H3 reports comes first, then `invalid` where `isValidCell` is false, then the H3 result. Two native answers have no H3 error behind them. `cellToChildren` returns success and writes nothing for an unusable resolution, where the native function returns the error of `cellToChildrenSize`. Lists over 1,000,000 cells return `TooManyCells`; in H3 the caller allocates.
-
-**Negative control.** Removing the pentagon check from the child loop makes `cmp` stop at line 2,276 of the output.
-
-The native side took 18 s of CPU and 155 MB peak RSS for the whole file on a shared 4-core VM; it includes printing 70 MB and holding one list of 823,543 cells. H3 took 0.8 s. The goldens in `tests/hierarchy_test.xsh` are copied from the H3 output of this run.
-
-## Cell boundaries
-
-`cell.cell_to_boundary` implements `cellToBoundary`: the vertices in radians, counterclockwise, in H3's order, with the extra vertex H3 inserts where a side of an odd-resolution cell crosses an icosahedron edge. `reference/topology.sh` also runs this comparison. `reference/boundary.c` chooses the cells and then reads the native rows. It requires H3's cell order, vertex count and vertex order, each vertex within 1e-12 rad, and `invalid` exactly where `isValidCell` is false.
-
-On x86_64 Linux with `fefd5975` and a `musl-gcc` H3, 82,076 rows passed: 295 invalid IDs and 502,218 vertices, every one with the same latitude and longitude bits as H3. The cells are all 48,008 at resolutions 0 through 3, every descendant two levels below each pentagon at resolutions 2 through 13, the cells at all 16 resolutions around 720 seeded points on the 30 icosahedron edges, nine points at the poles and the antimeridian, 1,000 seeded random points, and 500 random cells with one bit flipped. By vertex count: 483 with 5, 71,626 with 6, 7,769 with 7, 1,683 with 8 and 220 with 10. H3 produced no 9.
-
-**Tolerance.** On this host the difference is zero, so the tolerance only matters where the XSH runtime and the H3 build use different math libraries. 1e-12 rad is 6.4 micrometers. H3 itself places a corner shared by two neighboring cells up to 1.2e-15 rad apart, and the shortest side in the corpus is 2.5e-8 rad. 1e-12 leaves room for library rounding and is still 24,000 times smaller than any side. Distance is measured between points, not between longitudes, so the poles and the antimeridian need no exception.
-
-**Negative controls.** Setting the almost-equal threshold to zero gives cell `870800011ffffff` 8 vertices where H3 has 7. Changing the one-third grid scale in its eleventh digit moves a vertex of `86080008fffffff` by 1.4e-11 rad. The checker rejects both. Removing H3's other guard, which skips a crossing when the previous vertex lies on a face edge, changes nothing in this corpus because the almost-equal test catches the same cells.
-
-The native side took 30 s of CPU and 54 MB peak RSS on a shared 4-core VM, about 2,800 cells per second.
+The native side took 28 s of CPU and 51 MB peak RSS on a shared 4-core VM. One disk at resolution 10 took 0.6 s for distance 60 (10,981 cells), 3.0 s for 120 (43,561) and 10.2 s for 240 (173,521 cells, 41 MB), single runs including startup. That is about 17,000 cells per second.
 
 ## Runtime benchmark
 

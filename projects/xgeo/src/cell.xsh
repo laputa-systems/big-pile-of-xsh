@@ -4,13 +4,14 @@
 # Copyright 2016-2023, 2026 Uber Technologies, Inc. Apache-2.0, see LICENSE-H3 and NOTICE-H3.
 use geo
 
-## Invalid cell index, components, coordinate, resolution, child position or result size.
+## Invalid cell index, components, coordinate, resolution, child position, grid distance or result size.
 export enum CellError {
     Invalid,
     UnsupportedResolution,
     InvalidLatLng,
     ResolutionMismatch,
     InvalidPosition,
+    InvalidDistance,
     TooManyCells,
 }
 
@@ -641,16 +642,23 @@ pure hex2d_to_ijk(vx: Float, vy: Float) -> Ijk {
   ijk_normalize(i, j, 0)
 }
 
-pure pentagon_base(base: Int) -> Bool {
+## Whether a base cell is a pentagon.
+export pure pentagon_base(base: Int) -> Bool {
   base in [4, 14, 24, 38, 49, 58, 63, 72, 83, 97, 107, 117]
 }
 
-pure cw_offset_face(base: Int, face: Int) -> Bool {
+## Whether a pentagon base cell is entered clockwise from a face.
+export pure cw_offset_face(base: Int, face: Int) -> Bool {
   for row in PENTAGON_CW_OFFSETS {
     return row[1] == face or row[2] == face when row[0] == base
   }
 
   false
+}
+
+## The icosahedron face that holds a base cell's center.
+export pure home_face(base: Int) -> Int {
+  BASE_CELL_HOME[base] / 27
 }
 
 pure leading_digit(digits: List[Int]) -> Int {
@@ -661,15 +669,16 @@ pure leading_digit(digits: List[Int]) -> Int {
   0
 }
 
-pure rotate_digits(digits: List[Int], clockwise: Bool) -> List[Int] {
+## Rotate active digits 60 degrees about the center of a hexagon.
+export pure rotate_digits(digits: List[Int], clockwise: Bool) -> List[Int] {
   return [DIGIT_ROTATE_CW[digit] for digit in digits] when clockwise
   [DIGIT_ROTATE_CCW[digit] for digit in digits]
 }
 
-# Rotate about a pentagon center, escaping the deleted leading-one subsequence
-# exactly as H3 does: the whole index is rotated again after the first nonzero
-# digit lands on the k axis, and the digits after it are rotated a second time.
-pure rotate_pentagon_digits(digits: List[Int], clockwise: Bool) -> List[Int] {
+## Rotate about a pentagon center, escaping the deleted leading-one subsequence
+## exactly as H3 does: the whole index is rotated again after the first nonzero
+## digit lands on the k axis, and the digits after it are rotated a second time.
+export pure rotate_pentagon_digits(digits: List[Int], clockwise: Bool) -> List[Int] {
   var h = digits
   var found = false
   for r in range(h.len()) {
