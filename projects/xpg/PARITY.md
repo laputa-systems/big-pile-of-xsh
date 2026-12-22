@@ -69,10 +69,10 @@ packet regression also runs in the ordinary `xsh ../../dev/test.xsh` suite.
 | Feature | Status | Reason |
 | --- | --- | --- |
 | Cleartext / MD5 password auth | NOT IMPLEMENTED | `PgError.Auth` boundary; no password primitive needed for MD5 hash (see FEEDBACK) |
-| SCRAM-SHA-256 | NOT IMPLEMENTED | No PBKDF2 / client TLS primitives in XSH (FEEDBACK) |
+| SCRAM-SHA-256 | NOT IMPLEMENTED | No PBKDF2 primitive in XSH (FEEDBACK) |
 | TLS (`SSLRequest`) | NOT IMPLEMENTED | No TLS-client API on `TcpConnection` (server-side `tls_accept` only) |
 | Transactions (BEGIN/COMMIT/ROLLBACK control) | NOT IMPLEMENTED | BEGIN and ROLLBACK exercised via simple SQL, no transaction API |
-| COPY, notices-as-events, cancellation, pooling | NOT IMPLEMENTED | L2/L3 |
+| COPY, notices-as-events, pooling | NOT IMPLEMENTED | L2/L3 |
 
 ## Bounded extended-query slice (2026-12-20)
 
@@ -104,8 +104,8 @@ The pgx comparison covers bound values and reuse after a type error.
 
 ## Prepared statements, typed values and portals (2026-12-22)
 
-`reference/typed_steps.json` holds 115 steps: statements to prepare, values to
-bind, portals to open, read and close, and statements that fail. The pgx test
+`reference/typed_steps.json` holds 166 steps: statements to prepare, values to
+bind, portals to open, read and close, statements that fail and requests to cancel. The pgx test
 `TestTypedTranscript` runs them with pgproto3 messages and pgtype codecs and
 stores a transcript in the table `xpg_transcript` of the disposable server.
 `tests/typed_check.xsh` runs the same steps and compares line by line. A line
@@ -113,7 +113,7 @@ holds a parameter type list, a column (name, type, size, modifier, format), a
 row, a command tag, a suspension, an error with its eleven fields, or the
 transaction status. A `RAISE` step sets all of those fields, and a domain and
 a dropped table set the data type and hint in ordinary use. The transcript has
-1,601 lines, all equal on Linux x86_64
+2,393 lines, all equal on Linux x86_64
 with PostgreSQL 20devel at the locked revision.
 
 The steps cover:
@@ -127,7 +127,18 @@ The steps cover:
   and Execute (22003, 22012, 22001, 23502, 23505, 23514, 0A000, 25P02), with
   more steps on the same connection after each;
 - two portals read in turn, a portal closed twice, read after its end, after
-  Close and after COMMIT, a failed transaction (25P02) and a savepoint.
+  Close and after COMMIT, a failed transaction (25P02) and a savepoint;
+- date, timestamp and timestamptz at both ends of their range, at both
+  infinities, at -1 and at 1970, each with the server's text, and 400 dates from
+  1601 on. One day after the last date fails on the server (22008);
+- float4 at its limits, with rounding, negative zero, NaN and infinities;
+- uuid, json and jsonb, with JSON null next to SQL NULL, and invalid JSON;
+- one array of each of the 16 element types with NULL elements, empty arrays,
+  arrays of only NULL, and one of 3,000 elements;
+- a cancel in and outside a transaction (57014), and the next requests.
+
+pgx takes each array apart and its elements go through the same pgx codecs
+as single values. The sizes and scales of numerics are read from the header.
 
 pgx drops nothing on an error, but this client returns the error alone, so
 the oracle leaves out rows that came before one. A NaN keeps no payload bits.
@@ -138,7 +149,11 @@ transaction, COPY in both directions through `execute`, `query` and
 `query_params` (also into a view, where the server fails after it has asked for
 data), a portal whose name was bound again, an 80 MB reply over the 64 MiB
 guard, a single message over 16 MiB, a connection that the server ends, and
-databases encoded as LATIN1 and SQL_ASCII. After each one the next answers
+databases encoded as LATIN1 and SQL_ASCII, values outside the
+range of date, timestamp and float4, malformed UUIDs, arrays of two dimensions
+or with a lower bound of 0, replies over 64 MiB through `query_all` in one
+and in two statements, a lower `max_reply`, a cancel through a portal and by
+time limit, with a wrong key and with no request running. After each one the next answers
 must belong to the next questions, except where the connection has ended.
 
 `tests/replay_test.xsh` plays canned replies for cases that the server does not
@@ -164,11 +179,22 @@ Differences from pgx, on purpose:
   `Portal` holds. A new portal with the same name and equal columns is read
   without an error.
 
-One indicative measurement, on a busy shared machine: reading rows of five columns
-(int4, int8, float8, numeric, text) through a portal in batches of 1,000
-took 1.48 million instructions per row under callgrind. Peak RSS was 29.1 MB
-for 1,000 rows and 30.1 MB for 50,000. The time goes to many small function
-calls (FB-20). pgx was not timed.
+### Many rows
+
+`TestManyRows` reads five columns (int4, int8, float8, numeric, text) through a
+portal in steps of 1,000 and stores a digest of the text of all rows.
+`tests/read_rows.xsh PORT ROWS digest` does the same. The digests are equal for
+10,000 rows, which `postgres_check.xsh` repeats, and for 100,000.
+
+Measured on a busy shared machine: 1.46 million instructions per row
+(callgrind, 3,000 rows less 1,000), and peak RSS 32.1 MB for 10,000 rows and
+32.1 MB for 100,000. The time goes to many small function calls (FB-20).
+pgx was not measured.
+
+### Report
+
+`TestReport` lets the server alone write the report of `examples/report.xsh`
+for 5,000 orders, and `postgres_check.xsh` compares the seven lines.
 
 ## L2 denominator (partial)
 
@@ -177,11 +203,39 @@ calls (FB-20). pgx was not timed.
 | Bounded unnamed Parse/Bind/Describe portal/Execute/Sync with nullable text parameters | PASS (mock and pinned 20devel) | `extended_*` tests in `tests/integration.xsh` and `tests/row_test.xsh` |
 | Named prepared statements, reuse and Close | PASS (pinned 20devel, pgx transcript) | `tests/typed_check.xsh` |
 | Named portals, reading on after PortalSuspended, Close | PASS (pinned 20devel, pgx transcript) | `tests/typed_check.xsh`; only inside an open transaction |
-| Binary parameters and results: bool, int2, int4, int8, float8, text, varchar, bytea, numeric | PASS (pinned 20devel, pgx transcript) | `tests/typed_check.xsh`, `tests/typed_test.xsh` |
-| Arrays, date/time, UUID, JSON and float4 typed codecs | NOT IMPLEMENTED | `execute` and `open_portal` refuse such columns before sending |
-| TLS and SCRAM-SHA-256 | BLOCKED (FB-8) | On `fefd5975`, `xsht api` has no client TLS upgrade for a `TcpConnection` and no PBKDF2 or SCRAM. Tests use trust authentication on loopback only |
+| Binary parameters and results: bool, int2, int4, int8, float4, float8, text, varchar, bytea, numeric, date, timestamp, timestamptz, uuid, json, jsonb | PASS (pinned 20devel, pgx transcript) | `tests/typed_check.xsh`, `tests/typed_test.xsh` |
+| One-dimensional arrays of those types | PASS (pinned 20devel, pgx transcript) | same; several dimensions and lower bounds other than 1 are refused |
+| Limit on the whole reply of every request | PASS (pinned 20devel) | `reply_limits` in `tests/typed_check.xsh` |
+| Cancel with the backend key, by time limit or from another process | PASS (pinned 20devel, pgx transcript) | `cancel` steps, `cancels` in `tests/typed_check.xsh` |
+| Interval, time, enum, range, composite and other typed codecs | NOT IMPLEMENTED | `execute` and `open_portal` refuse such columns before sending |
+| SCRAM-SHA-256 | BLOCKED (FB-8) | No PBKDF2, see below. The request is refused with `PgError.Auth` and the connection is closed |
+| TLS | BLOCKED (FB-8) | No client handshake on a `TcpConnection`. Tests use trust authentication on loopback only |
 | Transactions and rollback API | NOT IMPLEMENTED | BEGIN/ROLLBACK issued as simple SQL; status observed only |
-| Notices as events, cancellation, COPY in/out, pooling | NOT IMPLEMENTED | COPY is refused on every path and the connection stays usable |
+| Notices as events, COPY in/out, pooling | NOT IMPLEMENTED | COPY is refused on every path and the connection stays usable |
+
+### What SCRAM and TLS need
+
+Checked on `fefd5975` with `xsht api`, and in the XSH source at `61527feae`.
+
+| SCRAM-SHA-256 step | XSH |
+| --- | --- |
+| Client nonce | `random.secure_bytes` |
+| HMAC-SHA-256 and SHA-256 | `crypto.hmac_sha256`, `Bytes.sha256` |
+| Check of the server signature | `crypto.hmac_sha256_verify`, constant time |
+| XOR of proof and key, base64 | `Int.word_xor` on four words, `Str.base64_decode` |
+| Salted password (PBKDF2) | missing |
+| SASLprep of a password outside ASCII | missing. Such a password could be refused |
+
+The missing piece is one function,
+`crypto.pbkdf2_hmac_sha256(password: Bytes, salt: Bytes, iterations: Int, length: Int) -> Result[Bytes, Error]`.
+A loop over `crypto.hmac_sha256` would give the same bytes, but it would be
+cryptography written in this lane without a review, so it was not done.
+
+For TLS the server side exists as `TcpConnection.tls_accept`, and the HTTP client
+has certificate checks. The missing piece is
+`TcpConnection.tls_connect(server_name: Str, roots: Path = default, timeout: Duration = default)`
+on a connection whose `SSLRequest` the server has accepted. Channel binding
+(SCRAM-SHA-256-PLUS) would also need the hash of the server certificate.
 
 Each remaining item needs an explicit disposition before being marked
 done; none is silently claimed.
@@ -202,3 +256,5 @@ done; none is silently claimed.
   denominator change.
 - 2026-12-22 (L2 slice): named prepared statements, binary values for nine
   types and named portals with Close moved from excluded to covered.
+- 2026-12-22 (L2 slice): seven more types, arrays, cancellation and a limit on
+  every reply moved from excluded to covered.

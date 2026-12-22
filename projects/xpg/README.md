@@ -22,11 +22,14 @@ errors and connection reuse. See `PARITY.md`.
 | `src/pg.xsh` | Client library: wire codec, `connect`, `query`, `query_all`, `query_params`, `close`, typed text converters. |
 | `src/typed.xsh` | Named prepared statements, typed binary values and bounded portals, on top of `pg.xsh`. |
 | `src/mock_server.xsh` | Dev-only mock backend: canned synthetic replies, `AuthenticationOk` only, simple and bounded extended query, `SELECT auth_md5` sentinel that requests MD5. |
+| `examples/report.xsh` | A small report over a temporary table, with a prepared statement and a portal. |
 | `tests/integration.xsh` | Native protocol and mock-backed tests. |
 | `tests/postgres_check.xsh` | Scoped real-server check against a disposable trust-authenticated server. |
 | `tests/typed_check.xsh` | Runs `reference/typed_steps.json` and compares the transcript with pgx. `postgres_check.xsh` calls it. |
 | `tests/replay_test.xsh` | Checks with canned replies that errors leave the connection in step or closed. `replay_server.xsh` plays them. |
 | `tests/typed_test.xsh` | Offline codec tests with byte values from the pinned server. |
+| `tests/read_rows.xsh` | Reads many rows by portal and compares their digest with pgx. |
+| `tests/cancel_sleep.xsh` | Cancels a request of the process that started it. |
 | `xsht-config.ini` | `module_path = .` so `use src.pg` resolves from the lane root. |
 
 ## Transaction status
@@ -103,14 +106,28 @@ proc main(...argv: List[Str]) {
 ```
 
 - `PgValue` holds one value: `SqlNull`, `Boolean`, `Int2`, `Int4`, `Int8`,
-  `Float8`, `Text`, `Bytea` or `Numeric`. `SqlNull` and an empty `Text` or
-  `Bytea` are different values. Both directions use binary format.
+  `Float4`, `Float8`, `Text`, `Bytea`, `Numeric`, `Date`, `Timestamp`,
+  `Timestamptz`, `Uuid`, `Json`, `Jsonb` or `Array`. `SqlNull` and an empty
+  `Text`, `Bytea` or `Array` are different values. Both directions use binary
+  format.
+- `Date`, `Timestamp` and `Timestamptz` hold a `Moment`: `At(n)`, `Infinity` or
+  `NegativeInfinity`. `n` counts days for a date and microseconds for the
+  others, from 2000-01-01 00:00, for `Timestamptz` in UTC. `EPOCH_DAYS` is the
+  number of days from 1970 to 2000. Numbers outside PostgreSQL's range are refused.
+- `Float4` is rounded to the nearest float4. A number that would become
+  infinite or zero is refused.
+- `Uuid` is read in either case, with its four hyphens, and returned in lower case.
+- `Json` and `Jsonb` hold text. The server checks it. jsonb comes back in the
+  server's own spelling.
+- `Array` holds the elements of a one-dimensional array of any type above, with
+  `SqlNull` for a NULL element. An array with several dimensions, or one that does
+  not start at 1, is refused when it is read.
 - `Numeric` holds exact decimal text and keeps the scale (`1.500` stays
   `1.500`). It accepts digits with an optional sign and fraction, `NaN`,
   `Infinity` and `-Infinity`. It has no exponent form.
 - A value must match the parameter type that the server reported. `Int4`
   is not widened to int8. `Text` also fits varchar.
-- A statement with a column of another type, for example timestamptz, can
+- A statement with a column of another type, for example interval, can
   be prepared, but running it fails before anything is sent. A parameter of
   another type takes only `SqlNull`.
 - `execute` returns at most `max_rows` rows (1 to 1024) and drops the rest.
@@ -120,11 +137,36 @@ proc main(...argv: List[Str]) {
 - An error holds no connection record, so call `refresh` to get the
   transaction status. See [After an error](#after-an-error).
   Rows that came before the error are dropped.
-- One operation keeps at most 64 MiB of replies.
+- One operation keeps at most 64 MiB of replies. See [Limits](#limits-and-cancellation).
 - Do not use a `Portal` after its name was bound again. `fetch` refuses it
   when the columns differ, and otherwise reads the new portal.
 - `PgError.Server` now also has the detail, hint, position, schema, table,
   column, data type and constraint fields, each null when the server sent none.
+
+## Limits and cancellation
+
+Every request keeps at most `pg.MAX_REPLY` (64 MiB) of replies. Each message
+counts 256 bytes more than its body, so 100,000 small rows count about 26 MB.
+`query` and `query_all` take a lower `max_reply`. A larger reply is read to its
+end and dropped, the call fails with a `Protocol` error, and the connection
+stays usable. The server has then still run every statement. Parsed rows
+can take several times the memory of the reply.
+
+```xsh
+let conn = pg.connect("127.0.0.1", 5432, "xpg", "postgres")?
+let outcome = pg.query(conn, "SELECT pg_sleep(60)", cancel_after: 2s)
+```
+
+- `query`, `query_all`, `typed.execute` and `typed.fetch` take `cancel_after`.
+  A request that has not ended by then is canceled over a second connection. The
+  call returns `Server` with code 57014, or the result if that came first.
+  The cancel cannot hit a later request on the connection.
+- It limits the request, not the network. If the server stops answering, the call
+  still waits.
+- `pg.cancel(pg.cancel_key(conn))` does the same from another process or worker.
+  The key is a secret. This cancel can hit the next request if the one it was
+  meant for has just ended.
+- A cancel inside a transaction leaves it failed, so roll back.
 
 ## After an error
 
@@ -161,14 +203,22 @@ run a `COPY ... TO STDOUT`.
 
 ## Deliberately not implemented
 
-COPY (refused, and the connection stays usable), array, date, time, UUID,
-JSON and float4 codecs, transactions beyond observing
+COPY (refused, and the connection stays usable), codecs for interval, time,
+ranges, enums, composite types and arrays of several dimensions, transactions beyond observing
 `ReadyForQuery` status, TLS, SCRAM/cleartext/MD5 authentication,
-connection pooling, cancellation. See `PARITY.md` for the frozen
+connection pooling. See `PARITY.md` for the frozen
 denominator and `FEEDBACK.md` for XSH deficiencies found while
 building the slice.
 
 ## Running
+
+The report needs a disposable server with trust authentication on loopback:
+
+```sh
+cd projects/xpg && xsh examples/report.xsh PORT
+```
+
+The tests need no server:
 
 ```sh
 bin=$(dev/acquire)
