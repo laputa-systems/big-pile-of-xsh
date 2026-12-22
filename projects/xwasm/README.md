@@ -21,8 +21,9 @@ multi-memory, tables, globals, WASI, or float arithmetic execution
 - `tests/` — `xsht test`. `tests/execution_test.xsh` holds the calls, loops,
   numeric and memory cases with results from WABT; `control_flow_test.xsh`
   and `interp_test.xsh` hold structured control-flow regressions.
-- `fixtures/` — hand-assembled modules, pinned WABT outputs and the
-  memory workload scripts.
+- `fixtures/` — five hand-assembled modules, modules and outputs from the pinned
+  WABT, and the memory workload scripts. `reference.lock.json` says which is which.
+- `reference/malformed.txt` — raw module bytes with WABT's verdict on each.
 
 ## Running
 
@@ -40,7 +41,8 @@ The repository lock selects the exact runtime and test runner.
 
 ## Fixtures
 
-Each hand-assembled example was
+The WABT modules come from sources in `reference/`. Each of the five
+hand-assembled examples was
 structurally re-verified with an independent Python section parser,
 and expected results were computed by hand:
 
@@ -53,6 +55,10 @@ and expected results were computed by hand:
 | `spin.wasm` | `spin() -> ()` | infinite loop; exhausts fuel |
 
 ## Safety
+
+A call whose arguments differ from the function type in number or type traps
+before it runs. A function may declare 50,000 locals, as in WABT, and a module
+1,000,000 in all.
 
 The interpreter never reads the host filesystem or network, takes no
 imports, spends one fuel budget across nested calls, caps call depth at 64 and caps memory at 1024 pages. Inputs
@@ -67,7 +73,9 @@ the pinned WABT interpreter. The other 73 are refused explicitly. Store cost
 does not depend on memory size. `PARITY.md` has the cases, the list of refused
 opcodes and the measurements.
 
-The two official memory-limit fixtures match the pinned WABT validator.
+The two official memory-limit fixtures match the pinned WABT validator. So do
+the verdicts on 100 raw modules, 63 of them malformed, except for 10 that WABT
+accepts and xwasm refuses on purpose (`PARITY.md`).
 Pinned WABT also agrees on store, local and alignment validation and both i64
 select outcomes. Structured block/loop/if/else typing, branch/return label
 types and malformed control-flow cases are covered natively, and
