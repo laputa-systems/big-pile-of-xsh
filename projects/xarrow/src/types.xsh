@@ -108,7 +108,7 @@ export pure validate_batch(batch: RecordBatch) -> Result[Unit, Error] {
 
 ## Slice a column by [offset, offset + count).
 export pure slice_column(col: Column, offset: Int, count: Int) -> Result[Column, Error] {
-  if offset < 0 or count < 0 or offset + count > column_length(col) {
+  if offset < 0 or count < 0 or count > column_length(col) - offset {
     return Err(error.failure("slice out of range"))
   }
 
@@ -125,7 +125,7 @@ export pure slice_column(col: Column, offset: Int, count: Int) -> Result[Column,
 
 ## Slice a record batch, preserving fields and recomputing length.
 export pure slice_batch(batch: RecordBatch, offset: Int, count: Int) -> Result[RecordBatch, Error] {
-  if offset < 0 or count < 0 or offset + count > batch.length {
+  if offset < 0 or count < 0 or count > batch.length - offset {
     return Err(error.failure("slice out of range"))
   }
 
