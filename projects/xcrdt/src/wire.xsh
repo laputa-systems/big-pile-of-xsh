@@ -6,7 +6,7 @@ const MAX_COLUMNS = 32
 const MAX_DEPENDENCIES = 1024
 const MAX_ACTORS = 256
 const MAX_ACTOR_BYTES = 128
-const MAX_MESSAGE_BYTES = 1048576
+const MAX_MESSAGE_BYTES = 16777216
 const MAX_KEY_BYTES = 4096
 
 ## The highest operation counter Automerge 3.6.0 accepts in a change.
