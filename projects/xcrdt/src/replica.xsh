@@ -19,6 +19,8 @@ const SPAN = 65536
 const SHELF = 64
 const BLOCK = 128
 
+const LOWEST = -9223372036854775807 - 1
+
 ## A value that is not an object. `Time` is in milliseconds, and `Counter`
 ## holds the value a counter starts with.
 export enum Value {
@@ -189,6 +191,17 @@ pure reference(actor: Int?, counter: Int?, actors: Int, before: Int) -> Result[I
   }
 
   Err(error.failure("invalid operation reference"))
+}
+
+# Add as Automerge does, modulo 2^64. The sum does not depend on the order in
+# which increments arrive.
+pure add_wrapping(a: Int, b: Int) -> Int {
+  if let Ok(sum) = wire.add_checked(a, b) {
+    sum
+  } else {
+    # Both have the same sign, and turning the top bit moves each by 2^63.
+    a.word_xor(LOWEST) + b.word_xor(LOWEST)
+  }
 }
 
 # Whether an operation comes after another one: by counter, then by actor.
@@ -572,14 +585,14 @@ pure apply(
         if let .Increment(amount) = action {
           if let .Set(.Counter(start)) = earlier.action {
             counted = true
-            totals[predecessor] = wire.add_checked(
+            totals[predecessor] = add_wrapping(
               if predecessor in totals {
                 totals[predecessor]
               } else {
                 start
               },
               amount,
-            )?
+            )
             continue
           }
         }

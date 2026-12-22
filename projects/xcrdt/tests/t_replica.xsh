@@ -196,6 +196,30 @@ test writing_the_shown_value_deletes_what_conflicts_with_it {
   assert replica.conflicts(after, key("k"))? == [replica.Entry("2@03", .Set(.Counter(12)))]
 }
 
+test counters_past_64_bits_add_up_the_same_in_every_order {
+  let highest = 9223372036854775807
+  let base = replica.edit(replica.empty(), "01", [.Put(key("c"), .Set(.Counter(0)))], 0)?.state
+  let up = replica.edit(base, "0a", [.Put(key("c"), .Increment(highest))], 0)?.change
+  let one = replica.edit(base, "0b", [.Put(key("c"), .Increment(1))], 0)?.change
+  let down = replica.edit(base, "0c", [.Put(key("c"), .Increment(-1))], 0)?.change
+  for order in [[up, one, down], [up, down, one], [one, down, up], [down, one, up]] {
+    let together = replica.deliver(base, order)?.state
+    var state = base
+    for chunk in order {
+      state = replica.deliver(state, [chunk])?.state
+      assert replica.validate(state)? == state
+    }
+
+    for held in [state, together, replica.deliver(replica.empty(), replica.changes_since(state, []))?.state] {
+      assert replica.conflicts(held, key("c"))?[0].action == .Set(.Counter(highest))
+    }
+  }
+
+  let past = replica.deliver(base, [up, one])?.state
+  assert replica.conflicts(past, key("c"))?[0].action == .Set(.Counter(-highest - 1))
+  assert replica.edit(past, "0d", [.Put(key("c"), .Increment(-1))], 0) is Err(_)
+}
+
 test edits_check_their_arguments {
   let base = replica.edit(replica.empty(), ONE, plan(), 0)?.state
   let nan = "nan" as Float
