@@ -5,9 +5,10 @@
  * order, and for a pair whether the cells are neighbors. A distance H3 rejects comes first,
  * then "invalid" where isValidCell is false, because H3 does not check the cell.
  *
- * Rings come from gridDiskDistances. gridRing has to agree unless it lists a cell twice:
- * at resolution 1 and distance 12 its fast walk around the globe misses every pentagon
- * and closes on itself, and it returns 72 entries with 61 cells for a ring of 50. */
+ * Rings come from gridDiskDistances. gridRing has to agree unless it lists a cell twice.
+ * At resolution 1 and distances 12 to 16 its fast walk around the globe can miss every
+ * pentagon and close on itself. At distance 12 it then returns, for example, 72 entries
+ * with 61 cells for a ring of 50. */
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
