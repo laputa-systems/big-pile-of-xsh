@@ -128,6 +128,27 @@ the last match arm". `guard ... else fail` already has a message of its own
 a list has no display text. It also reports the first `i` as an unresolved name.
 With one comprehension that extra error is absent.
 
+## 11. Returning an error inside the `if let` that matched it (bug, medium)
+
+On `fefd5975`, `if let E.Bad {m} = e { return Err(e) }` fails `xsht check` with
+`compact.indexed-build`, "ground producer value disagrees with its checked
+contract", reported at line 1 of the file. Here `e` comes from a call that
+returns `Result[E, E]`. With `let e = E.Bad("x")`, or without the `if let`, it
+runs. `pg.converse` computes a Bool in the `if let` and returns after it.
+
+```xsh
+error E = Bad(m: Str) | Other(m: Str)
+pure make() -> Result[E, E] { Ok(E.Bad("x")) }
+pure f() -> Result[Int, E] {
+  let e = make()?
+  if let E.Bad {m} = e { return Err(e) }
+
+  Ok(1)
+}
+let r = f()
+print f"{r is Err(_)}"
+```
+
 ## Not deficiencies (verified working)
 
 - `net.connect` / `net.listen` / `TcpConnection.recv|send`,

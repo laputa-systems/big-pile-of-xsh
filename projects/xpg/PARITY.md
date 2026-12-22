@@ -104,14 +104,16 @@ The pgx comparison covers bound values and reuse after a type error.
 
 ## Prepared statements, typed values and portals (2026-12-22)
 
-`reference/typed_steps.json` holds 105 steps: statements to prepare, values to
+`reference/typed_steps.json` holds 115 steps: statements to prepare, values to
 bind, portals to open, read and close, and statements that fail. The pgx test
 `TestTypedTranscript` runs them with pgproto3 messages and pgtype codecs and
 stores a transcript in the table `xpg_transcript` of the disposable server.
 `tests/typed_check.xsh` runs the same steps and compares line by line. A line
 holds a parameter type list, a column (name, type, size, modifier, format), a
 row, a command tag, a suspension, an error with its eleven fields, or the
-transaction status. The transcript has 1,568 lines, all equal on Linux x86_64
+transaction status. A `RAISE` step sets all of those fields, and a domain and
+a dropped table set the data type and hint in ordinary use. The transcript has
+1,601 lines, all equal on Linux x86_64
 with PostgreSQL 20devel at the locked revision.
 
 The steps cover:
@@ -132,9 +134,35 @@ the oracle leaves out rows that came before one. A NaN keeps no payload bits.
 
 XSH-only checks on the same server: wrong parameter count, type or range,
 NUL in text, unsupported column type, row limits, a portal outside a
-transaction, COPY in both directions, an 80 MB reply over the 64 MiB guard and a
-connection that the server ends. The connection is used again after each
-one except the last.
+transaction, COPY in both directions through `execute`, `query` and
+`query_params` (also into a view, where the server fails after it has asked for
+data), a portal whose name was bound again, an 80 MB reply over the 64 MiB
+guard, a single message over 16 MiB, a connection that the server ends, and
+databases encoded as LATIN1 and SQL_ASCII. After each one the next answers
+must belong to the next questions, except where the connection has ended.
+
+`tests/replay_test.xsh` plays canned replies for cases that the server does not
+give on request: error text that is not UTF-8, an error body that does not
+parse, an unknown message, a bad length or status, a FATAL error, a column in
+text format and a suspension before the row limit.
+
+## State after an error
+
+Every request goes through `pg.exchange`. It reads through ReadyForQuery and
+leaves the connection in step, or it closes the socket. The connection is
+closed after `PgError.Io`, `Closed` and `Auth` and after a `Server` error of
+severity FATAL or PANIC. `connect` asks for client_encoding UTF8. Bytes in an
+error text that are still not UTF-8 become U+FFFD.
+
+Differences from pgx, on purpose:
+
+- COPY is refused. `COPY ... TO STDOUT` still runs on the server, and its data
+  is dropped.
+- A column in text format is refused by `execute`, `open_portal` and `fetch`.
+- `PgError.Server` holds the untranslated severity when the server sends it.
+- `fetch` describes the portal again and refuses other columns than the
+  `Portal` holds. A new portal with the same name and equal columns is read
+  without an error.
 
 One indicative measurement, on a busy shared machine: reading rows of five columns
 (int4, int8, float8, numeric, text) through a portal in batches of 1,000
@@ -153,7 +181,7 @@ calls (FB-20). pgx was not timed.
 | Arrays, date/time, UUID, JSON and float4 typed codecs | NOT IMPLEMENTED | `execute` and `open_portal` refuse such columns before sending |
 | TLS and SCRAM-SHA-256 | BLOCKED (FB-8) | On `fefd5975`, `xsht api` has no client TLS upgrade for a `TcpConnection` and no PBKDF2 or SCRAM. Tests use trust authentication on loopback only |
 | Transactions and rollback API | NOT IMPLEMENTED | BEGIN/ROLLBACK issued as simple SQL; status observed only |
-| Notices as events, cancellation, COPY in/out, pooling | NOT IMPLEMENTED | COPY is refused and the connection stays usable |
+| Notices as events, cancellation, COPY in/out, pooling | NOT IMPLEMENTED | COPY is refused on every path and the connection stays usable |
 
 Each remaining item needs an explicit disposition before being marked
 done; none is silently claimed.
@@ -170,5 +198,7 @@ done; none is silently claimed.
   Execute with `max_rows`, Sync), PortalSuspended reporting and
   ReadyForQuery error recovery. Named/prepared statements, portal
   resume/Close, binary formats and other L2 items remain excluded.
+- 2026-12-22 (review): errors keep the connection in step or close it. No
+  denominator change.
 - 2026-12-22 (L2 slice): named prepared statements, binary values for nine
   types and named portals with Close moved from excluded to covered.

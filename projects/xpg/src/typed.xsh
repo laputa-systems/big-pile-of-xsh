@@ -1,11 +1,9 @@
 ##! Named prepared statements, typed binary values and bounded portals.
 ##!
-##! Every operation sends one group of messages ending in Sync and reads
-##! through the matching ReadyForQuery, also after a server error, a COPY
-##! request or a row the client cannot decode. The connection therefore
-##! stays usable after any `PgError.Server` or `PgError.Protocol` that is
-##! not a broken frame. An error does not carry the new connection record,
-##! so call `refresh` to learn the transaction status after one.
+##! Every operation is one `pg.exchange`, so after an error the connection
+##! is either in step with the server or closed, as described there. An
+##! error does not carry the new connection record, so call `refresh` to
+##! learn the transaction status after one.
 
 use src.pg
 
@@ -25,7 +23,9 @@ export enum PgValue {
 ## A statement the server holds until `close_statement` or disconnect.
 export type Statement = {name: Str, param_types: List[Int], columns: List[pg.Column]}
 
-## A bound statement. It ends with its transaction.
+## A bound statement. It ends with its transaction. The name alone tells
+## the server which portal to read, so do not use a `Portal` after its name
+## was bound again. `fetch` refuses it only if the columns differ.
 export type Portal = {name: Str, columns: List[pg.Column]}
 
 ## The connection and the new statement.
@@ -67,8 +67,6 @@ const MAX_NAME = 63
 const MAX_INTEGER_DIGITS = 131072
 
 const MAX_SCALE = 16383
-
-type Exchange = {conn: pg.PgConn, messages: List[pg.WireMessage]}
 
 pure check_name(name: Str) -> Result[Unit, pg.PgError] {
   fail .Protocol("a name needs 1 to 63 bytes") when name == "" or name.byte_len() > MAX_NAME
@@ -268,44 +266,8 @@ pure parse_parameter_types(body: Bytes) -> Result[List[Int], pg.PgError] {
   [pg.be32_at(body, 2 + 4 * i)? for i in range(count)]
 }
 
-# Send one group and read through ReadyForQuery. The first failure wins,
-# whether the server or this client found it.
-proc exchange(conn: pg.PgConn, frames: List[Bytes]) -> Result[Exchange, pg.PgError] {
-  fail .Closed("connection is closed") when conn.closed
-
-  let sync = pg.sync_message()?
-  pg.send_all(conn, bytes.concat([@frames, sync]))
-  var working = conn
-  var messages: List[pg.WireMessage] = []
-  var held = 0
-  var failure: pg.PgError? = null
-  loop {
-    let received = pg.read_message(working)
-    let msg = received ?? { |lost| return Err(failure ?? lost) }
-    match msg.kind {
-      "N" | "S" | "A" => {}
-      "E" => failure = failure ?? pg.parse_error_response(msg.body)?
-      "Z" => {
-        working.transaction_status = pg.status_char(msg.body)?
-        if let error = failure { return Err(error) }
-
-        return Ok(Exchange(conn: working, messages:))
-      }
-      "G" => {
-        # The server ignored the Sync above and waits for data.
-        failure = failure ?? pg.PgError.Protocol("COPY is not supported")
-        let refusal = pg.framed_message("f", b"COPY is not supported\0")?
-        pg.send_all(working, bytes.concat([refusal, sync]))
-      }
-      "H" => failure = failure ?? pg.PgError.Protocol("COPY is not supported")
-      else => {
-        held += msg.body.len()
-        if held > MAX_REPLY { failure = failure ?? pg.PgError.Protocol("reply exceeds 64 MiB guard") }
-
-        if failure == null { messages += [msg] } else { messages = [] }
-      }
-    }
-  }
+proc exchange(conn: pg.PgConn, frames: List[Bytes]) -> Result[pg.Exchange, pg.PgError] {
+  pg.exchange(conn, [@frames, pg.sync_message()?], true, limit: MAX_REPLY)
 }
 
 # Columns from RowDescription or NoData.
@@ -335,7 +297,8 @@ pure typed_row(body: Bytes, columns: List[pg.Column]) -> Result[List[PgValue], p
   row
 }
 
-pure batch(done: Exchange, start: Int, columns: List[pg.Column], max_rows: Int) -> Result[Batch, pg.PgError] {
+# Rows and end of an Execute whose replies begin at `start`.
+pure batch(done: pg.Exchange, start: Int, columns: List[pg.Column], max_rows: Int) -> Result[Batch, pg.PgError] {
   let last = done.messages.len() - 1
   fail .Protocol("missing Execute completion") when last < start
   fail .Protocol("server exceeded Execute row limit") when last - start > max_rows
@@ -391,14 +354,24 @@ export proc execute(
   bound_batch(done, max_rows)
 }
 
-pure bound_columns(done: Exchange) -> Result[List[pg.Column], pg.PgError] {
-  fail .Protocol("unexpected reply to Bind") when done.messages.len() < 2 or done.messages[0].kind != "2"
-  let columns = described(done.messages[1])?
+# The request asks for binary, and PostgreSQL gives it. Text from another
+# backend must not pass as a number: "1234" has the size of an int4.
+pure result_columns(message: pg.WireMessage) -> Result[List[pg.Column], pg.PgError] {
+  let columns = described(message)?
   check_types(columns)
+  for column in columns {
+    fail .Protocol(f"column {column.name} is not in binary format") when column.format_code != 1
+  }
+
   columns
 }
 
-pure bound_batch(done: Exchange, max_rows: Int) -> Result[Batch, pg.PgError] {
+pure bound_columns(done: pg.Exchange) -> Result[List[pg.Column], pg.PgError] {
+  fail .Protocol("unexpected reply to Bind") when done.messages.len() < 2 or done.messages[0].kind != "2"
+  result_columns(done.messages[1])
+}
+
+pure bound_batch(done: pg.Exchange, max_rows: Int) -> Result[Batch, pg.PgError] {
   batch(done, 2, bound_columns(done)?, max_rows)
 }
 
@@ -418,11 +391,18 @@ export proc open_portal(
   Ok({conn: done.conn, portal: Portal(name:, columns: bound_columns(done)?)})
 }
 
-## Read at most `max_rows` further rows from a portal.
+## Read at most `max_rows` further rows from a portal. Describe is repeated
+## because the name may by now belong to a portal with other columns.
 export proc fetch(conn: pg.PgConn, portal: Portal, max_rows: Int) -> Result[Batch, pg.PgError] {
   check_limit(max_rows)
-  let done = exchange(conn, [pg.execute_message(max_rows, portal: portal.name)?])?
-  batch(done, 0, portal.columns, max_rows)
+  let done = exchange(
+    conn,
+    [pg.describe_message("P", portal.name)?, pg.execute_message(max_rows, portal: portal.name)?],
+  )?
+  fail .Protocol("missing description") when done.messages.is_empty()
+  let columns = result_columns(done.messages[0])?
+  fail .Protocol(f"portal {portal.name} was bound again with other columns") when columns != portal.columns
+  batch(done, 1, columns, max_rows)
 }
 
 ## Release a portal before its transaction ends.

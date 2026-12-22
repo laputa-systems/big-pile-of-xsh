@@ -234,6 +234,10 @@ export pure be16_signed_at(data: Bytes, offset: Int) -> Result[Int, PgError] {
 
 ## cstr_at (public).
 export pure cstr_at(data: Bytes, offset: Int) -> Result[CstrResult, PgError] {
+  cstr_with(data, offset, false)
+}
+
+pure cstr_with(data: Bytes, offset: Int, lossy: Bool) -> Result[CstrResult, PgError] {
   if offset < 0 or offset > data.len() {
     fail .Protocol(f"cstr offset {offset} out of range for {data.len()} bytes")
   }
@@ -243,7 +247,10 @@ export pure cstr_at(data: Bytes, offset: Int) -> Result[CstrResult, PgError] {
     match data.byte_at(i) {
       null => fail .Protocol("cstr scan past end")
       0 => {
-        if let Ok(text) = data.slice(offset, i - offset).utf8() {
+        let raw = data.slice(offset, i - offset)
+        return Ok({value: raw.decode_lossy(), next: i + 1}) when lossy
+
+        if let Ok(text) = raw.utf8() {
           return Ok({value: text, next: i + 1})
         } else {
           fail .Protocol("cstr is not valid UTF-8")
@@ -266,13 +273,14 @@ export pure framed_message(kind: Str, payload: Bytes) -> Result[Bytes, PgError] 
   bytes.concat([one_byte(first)?, len_bytes, payload])
 }
 
-## startup_message (public).
-export pure startup_message(user: Str, database: Str) -> Result[Bytes, PgError] {
-  var parts = []
-  parts += [i32_bytes(196608)?]
-  parts += [text_bytes("user")?, zero_byte()?, text_bytes(user)?, zero_byte()?]
-  parts += [text_bytes("database")?, zero_byte()?, text_bytes(database)?, zero_byte()?]
-  parts += [zero_byte()?]
+## Startup message. `settings` holds a name and a value in turn.
+export pure startup_message(user: Str, database: Str, settings: List[Str] = []) -> Result[Bytes, PgError] {
+  let parts = collect {
+    yield i32_bytes(196608)?
+    for text in ["user", user, "database", database, @settings] { yield @[text_bytes(text)?, zero_byte()?] }
+
+    yield zero_byte()?
+  }
   let payload = bytes.concat(parts)
   let length = i32_bytes(payload.len() + 4)?
   bytes.concat([length, payload])
@@ -364,9 +372,12 @@ export pure parse_backend_key_data(body: Bytes) -> Result[KeyData, PgError] {
   Ok({pid: pid, key: key})
 }
 
-## parse_error_response (public).
+## Fields of an ErrorResponse. A failed startup, or a database without an
+## encoding, may send text that is not UTF-8. Such bytes become U+FFFD, so
+## that the SQLSTATE is not lost. `severity` is the untranslated word.
 export pure parse_error_response(body: Bytes) -> Result[PgError, PgError] {
   var severity = ""
+  var plain = null
   var code = ""
   var message = ""
   var detail = null
@@ -382,8 +393,9 @@ export pure parse_error_response(body: Bytes) -> Result[PgError, PgError] {
     let field = body.byte_at(offset) ?? -1
     break when field == 0
 
-    let parsed = cstr_at(body, offset + 1)?
+    let parsed = cstr_with(body, offset + 1, true)?
     match field {
+      86 => plain = parsed.value
       83 => severity = parsed.value
       67 => code = parsed.value
       77 => message = parsed.value
@@ -407,7 +419,7 @@ export pure parse_error_response(body: Bytes) -> Result[PgError, PgError] {
 
   Ok(
     .Server(
-      severity:,
+      severity: plain ?? severity,
       code:,
       message:,
       detail:,
@@ -607,23 +619,108 @@ export proc read_message(conn: PgConn) -> Result[WireMessage, PgError] {
   Ok({kind: utf8_of(one_byte(kind_byte)?)?, body: body})
 }
 
-# Drain backend messages after ErrorResponse until ReadyForQuery. Returns
-# the ReadyForQuery transaction status without changing the caller's conn.
-proc drain_to_ready(conn: PgConn) -> Result[TransactionStatus, PgError] {
+## Messages of one successful request, without notices, settings and
+## ReadyForQuery, and the connection with its new transaction status.
+export type Exchange = {conn: PgConn, messages: List[WireMessage]}
+
+type Reply = {conn: PgConn, messages: List[WireMessage], failure: PgError?}
+
+## Send one request and read through its ReadyForQuery. Every request goes
+## through here. `frames` ends in Sync when `extended`, otherwise it is one
+## Query. A reply of more than `limit` bytes is dropped and refused.
+##
+## After an error the connection is either in step with the server or
+## closed. It is closed after `Io`, `Closed`, `Auth` and a `Server` error of
+## severity FATAL or PANIC. Any later use of a closed one fails, also
+## through an older `PgConn` record.
+export proc exchange(
+  conn: PgConn,
+  frames: List[Bytes],
+  extended: Bool,
+  limit: Int? = null,
+) -> Result[Exchange, PgError] {
+  fail .Closed("connection is closed") when conn.closed
+
+  let reply = converse(conn, bytes.concat(frames), extended, limit) ?? { |lost|
+    let _ = conn.sock.close()
+    if let PgError.Protocol {message} = lost { return Err(PgError.Closed(f"connection closed: {message}")) }
+
+    return Err(lost)
+  }
+  if let error = reply.failure { return Err(error) }
+
+  Ok(Exchange(reply.conn, reply.messages))
+}
+
+# An Err from here means that the place in the message stream is lost. An
+# error that leaves it known is the `failure` of the reply.
+proc converse(conn: PgConn, request: Bytes, extended: Bool, limit: Int?) -> Result[Reply, PgError] {
+  var working = conn
+  var messages: List[WireMessage] = []
+  var held = 0
+  var failure: PgError? = null
+  var refusing = false
+  send_all(working, request)
   loop {
-    let msg = read_message(conn)?
-    return status_char(msg.body) when msg.kind == "Z"
-    fail .Protocol("unexpected response after server error") unless msg.kind in ["N", "S", "A"]
+    let msg = read_message(working)?
+    if refusing and msg.kind == "3" {
+      refusing = false
+      continue
+    }
+
+    match msg.kind {
+      "N" | "S" | "A" => {}
+      "R" => let _ = parse_authentication(msg.body)?
+      "E" => {
+        let error = parse_error_response(msg.body) ?? { |malformed| malformed }
+        let fatal = if let PgError.Server {severity, ..} = error { severity in ["FATAL", "PANIC"] } else { false }
+        return Err(error) when fatal
+
+        failure = failure ?? error
+      }
+      "Z" => {
+        working.transaction_status = status_char(msg.body)?
+        return Ok(Reply(conn: working, messages:, failure:)) unless refusing
+      }
+      "G" => {
+        failure = failure ?? PgError.Protocol("COPY is not supported")
+        send_all(working, copy_refusal(extended)?)
+        refusing = extended
+      }
+      "H" => failure = failure ?? PgError.Protocol("COPY is not supported")
+      "1" | "2" | "3" | "C" | "D" | "I" | "T" | "c" | "d" | "n" | "s" | "t" => {
+        held += msg.body.len()
+        if let most = limit {
+          if held > most {
+            failure = failure ?? PgError.Protocol(f"reply exceeds {most / 1048576} MiB guard")
+          }
+        }
+
+        if failure == null { messages += [msg] } else { messages = [] }
+      }
+      else => fail .Protocol(f"unexpected message {msg.kind}")
+    }
   }
 }
 
-## connect (public).
+# A server that waits for COPY data ignores the Sync of the request. One
+# that already failed answers it. So the number of ReadyForQuery replies is
+# unknown, and the reply to a harmless Close marks the last of them.
+pure copy_refusal(extended: Bool) -> Result[Bytes, PgError] {
+  let stop = framed_message("f", b"COPY is not supported\0")?
+  return Ok(stop) unless extended
+
+  let sync = sync_message()?
+  bytes.concat([stop, sync, close_message("P", "")?, sync])
+}
+
+## Open a connection with the client encoding UTF8. An error closes it.
 export proc connect(host: Str, port: Int, user: Str, database: Str) -> Result[PgConn, PgError] {
   let connect_result = net.connect(host, port)
   let sock = connect_result ?? {
     return Err(PgError.Io(f"connect to {host}:{port} failed: {.message}"))
   }
-  var conn: PgConn = PgConn(
+  let conn = PgConn(
     sock:,
     host:,
     port:,
@@ -634,19 +731,19 @@ export proc connect(host: Str, port: Int, user: Str, database: Str) -> Result[Pg
     backend_key: 0,
     closed: false,
   )
-  send_all(conn, startup_message(user, database)?)
+  start(conn) ?? { |lost|
+    let _ = sock.close()
+    return Err(lost)
+  }
+}
+
+proc start(opened: PgConn) -> Result[PgConn, PgError] {
+  var conn = opened
+  send_all(conn, startup_message(conn.user, conn.database, settings: ["client_encoding", "UTF8"])?)
   loop {
     let msg = read_message(conn)?
     match msg.kind {
-      "R" => {
-        match parse_authentication(msg.body) {
-          Ok(_) => {}
-          Err(e) => {
-            let _ = close(conn)
-            return Err(e)
-          }
-        }
-      }
+      "R" => let _ = parse_authentication(msg.body)?
       "S" => let _ = parse_parameter_status(msg.body)?
       "K" => {
         let key = parse_backend_key_data(msg.body)?
@@ -657,11 +754,7 @@ export proc connect(host: Str, port: Int, user: Str, database: Str) -> Result[Pg
         conn.transaction_status = status_char(msg.body)?
         return Ok(conn)
       }
-      "E" => {
-        let server_error = parse_error_response(msg.body)?
-        let _ = close(conn)
-        return Err(server_error)
-      }
+      "E" => return Err(parse_error_response(msg.body)?)
       "N" => {}
       else => fail .Protocol(f"unexpected message {msg.kind} during startup")
     }
@@ -674,15 +767,11 @@ export type BatchOutcome = {conn: PgConn, results: List[QueryResult]}
 ## Run one simple-query message. Empty input returns no results.
 ## A server error discards earlier results and drains through ReadyForQuery.
 export proc query_all(conn: PgConn, sql: Str) -> Result[BatchOutcome, PgError] {
-  fail .Closed("connection is closed") when conn.closed
-
-  var working = conn
-  send_all(working, query_message(sql)?)
+  let done = exchange(conn, [query_message(sql)?], false)?
   var columns: List[Column] = []
   var rows: List[Row] = []
   var results: List[QueryResult] = []
-  loop {
-    let msg = read_message(working)?
+  for msg in done.messages {
     match msg.kind {
       "T" => columns = parse_row_description(msg.body)?
       "D" => {
@@ -695,23 +784,12 @@ export proc query_all(conn: PgConn, sql: Str) -> Result[BatchOutcome, PgError] {
         columns = []
         rows = []
       }
-      "E" => {
-        let pending_error = parse_error_response(msg.body)?
-        let _ = drain_to_ready(working)?
-        return Err(pending_error)
-      }
-      "R" => let _ = parse_authentication(msg.body)?
       "I" => {}
-      "Z" => {
-        working.transaction_status = status_char(msg.body)?
-        return Ok({conn: working, results: results})
-      }
-      "N" | "S" | "A" => {}
-      "G" => fail .Protocol("unexpected CopyIn response to simple Query")
-      "H" => fail .Protocol("unexpected CopyOut response to simple Query")
       else => fail .Protocol(f"unexpected message {msg.kind} during query")
     }
   }
+
+  Ok({conn: done.conn, results: results})
 }
 
 ## Return one result or an empty result for empty input. Multiple completed
@@ -736,12 +814,10 @@ export proc query_params(
   params: List[Str?],
   max_rows: Int,
 ) -> Result[ExtendedOutcome, PgError] {
-  fail .Closed("connection is closed") when conn.closed
   if max_rows < 1 or max_rows > MAX_EXTENDED_ROWS {
     fail .Protocol(f"max_rows must be between 1 and {MAX_EXTENDED_ROWS}")
   }
 
-  var working = conn
   let messages = [
     parse_message(sql)?,
     bind_message(params)?,
@@ -749,17 +825,14 @@ export proc query_params(
     execute_message(max_rows)?,
     sync_message()?,
   ]
-  send_all(working, bytes.concat(messages))
+  let done = exchange(conn, messages, true)?
   var columns: List[Column] = []
   var rows: List[Row] = []
   var command_tag = ""
   var suspended = false
   var complete = false
-  loop {
-    let msg = read_message(working)?
-    if complete and msg.kind not in ["Z", "N", "S", "A", "E"] {
-      fail .Protocol("unexpected response after Execute completion")
-    }
+  for msg in done.messages {
+    fail .Protocol("unexpected response after Execute completion") when complete
 
     match msg.kind {
       "1" | "2" => {}
@@ -781,38 +854,23 @@ export proc query_params(
         complete = true
       }
       "I" => complete = true
-      "E" => {
-        let pending_error = parse_error_response(msg.body)?
-        let _ = drain_to_ready(working)?
-        return Err(pending_error)
-      }
-      "Z" => {
-        fail .Protocol("missing Execute completion") unless complete
-        working.transaction_status = status_char(msg.body)?
-        let result = QueryResult(command_tag:, columns:, rows:)
-        return Ok(ExtendedOutcome(conn: working, result:, suspended:))
-      }
-      "N" | "S" | "A" => {}
-      "G" => fail .Protocol("unexpected CopyIn response to extended query")
-      "H" => fail .Protocol("unexpected CopyOut response to extended query")
       else => fail .Protocol(f"unexpected message {msg.kind} during extended query")
     }
   }
+
+  fail .Protocol("missing Execute completion") unless complete
+  Ok(ExtendedOutcome(conn: done.conn, result: QueryResult(command_tag:, columns:, rows:), suspended:))
 }
 
-## close (public).
+## Send Terminate and close the socket. A connection that is already closed,
+## by this call or by an error, reports `Closed`.
 export proc close(conn: PgConn) -> Result[PgConn, PgError] {
   fail .Closed("connection already closed") when conn.closed
 
+  let _ = conn.sock.send(terminate_message()?)
+  fail .Closed("connection already closed") when conn.sock.close() is Err(_)
+
   var working = conn
   working.closed = true
-  let termination = terminate_message()?
-  match working.sock.send(termination) {
-    Ok(_) | Err(_) => {}
-  }
-
-  match working.sock.close() {
-    Ok(_) => Ok(working)
-    Err(e) => Err(.Io(f"close failed: {e.message}"))
-  }
+  working
 }
