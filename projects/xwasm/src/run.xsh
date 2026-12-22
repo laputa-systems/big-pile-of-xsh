@@ -14,7 +14,7 @@ cli main(module: Path) [fs, error] {
       for item in m.exports {
         if item.kind == .Func and m.types[m.func_types[item.index]].params.is_empty() {
           let result = interp.invoke(instance, item.index, [], 10000000)
-          instance = {...instance, memory: result.memory}
+          instance = interp.after(instance, result)
           print report.line(item.name, result)
         }
       }

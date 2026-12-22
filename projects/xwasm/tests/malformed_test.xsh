@@ -15,7 +15,7 @@ pure accepted(data: Bytes) -> Bool {
 # reference/malformed.sh takes each verdict from WABT; this test needs no WABT.
 test raw_modules_get_the_recorded_verdict { |ctx|
   let rows = (ctx.core_dir / p"reference/malformed.txt").read_lines()?
-  assert rows.len() == 100
+  assert rows.len() == 152
   for row in rows {
     let fields = row.split(" ")
     assert fields[0] in ["valid", "invalid", "refused"], fields[1]

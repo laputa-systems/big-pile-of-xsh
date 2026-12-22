@@ -20,5 +20,5 @@ while read -r verdict name _; do
     esac
 done < reference/malformed.txt > "$out/expected"
 diff "$out/expected" "$out/actual"
-test "$(wc -l < "$out/actual")" -eq 100
-echo "malformed: 100 verdicts match, $(grep -c '^refused ' reference/malformed.txt) of them documented refusals"
+test "$(wc -l < "$out/actual")" -eq 152
+echo "malformed: 152 verdicts match, $(grep -c '^refused ' reference/malformed.txt) of them documented refusals"

@@ -1,0 +1,240 @@
+address 1 assert_invalid unsupported: text format
+address 206 assert_return passed
+address 49 assert_trap passed
+address 4 module passed
+address64 206 assert_return unsupported: 64-bit memories and tables
+address64 32 assert_trap unsupported: 64-bit memories and tables
+address64 4 module unsupported: 64-bit memories and tables
+align64 37 assert_invalid unsupported: 64-bit memories and tables
+align64 46 assert_malformed unsupported: text format
+align64 47 assert_return unsupported: 64-bit memories and tables
+align64 1 assert_trap unsupported: 64-bit memories and tables
+align64 25 module unsupported: 64-bit memories and tables
+binary-leb128 51 assert_malformed passed
+binary-leb128 1 assert_malformed unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+binary-leb128 1 assert_malformed unsupported: 64-bit memories and tables
+binary-leb128 6 assert_malformed unsupported: imports
+binary-leb128 29 module passed
+binary-leb128 1 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+binary-leb128 1 module unsupported: 64-bit memories and tables
+binary-leb128 3 module unsupported: imports
+binary 90 assert_malformed passed
+binary 2 assert_malformed unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+binary 1 assert_malformed unsupported: block types given by a type index
+binary 8 assert_malformed unsupported: imports
+binary 5 assert_malformed unsupported: passive, declarative and expression segments
+binary 18 module passed
+binary 2 module unsupported: passive, declarative and expression segments
+binary0 2 assert_malformed passed
+binary0 5 module unsupported: multiple memories
+call_indirect 2 assert_exhaustion unsupported: 64-bit memories and tables
+call_indirect 22 assert_invalid passed
+call_indirect 11 assert_malformed unsupported: text format
+call_indirect 7 assert_return passed
+call_indirect 108 assert_return unsupported: 64-bit memories and tables
+call_indirect 5 assert_trap passed
+call_indirect 13 assert_trap unsupported: 64-bit memories and tables
+call_indirect 2 module passed
+call_indirect 1 module unsupported: 64-bit memories and tables
+endianness64 68 assert_return unsupported: 64-bit memories and tables
+endianness64 1 module unsupported: 64-bit memories and tables
+float_memory64 24 action unsupported: 64-bit memories and tables
+float_memory64 60 assert_return unsupported: 64-bit memories and tables
+float_memory64 6 module unsupported: 64-bit memories and tables
+imports 1 assert_invalid unsupported: imports
+imports 16 assert_malformed unsupported: text format
+imports 26 assert_return unsupported: imports
+imports 8 assert_trap unsupported: imports
+imports 123 assert_unlinkable unsupported: imports
+imports 1 module passed
+imports 1 module unsupported: 64-bit memories and tables
+imports 81 module unsupported: imports
+imports 2 register unsupported: imports
+load64 46 assert_invalid unsupported: 64-bit memories and tables
+load64 13 assert_malformed unsupported: text format
+load64 37 assert_return unsupported: 64-bit memories and tables
+load64 1 module unsupported: 64-bit memories and tables
+memory 16 assert_invalid passed
+memory 3 assert_invalid unsupported: text format
+memory 3 assert_malformed unsupported: text format
+memory 52 assert_return passed
+memory 1 assert_return unsupported: float instructions
+memory 11 module passed
+memory64 9 assert_invalid passed
+memory64 1 assert_invalid unsupported: 64-bit memories and tables
+memory64 45 assert_return unsupported: 64-bit memories and tables
+memory64 8 module unsupported: 64-bit memories and tables
+memory_copy 1 action passed
+memory_copy 14 action unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_copy 15 action unsupported: 64-bit memories and tables
+memory_copy 65 assert_invalid unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_copy 63 assert_invalid unsupported: 64-bit memories and tables
+memory_copy 30 assert_return passed
+memory_copy 8131 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_copy 479 assert_return unsupported: 64-bit memories and tables
+memory_copy 29 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_copy 7 assert_trap unsupported: 64-bit memories and tables
+memory_copy 1 module passed
+memory_copy 43 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_copy 22 module unsupported: 64-bit memories and tables
+memory_fill 5 action unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_fill 5 action unsupported: 64-bit memories and tables
+memory_fill 65 assert_invalid unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_fill 63 assert_invalid unsupported: 64-bit memories and tables
+memory_fill 14 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_fill 14 assert_return unsupported: 64-bit memories and tables
+memory_fill 6 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_fill 6 assert_trap unsupported: 64-bit memories and tables
+memory_fill 11 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_fill 11 module unsupported: 64-bit memories and tables
+memory_grow64 39 assert_return unsupported: 64-bit memories and tables
+memory_grow64 6 assert_trap unsupported: 64-bit memories and tables
+memory_grow64 4 module unsupported: 64-bit memories and tables
+memory_init 8 action unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_init 9 action unsupported: 64-bit memories and tables
+memory_init 1 action unsupported: passive, declarative and expression segments
+memory_init 69 assert_invalid unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_init 65 assert_invalid unsupported: 64-bit memories and tables
+memory_init 96 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_init 126 assert_return unsupported: 64-bit memories and tables
+memory_init 30 assert_return unsupported: passive, declarative and expression segments
+memory_init 14 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_init 14 assert_trap unsupported: 64-bit memories and tables
+memory_init 23 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+memory_init 24 module unsupported: 64-bit memories and tables
+memory_init 1 module unsupported: passive, declarative and expression segments
+memory_redundancy64 3 action unsupported: 64-bit memories and tables
+memory_redundancy64 4 assert_return unsupported: 64-bit memories and tables
+memory_redundancy64 1 module unsupported: 64-bit memories and tables
+memory_trap64 4 assert_return unsupported: 64-bit memories and tables
+memory_trap64 166 assert_trap unsupported: 64-bit memories and tables
+memory_trap64 2 module unsupported: 64-bit memories and tables
+simd_address 2 assert_invalid unsupported: text format
+simd_address 2 assert_malformed unsupported: text format
+simd_address 36 assert_return unsupported: vector types
+simd_address 2 assert_trap unsupported: vector instructions
+simd_address 4 assert_trap unsupported: vector types
+simd_address 2 module unsupported: vector instructions
+simd_address 1 module unsupported: vector types
+table_copy 8 action unsupported: 64-bit memories and tables
+table_copy 18 action unsupported: imports
+table_copy 8 action unsupported: passive, declarative and expression segments
+table_copy 109 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+table_copy 334 assert_return unsupported: imports
+table_copy 446 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+table_copy 14 assert_trap unsupported: 64-bit memories and tables
+table_copy 746 assert_trap unsupported: imports
+table_copy 14 assert_trap unsupported: passive, declarative and expression segments
+table_copy 1 module passed
+table_copy 11 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+table_copy 22 module unsupported: 64-bit memories and tables
+table_copy 18 module unsupported: imports
+table_copy 22 module unsupported: passive, declarative and expression segments
+table_copy 1 register unsupported: imports
+table_copy_mixed 3 assert_invalid unsupported: 64-bit memories and tables
+table_copy_mixed 1 module unsupported: 64-bit memories and tables
+table_fill 9 assert_invalid unsupported: reference types
+table_fill 64 assert_return unsupported: reference types
+table_fill 6 assert_trap unsupported: reference types
+table_fill 1 module unsupported: reference types
+table_get 1 action unsupported: reference types
+table_get 5 assert_invalid unsupported: reference types
+table_get 6 assert_return unsupported: reference types
+table_get 4 assert_trap unsupported: reference types
+table_get 1 module unsupported: reference types
+table_grow 7 assert_invalid unsupported: reference types
+table_grow 2 assert_return unsupported: imports
+table_grow 1 assert_return unsupported: passive, declarative and expression segments
+table_grow 1 assert_return unsupported: reference instructions
+table_grow 46 assert_return unsupported: reference types
+table_grow 12 assert_trap unsupported: reference types
+table_grow 2 module unsupported: imports
+table_grow 1 module unsupported: passive, declarative and expression segments
+table_grow 1 module unsupported: reference instructions
+table_grow 4 module unsupported: reference types
+table_grow 2 register unsupported: imports
+table_init 9 action unsupported: imports
+table_init 9 action unsupported: passive, declarative and expression segments
+table_init 2 assert_invalid unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+table_init 65 assert_invalid unsupported: passive, declarative and expression segments
+table_init 120 assert_return unsupported: imports
+table_init 150 assert_trap unsupported: imports
+table_init 482 assert_trap unsupported: passive, declarative and expression segments
+table_init 1 module passed
+table_init 9 module unsupported: imports
+table_init 28 module unsupported: passive, declarative and expression segments
+table_init 1 register unsupported: imports
+table_set 7 assert_invalid unsupported: reference types
+table_set 12 assert_return unsupported: reference types
+table_set 8 assert_trap unsupported: reference types
+table_set 1 module unsupported: reference types
+table_size 2 assert_invalid unsupported: reference types
+table_size 37 assert_return unsupported: reference types
+table_size 1 module unsupported: reference types
+memory-pinned 19 assert_invalid passed
+memory-pinned 3 assert_invalid unsupported: imports
+memory-pinned 3 assert_malformed unsupported: text format
+memory-pinned 52 assert_return passed
+memory-pinned 1 assert_return unsupported: float instructions
+memory-pinned 11 module passed
+memory-pinned 1 module unsupported: memories above 1024 pages
+call_indirect-derived 2 assert_exhaustion passed
+call_indirect-derived 22 assert_invalid passed
+call_indirect-derived 11 assert_malformed unsupported: text format
+call_indirect-derived 88 assert_return passed
+call_indirect-derived 4 assert_return unsupported: calls nested more than 64 deep
+call_indirect-derived 23 assert_return unsupported: float instructions
+call_indirect-derived 18 assert_trap passed
+call_indirect-derived 3 module passed
+total 1 action passed
+total 27 action unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 64 action unsupported: 64-bit memories and tables
+total 27 action unsupported: imports
+total 18 action unsupported: passive, declarative and expression segments
+total 1 action unsupported: reference types
+total 2 assert_exhaustion unsupported: 64-bit memories and tables
+total 66 assert_invalid passed
+total 201 assert_invalid unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 278 assert_invalid unsupported: 64-bit memories and tables
+total 4 assert_invalid unsupported: imports
+total 65 assert_invalid unsupported: passive, declarative and expression segments
+total 30 assert_invalid unsupported: reference types
+total 6 assert_invalid unsupported: text format
+total 143 assert_malformed passed
+total 3 assert_malformed unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 1 assert_malformed unsupported: 64-bit memories and tables
+total 1 assert_malformed unsupported: block types given by a type index
+total 14 assert_malformed unsupported: imports
+total 5 assert_malformed unsupported: passive, declarative and expression segments
+total 94 assert_malformed unsupported: text format
+total 347 assert_return passed
+total 8350 assert_return unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 1237 assert_return unsupported: 64-bit memories and tables
+total 2 assert_return unsupported: float instructions
+total 482 assert_return unsupported: imports
+total 31 assert_return unsupported: passive, declarative and expression segments
+total 1 assert_return unsupported: reference instructions
+total 165 assert_return unsupported: reference types
+total 36 assert_return unsupported: vector types
+total 54 assert_trap passed
+total 495 assert_trap unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 259 assert_trap unsupported: 64-bit memories and tables
+total 904 assert_trap unsupported: imports
+total 496 assert_trap unsupported: passive, declarative and expression segments
+total 30 assert_trap unsupported: reference types
+total 2 assert_trap unsupported: vector instructions
+total 4 assert_trap unsupported: vector types
+total 123 assert_unlinkable unsupported: imports
+total 79 module passed
+total 89 module unsupported: 0xfc instructions (bulk memory, tables, saturating conversions)
+total 135 module unsupported: 64-bit memories and tables
+total 113 module unsupported: imports
+total 1 module unsupported: memories above 1024 pages
+total 5 module unsupported: multiple memories
+total 54 module unsupported: passive, declarative and expression segments
+total 1 module unsupported: reference instructions
+total 8 module unsupported: reference types
+total 2 module unsupported: vector instructions
+total 1 module unsupported: vector types
+total 6 register unsupported: imports
+not readable by wast2json: table

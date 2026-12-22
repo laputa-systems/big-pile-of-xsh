@@ -294,11 +294,14 @@ pure instantiate_bytes(data: Bytes) -> interp.Instance {
       inst
     } else {
       assert false
-      {module: m, memory: interp.empty_memory(0)}
+      interp.Instance(module: m, memory: interp.empty_memory(0))
     }
   } else {
     assert false
-    {module: {types: [], func_types: [], memories: [], exports: [], bodies: []}, memory: interp.empty_memory(0)}
+    interp.Instance(
+      module: decode.WasmModule(types: [], func_types: [], memories: [], exports: [], bodies: []),
+      memory: interp.empty_memory(0),
+    )
   }
 }
 
@@ -503,7 +506,7 @@ pure control_instance(
     inst
   } else {
     assert false
-    {module: m, memory: interp.empty_memory(0)}
+    interp.Instance(module: m, memory: interp.empty_memory(0))
   }
 }
 
@@ -715,6 +718,9 @@ test arguments_must_match_the_function_type {
     [.I32(1), .I64(2), .I32(100)],
     [.I64(1), .I32(2)],
     [.F32(1), .I64(2)],
+    [.I32(2147483648), .I64(2)],
+    [.I32(-2147483649), .I64(2)],
+    [.I32(4294967295), .I64(2)],
   ]
   for args in wrong {
     for result in [interp.call(inst, "f", args, 10), interp.invoke(inst, 0, args, 10)] {

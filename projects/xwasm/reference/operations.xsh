@@ -35,8 +35,8 @@ const PAIRS_64 = [
   ["0xfedcba9876543210", "-31"],
   ["0xffffffff00000000", "0x0f0ff0f0f0f00f0f"],
 ]
-const BINARY = "add sub mul div_s div_u rem_s rem_u and or xor shl shr_s shr_u eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u"
-const FIRST_COMPARISON = 13
+const BINARY = "add sub mul div_s div_u rem_s rem_u and or xor shl shr_s shr_u rotl rotr eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u"
+const FIRST_COMPARISON = 15
 
 proc emit(name: Str, result_type: Str, body: Str) [error, io] {
   let results = if result_type == "" { "" } else { f" (result {result_type})" }
@@ -55,9 +55,10 @@ proc numeric() {
       }
     }
 
-    for op in [f"{kind}.eqz", f"{kind}.extend8_s", f"{kind}.extend16_s"] {
+    for name in ["eqz", "extend8_s", "extend16_s", "clz", "ctz", "popcnt"] {
+      let op = f"{kind}.{name}"
       let result_type = if op.ends_with("eqz") { "i32" } else { kind }
-      for value in ["0", "1", "0x7f", "0x80", "0x7fff", "0x8000", "-1"] {
+      for value in ["0", "1", "0x7f", "0x80", "0x7fff", "0x8000", "-1", "0x40000100", "0x80000000"] {
         emit(f"{op}/{value}", result_type, f"({op} ({kind}.const {value}))")
       }
     }

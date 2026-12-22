@@ -1,7 +1,8 @@
 #!/bin/sh
 # Compare the interpreter with WABT's wasm-interp on calls, loops, traps and
 # every supported numeric and memory operation, then compare raw module bytes with
-# wasm-validate (malformed.sh). Run from projects/xwasm with
+# wasm-validate (malformed.sh) and the official scripts with spectest-interp
+# (spec.sh). Run from projects/xwasm with
 # xsh, wat2wasm, wasm-interp and wasm-validate on PATH. Usage: reference/execution.sh SCRATCH-DIRECTORY
 set -eu
 out=$1
@@ -19,11 +20,13 @@ compare() {
 }
 wat2wasm reference/calls.wat -o "$out/calls.wasm"
 compare calls 30
+wat2wasm reference/state.wat -o "$out/state.wasm"
+compare state 35
 for part in numeric memory; do
     xsh reference/operations.xsh "$part" > "$out/$part.wat"
     wat2wasm "$out/$part.wat" -o "$out/$part.wasm"
 done
-compare numeric 720
+compare numeric 842
 compare memory 359
 # PAGES COUNT STRIDE; the same shapes fixtures/memory_work.sh measures.
 for shape in '1 4 8' '1 200 8' '16 200 8' '1024 200 8' '1024 200 16384'; do
@@ -35,3 +38,7 @@ for shape in '1 4 8' '1 200 8' '16 200 8' '1024 200 8' '1024 200 16384'; do
     echo "memory_work $shape: $(cat "$out/work.actual")"
 done
 reference/malformed.sh "$out"
+# dev/oracle unpacks and builds WABT next to SCRATCH-DIRECTORY.
+oracle=$(dirname "$out")
+command -v spectest-interp > /dev/null || cmake --build "$oracle/build" -j2 --target spectest-interp > /dev/null
+reference/spec.sh "$out/spec" "$oracle"
