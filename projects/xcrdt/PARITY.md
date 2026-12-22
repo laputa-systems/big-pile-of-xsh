@@ -4,7 +4,7 @@ Initial denominator: a root map string register with single-byte actors, explici
 
 | Feature | Status | Evidence or gap |
 | --- | --- | --- |
-| Whole documents (`replica`) | Compared both ways | Changes with many operations over nested maps, lists and text; actors of 1 to 128 bytes; predecessors by several actors; null, booleans, int, uint below 2^63, float64, strings, bytes, timestamps, and counters with increments. See "Document comparison" below. Refused: marks, tables, compressed changes and columns, trailing extra bytes, unknown value types, NaN, uint from 2^63. Saved documents and the sync protocol are not implemented |
+| Whole documents (`replica`) | Compared both ways | Changes with many operations over nested maps, lists and text; actors of 1 to 128 bytes; predecessors by several actors; null, booleans, int, uint below 2^63, float64, strings, bytes, timestamps, and counters with increments; changes without operations. See "Document comparison" below. Refused: marks, tables, compressed changes and columns, trailing extra bytes, unknown value types, NaN, uint from 2^63. Saved documents and the sync protocol are not implemented |
 | Concurrent writes and deterministic winner | Native experiment | Local tests cover opposite arrival orders and three-actor counter/actor tie-breaks; Automerge 3.6.0 matched both orders and the visible conflict set |
 | Explicit predecessor overwrite | Native experiment | Missing, duplicate, self, nonpositive, out-of-range and non-decreasing predecessors rejected; causal branch overwrites, partial overwrite and branch merge covered; visibility not validated |
 | Bounds | Native | Entry counts, predecessor counts, value bytes, counters, references and duplicate ids are checked for the document given and for what is added; change import also caps chunk bytes, operations, dependencies and columns; `change.validate` checks that all parts of a state agree and that the dependencies of every change lead to all it refers to. Tests build 34 wrong states and 26 wrong list edits or documents by hand |
@@ -107,6 +107,9 @@ At the end every replica receives everything. The script then checks that
   shuffled with repeats;
 - XSH reaches the same state from Automerge's bytes, one at a time,
   shuffled with repeats;
+- 24 updates of an element with two or three conflicting values make the same
+  bytes and state, 12 of them to the value it already shows, which Automerge
+  turns into a deletion of the others;
 - both sides treat 22 crafted list changes as the script's table says. It
   records where Automerge applies what XSH refuses, and whether Automerge
   can then reload its own document. XSH takes one that Automerge cannot
@@ -146,12 +149,23 @@ edits. The script checks that
 - XSH makes the same bytes for every change, and after every step holds the
   same heads and the same objects, each with all conflicting values and
   their operation ids; `show` gives the same plain document, and `validate`
-  accepts the state;
+  accepts the state. The plain document is that of a reloaded Automerge
+  document, because the JavaScript object of an edited one can miss an
+  increment that the document holds;
 - Automerge reaches the same state from the XSH bytes, also after a save and
   a reload;
 - XSH reaches the same state from Automerge's bytes, and writes each change
   again unchanged from what it decoded;
-- both sides treat 35 crafted changes as the script's table says;
+- 536 writes to places in conflict make the same bytes and state: eleven
+  values of nine types over each other, with one or two losing values, in a map and
+  a list, also with an increment or a second write in the same change. 58 write
+  the value shown, which is a deletion of the other values. Type and value
+  have to be equal; a counter compares with its increments, and -0.0 equals 0.0;
+- increments whose sum leaves 64 bits give Automerge's total after every step
+  of all 24 orders;
+- three changes without operations among six are accepted in all 120 orders of
+  the first five, and an edit on top of them has the same bytes;
+- both sides treat 38 crafted changes as the script's table says;
 - of 3000 damaged changes with the checksum made right again, Automerge
   takes each one that XSH takes, shows the same result, and still does after
   a reload. With the default seed XSH takes 118 of 1500 with replaced bytes
@@ -161,9 +175,11 @@ edits. The script checks that
 
 XSH refuses some changes that Automerge applies and can reload: a
 predecessor that the dependencies do not cover, an increment of a value that
-is no counter, an increment as a predecessor, an element in a map, a
-repeated dependency, a mark, NaN and an unsigned value from 2^63. A document
-that contains one of them cannot be read here.
+is no counter, an increment as a predecessor, an update of an element without
+a predecessor, an element in a map, a repeated dependency, a mark, NaN and an unsigned value from 2^63. It
+also refuses what exceeds the limits in README.md, such as a key of more than
+4096 bytes, an actor of more than 128 bytes, or more than 65536 operations in
+one change. A document that contains one of them cannot be read here.
 
 A negative control: ordering operations with equal counters by the order in
 which actors were first seen, instead of by actor id, fails the comparison
