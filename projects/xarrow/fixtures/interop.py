@@ -609,19 +609,19 @@ hole = pa.DictionaryArray.from_arrays(pa.array([1, 0, None]), pa.array(["a", Non
 inputs["null in a dictionary"] = write_stream([pa.record_batch([hole], names=["w"])])
 inputs["two dictionaries"] = twins
 inputs["31 lists"] = one(nested(31))
+inputs["uint8 indices of 256 strings"] = one(many)
 sink = pa.BufferOutputStream()
 with pa.ipc.new_file(sink, steps[0].schema, options=deltas) as writer:
     for item in steps:
         writer.write_batch(item)
 inputs["file with dictionary deltas"] = sink.getvalue().to_pybytes()
-coded_kind = lambda kind: "dictionary" in str(kind)
-for name, batches in tables.items():
-    inputs["file " + name] = write_file(batches[:1] if any(map(coded_kind, batches[0].schema.types)) else batches)
+inputs |= {"file " + name: write_file(batches) for name, batches in tables.items()}
 assert len(messages(growing)) == 7
 
 # A few of them, with the values as PyArrow reads them, for the native tests.
 kept = ("every flat type 1", "random 3", "random 4", "random 14", "random 24", "dictionary replaced",
-        "dictionary deltas", "null in a dictionary", "31 lists", "file every flat type 2", "file with dictionary deltas")
+        "dictionary deltas", "null in a dictionary", "31 lists", "file every flat type 2", "file with dictionary deltas",
+        "uint8 indices of 256 strings")
 lines = "".join(f"{name}\t{described(read_any(inputs[name]))}\t{b64encode(inputs[name]).decode()}\n" for name in kept)
 fixture = fixtures / "values.tsv"
 if write:
@@ -630,7 +630,7 @@ else:
     assert fixture.read_text() == lines
 
 with TemporaryDirectory() as directory:
-    count = 0
+    count = batch_count = 0
     for (name, data), (verdict, text) in zip(inputs.items(), values_of(inputs.values(), directory), strict=True):
         original = read_any(data)
         expected = described(original)
