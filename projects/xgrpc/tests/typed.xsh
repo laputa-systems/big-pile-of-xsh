@@ -287,6 +287,26 @@ test rejected_descriptor_sets {
   assert schema.load(file_set([sub(4, [named("M"), deep])])) is Err(schema.SchemaError.TooLarge {..})
 }
 
+# Each of these is also refused by Go protodesc, see TestTypedRejectedSchemas.
+test invalid_declarations {
+  let proto3 = sub(12, [b"proto3"])
+  let zero = sub(2, [named("NIL"), integer(2, 0)])
+  let bad = [
+    [proto3, sub(4, [named("M"), field("a", 1, 2, 5, [])])],
+    [sub(4, [named("M")]), sub(5, [named("M"), zero])],
+    [sub(4, [named("M")]), sub(5, [named("E"), sub(2, [named("M"), integer(2, 0)])])],
+    [proto3, sub(5, [named("E"), sub(2, [named("ONE"), integer(2, 1)]), zero])],
+    [sub(5, [named("E"), zero, sub(2, [named("NONE"), integer(2, 0)])])],
+    [sub(4, [named("M"), sub(8, [named("o")])])],
+  ]
+  for parts in bad {
+    assert schema.load(file_set(parts)) is Err(schema.SchemaError.Invalid {..})
+  }
+
+  let alias = [sub(5, [named("E"), zero, sub(2, [named("NONE"), integer(2, 0)]), sub(3, [integer(2, 1)])])]
+  assert schema.load(file_set(alias)) is Ok(_)
+}
+
 test message_set_types_are_refused {
   let pool = schema.load(file_set([sub(4, [named("M"), sub(7, [integer(1, 1)])])]))?
   assert typed.decode(pool, "M", b"") is Err(typed.TypedError.UnsupportedType {..})
