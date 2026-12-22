@@ -7,10 +7,11 @@ use cell
 ## Largest distance the disk and ring functions accept. A disk of 576 holds up to 997,057 cells.
 export const MAX_DISTANCE = 576
 
-# Base cell in each of the seven directions, -1 for the deleted direction of a pentagon, and
-# the counterclockwise rotations into that cell's orientation, derived from
-# baseCellNeighbors and baseCellNeighbor60CCWRots in baseCells.c.
-const BASE_CELL_NEIGHBORS = [
+# The two base cell tables are derived from baseCellNeighbors and baseCellNeighbor60CCWRots
+# in baseCells.c.
+
+## Base cell in each of the seven directions, -1 for the deleted direction of a pentagon.
+export const BASE_CELL_NEIGHBORS = [
   [0, 1, 5, 2, 4, 3, 8],
   [1, 7, 6, 9, 0, 3, 2],
   [2, 6, 10, 11, 0, 1, 5],
@@ -135,7 +136,8 @@ const BASE_CELL_NEIGHBORS = [
   [121, 116, 120, 119, 117, 113, 118],
 ]
 
-const BASE_CELL_NEIGHBOR_ROTS = [
+## Counterclockwise rotations into the orientation of the base cell in each direction.
+export const BASE_CELL_NEIGHBOR_ROTS = [
   [0, 5, 0, 0, 1, 5, 1],
   [0, 0, 1, 0, 1, 0, 1],
   [0, 0, 0, 0, 0, 5, 0],

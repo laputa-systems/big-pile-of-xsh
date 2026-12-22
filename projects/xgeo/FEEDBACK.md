@@ -59,3 +59,27 @@ print f"{half(4) == Ok(expected)}"
 Open, on `fefd5975`. An enum too long for one line is wrapped with four spaces, while records,
 calls, lists and blocks use two. `CellError` in `src/cell.xsh` shows it. The enums in the XSH
 repository's own `showcase` look the same, so this may be intended.
+
+## F-04 — A small helper on `Float` costs three times the same expression inline (performance, medium)
+
+Open, on `fefd5975`. A refinement of [FB-20](../../docs/feedback-index.md#call-and-construction-cost). Callgrind instructions per iteration, loop (933) included:
+
+| Expression | Inline | In a `pure` function |
+|---|---:|---:|
+| `n * 2`, `Int` to `Int` | 1,049 | 1,309 |
+| `n.float()`, `Int` to `Float` | 2,753 | 8,915 |
+| `x * 0.5`, `Float` to `Float` | 2,334 | 8,767 |
+| `TABLE[n % 12]`, `Int` to `Int` | 3,102 | 9,253 |
+
+- **Expected:** a call that takes and returns `Float`, or that reads a `const` list, costs about what an `Int` call costs.
+- **Observed:** only calls on `Int` that read no `const` list are cheap. Geometry is mostly the other kind, so the port has to give up named helpers for speed.
+
+## F-05 — `n in [4, 14, 24]` builds the list each time (performance, low)
+
+Open, on `fefd5975`. With twelve literals the test costs 7,956 instructions above the loop, and 1,909 when the same list is a `const`. `cell.pentagon_base` now uses a `const`.
+
+- **Need:** treat a list of literals on the right of `in` as constant data.
+
+## F-06 — A module named like a standard one is not found, without saying so (diagnostics, low)
+
+Open, on `fefd5975`. With `path.xsh` exporting `seven` next to the script, `use path` and `path.seven()` report `check.unknown-module-api: unknown module API path.seven`. Nothing says that `use path` named the standard module and that the file beside the script was ignored. The distance module was first called `path` and had to be renamed.
