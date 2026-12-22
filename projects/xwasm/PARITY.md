@@ -8,7 +8,7 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
-| Magic/version header, section framing, LEB128 (u/s, overflow + truncation) | yes | partial | Signed extrema and invalid tenth bytes in `tests/leb_probe.xsh` and `tests/integers_test.xsh`. Unsigned decoding stops at the signed maximum. |
+| Magic/version header, section framing, LEB128 (u/s, overflow + truncation) | yes | partial | Signed extrema and invalid tenth bytes in `tests/leb_probe.xsh` and `tests/integers_test.xsh`. Counts, sizes and indices take at most five bytes and 2^32 - 1; `i32.const` at most five bytes and the s32 range; `i64.const` at most ten bytes. Compared with WABT in [malformed modules](#malformed-modules). |
 | Type section (func types, val types) | yes | done | `tests/decode_test.xsh::decode_add_type` |
 | Function section (type indices) | yes | done | `decode_add_header` |
 | Memory section (limits flags 0/1) | yes | done | `decode_mem_section` |
@@ -17,7 +17,7 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Section order / duplicate / unknown-section rejection | yes | done | `decode_out_of_order`, `decode_duplicate_section`, `decode_unknown_section` |
 | Encoder: decode→encode byte round-trip | yes | done | `tests/encode_test.xsh` (5 round-trips + empty-module decode) |
 | Inspector CLI (`src/main.xsh`) | yes | done | run on all 5 fixtures: `valid` |
-| Cross-check vs WABT / wasm-tools | yes | partial | WABT memory maximum cases below. wasm-tools remains open. |
+| Cross-check vs WABT / wasm-tools | yes | partial | 68 WAT cases, 100 raw modules and the memory maximum cases below. wasm-tools remains open. |
 
 ## L2 — validation
 
@@ -54,6 +54,38 @@ and compile the following with `wat2wasm`. Run `wasm-interp choose.wasm
 4294967297, matching the native signed values −4294967298 and 4294967297.
 
 See [choose.wat](reference/choose.wat).
+
+### Malformed modules
+
+[malformed.txt](reference/malformed.txt) holds 100 modules as bytes, for errors
+that WAT cannot express. `reference/malformed.sh`, which `dev/oracle xwasm` runs,
+writes each one to a file and gives that file to WABT's `wasm-validate` and to
+xwasm. `tests/malformed_test.xsh` checks the same rows without WABT.
+
+| Verdict | Rows | Meaning |
+|---|---:|---|
+| valid | 27 | Both accept |
+| invalid | 63 | Both reject |
+| refused | 10 | WABT accepts, xwasm rejects |
+
+The rows cover LEB128 lengths and ranges up to 2^63 - 1 for sizes, counts,
+offsets, limits, indices and constants; value types; export names that are not
+UTF-8; the limits flag; and the local count. Offsets and memory limits may use
+up to ten bytes, as WABT allows because it reads them as 64-bit fields. A value
+above 2^32 - 1 or 65,536 pages is then rejected.
+
+xwasm refuses these on purpose:
+
+- more than one memory, and a load or store that names its memory
+- 64-bit memories
+- `v128`, `funcref` and `externref`
+- a value type written in more than one byte. The specification defines one
+  byte; WABT reads a signed LEB128 number.
+- a block type that is a type index
+- custom sections, like the other sections listed under
+  [execution cases](#execution-cases)
+- more than 1,000,000 locals in all functions together. A body of seven bytes can
+  declare 50,000 locals, so the limit for one function does not bound memory.
 
 ### Structured control-flow WAT differential vectors (bounded)
 
@@ -117,7 +149,7 @@ these exact binaries. These are the two official corpus cases compared.
 | Control flow: block/loop/br/br_if/if/else/end/return | yes | done | `sum_to_*` (loop + br_if break), `spin_fuel_exhausted`, plus execution regressions `if_else_result_false_adds_else_arm`, `if_else_result_true_adds_then_arm`, `nested_if_else_matches_arms`, `br_to_function_label_zero_frames`, `br_if_to_function_label_zero_frames`, `br_to_function_label_from_block`, `br_result_takes_stack_top`, `br_if_result_takes_stack_top`, `loop_backedge_keeps_zero_values` |
 | Memory load/store (i32/i64/f32/f64, sub-byte widths, offset) | yes | done | All 14 loads and 9 stores match WABT at 14 addresses each: aligned, across words and chunks, the last address that fits, one past it, and sums above 2^32, which trap instead of wrapping. `memory` in [execution cases](#execution-cases). |
 | Calls (nested, depth-capped) | yes | done | `reference/calls.wat`: recursion, mutual recursion, argument order, memory shared both ways between caller and callee, writes kept after a trap. The depth cap of 64 callers is lower than WABT's, so only unbounded recursion is compared. No `call_indirect`. |
-| Traps: unreachable, div-by-zero, overflow, memory bounds, call depth, fuel exhaustion, bad export | yes | done | 183 of the 1,109 WABT cases trap and the class matches. Fuel and bad exports have no WABT counterpart: `fuel_is_shared_with_callees`, `bad_export` |
+| Traps: unreachable, div-by-zero, overflow, memory bounds, call depth, fuel exhaustion, bad export, bad arguments | yes | done | 183 of the 1,109 WABT cases trap and the class matches. Fuel, bad exports and bad arguments have no WABT counterpart: `fuel_is_shared_with_callees`, `bad_export`, `arguments_must_match_the_function_type` |
 | Fuel (instruction) budget | yes | done | One budget for a call and everything it calls: `fuel_is_shared_with_callees`, `spin_fuel_exhausted` |
 | Float arithmetic (f32/f64 ops, trunc/convert) | L3 scoped | **explicitly unsupported** | Decoder accepts the opcodes; interpreter returns `Unsupported(opcode)` traps. Raw float constants now round-trip through the WABT `float_bits.wat` fixture, including negative NaN payloads. Arithmetic still requires guest rounding and trap semantics. See FEEDBACK.md. |
 | Tables, globals, memory.grow, SIMD, GC, reference types, multi-memory | no | excluded | Decoder rejects unknown sections; validator rejects global ops; interpreter traps `Unsupported`. Explicit dispositions, no silent success. |

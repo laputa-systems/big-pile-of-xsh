@@ -12,15 +12,17 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 |---|---|
 | `src/frame.xsh` | Pure incremental frame parser + encoders (bounded, split-safe) |
 | `src/broker.xsh` | Broker state: wildcard matching, sub registry, connection list |
+| `src/options.xsh` | Pure reader of the CONNECT options |
 | `src/outbox.xsh` | Pure bounded outgoing queue for one peer: merge, partial sends, limits |
 | `src/server.xsh` | Broker entry point (`cli main serve`) — poll loop, INFO, routing |
 | `src/client.xsh` | XSH client: connect, ping, subscribe, publish, request |
 | `src/client_demo.xsh` | Client demo entry point (`cli main demo`) |
 | `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main, loopback poll contract) |
-| `tests/frame_test.xsh` | 14 pure parser/encoder tests (spec-derived vectors) |
-| `tests/broker_test.xsh` | 18 pure routing tests: queue fairness, fanout, multiple groups, bounded UNSUB limits, UNSUB/connection removal |
+| `tests/frame_test.xsh` | 17 pure parser/encoder tests (spec-derived vectors) |
+| `tests/broker_test.xsh` | 21 pure routing tests: subjects, no echo, queue fairness, fanout, multiple groups, bounded UNSUB limits, UNSUB/connection removal |
+| `tests/options_test.xsh` | 3 tests of the CONNECT options |
 | `tests/outbox_test.xsh` | 7 tests of the queue and of the send progress it relies on |
-| `tests/integration_test.xsh` | 21 end-to-end tests: broker subprocess + XSH client on loopback |
+| `tests/integration_test.xsh` | 31 tests on loopback: broker subprocess with the XSH client or raw bytes, and the client against scripted servers |
 | `tests/concurrency_test.xsh` | 3 concurrency regressions: bounded loopback poll contract, shared-listener par-map accept, owner-driven work-list queue |
 | `bench/` | Throughput smoke notes (see below) |
 
@@ -81,7 +83,10 @@ peer to read. A peer that falls too far behind is dropped, as nats-server does
 - Official nats.go client against XSH broker, including binary queue delivery, request/reply and `AutoUnsubscribe` absolute limits. See `oracle/` and `PARITY.md`.
 - Raw-socket Python client against XSH broker: INFO, PONG, MSG delivery,
   wildcard, binary, UNSUB, malformed rejection — all observed.
-- Native suite: 63 passed, 0 failed, including deterministic queue-group
+- The same raw bytes to the pinned nats-server and to xnats, compared byte for
+  byte: `oracle/protocol_test.go`, with the remaining differences in
+  [PARITY.md](PARITY.md#protocol-answers).
+- Native suite: 82 passed, 0 failed, including deterministic queue-group
   round-robin, fanout to plain subscribers, multiple independent groups,
   bounded UNSUB limits with already-delivered, repeated-request and queue
   cleanup cases, UNSUB/disconnect member removal, the bounded loopback poll

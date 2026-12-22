@@ -70,7 +70,22 @@ test every_invalid_fixture_has_its_recorded_error { |ctx|
     files += 1
   }
 
-  assert files == 100
+  assert files == 103
+}
+
+# libical flags each of these. This library keeps the property in question uninterpreted.
+test unchecked_fixtures_are_kept_as_written { |ctx|
+  var files = 0
+  for entry in fs.children(ctx.core_dir / p"fixtures/unchecked")? {
+    let input = entry.path.read_bytes()?
+    guard let parsed = calendar.parse(input) else { |error|
+      fail f"{entry.name}: {calendar.describe(error)}"
+    }
+    assert bytes.from_text(calendar.emit(parsed) ?? "") == input
+    files += 1
+  }
+
+  assert files == 6
 }
 
 test events_are_built_from_typed_values {
@@ -78,7 +93,7 @@ test events_are_built_from_typed_values {
     uid: "a,b;c\\d",
     stamp: values.Time(values.Utc, at(2024, 1, 1, 0, 0, 0)),
     start: values.Time(values.DateOnly, at(2024, 2, 28, 0, 0, 0)),
-    end: .Lasting(values.Span(negative: false, weeks: 0, days: 2, hours: 0, minutes: 0, seconds: 0)),
+    end: .Lasting(values.Span(negative: false, weeks: 0, days: 2, timed: false, hours: 0, minutes: 0, seconds: 0)),
     others: [{name: "SUMMARY", parameters: [], value: content.encode_text("One, two\nthree") ?? ""}],
     extensions: {DTSTART: [{name: "X-NOTE", values: ["a:b"]}]},
   )
@@ -127,6 +142,25 @@ test emission_refuses_what_parsing_refuses {
   let marker = content.ParameterizedLine(name: "end", parameters: [], value: "VEVENT")
   let ended = calendar.Component("VEVENT", 1, event.properties + [marker])
   assert calendar.emit(calendar.Calendar([root, ended])) == Err(calendar.InvalidStructure)
+}
+
+test emission_stays_within_the_limits_of_parsing {
+  let head = PREFIX + "BEGIN:VEVENT\r\nUID:x\r\nDTSTAMP:20240101T000000Z\r\nDTSTART:20240101T000000\r\n"
+  let tail = "END:VEVENT\r\nEND:VCALENDAR\r\n"
+  # Folding adds three octets to every 74, which takes this line over 1 MiB.
+  guard let long = read(head + "DESCRIPTION:" + "a".repeat(1040000)? + "\r\n" + tail) else { |error|
+    fail calendar.describe(error)
+  }
+  assert calendar.emit(long) == Err(calendar.Line(lines.TooLarge))
+  # PREFIX, the event's four lines and the three END and BEGIN lines leave 65,527.
+  guard let full = read(head + "X-A:\r\n".repeat(65527)? + tail) else { |error|
+    fail calendar.describe(error)
+  }
+  let text = calendar.emit(full) ?? ""
+  assert read(text) == parsed_ok(full)
+  var more = full.components
+  more[1].properties += [content.ParameterizedLine(name: "X-A", parameters: [], value: "")]
+  assert calendar.emit(calendar.Calendar(more)) == Err(calendar.TooManyLines)
 }
 
 test nesting_and_size_are_bounded {

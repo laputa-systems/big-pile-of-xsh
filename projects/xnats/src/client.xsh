@@ -8,6 +8,9 @@
 
 use frame
 
+## Most bytes of messages that `ping` keeps while it waits for PONG.
+export const MAX_KEPT = 8388608
+
 ## Client-side connection state: the socket, unread bytes, and next sid.
 export type Client = {conn: TcpConnection, buf: Bytes, next_sid: Int, inbox_n: Int}
 
@@ -17,6 +20,7 @@ type ReadFrame = {frame: frame.Frame, buf: Bytes}
 proc read_frame(client: Client) -> Result[ReadFrame] {
   var buf = client.buf
   loop {
+    # An incomplete frame has a bounded length, so `buf` has one too.
     if let Ok(parsed) = frame.parse_frame(buf) {
       guard parsed == null else {
         let fr = parsed
@@ -28,8 +32,23 @@ proc read_frame(client: Client) -> Result[ReadFrame] {
 
     let chunk = client.conn.recv(65536, timeout: 5 * 1s)?
     if chunk.is_empty() { fail "connection closed by server" }
-    if buf.len() + chunk.len() > frame.MAX_PAYLOAD + frame.MAX_HEADER + 16 { fail "buffer overflow" }
     buf = bytes.concat([buf, chunk])
+  }
+}
+
+# Reads frames until a MSG or a PONG. Answers PING, stops at -ERR, and passes
+# over the rest (+OK and INFO).
+proc read_event(client: Client) -> Result[ReadFrame, Error] {
+  var buf = client.buf
+  loop {
+    let got = read_frame({...client, buf: buf})?
+    buf = got.buf
+    match got.frame.kind {
+      "MSG" | "PONG" => return Ok(got)
+      "PING" => let _ = client.conn.send(b"PONG\r\n", timeout: 5 * 1s)?
+      "-ERR" => fail f"server error: {got.frame.tokens[1..].join(" ")}"
+      else => {}
+    }
   }
 }
 
@@ -45,9 +64,9 @@ proc read_line(client: Client) -> Result[ReadLine] {
       return Ok({line: buf.slice(0, at), buf: buf[at + 2..]})
     }
 
+    if buf.len() > frame.MAX_HEADER + 1 { fail "line too long" }
     let chunk = client.conn.recv(65536, timeout: 5 * 1s)?
     if chunk.is_empty() { fail "connection closed by server" }
-    if buf.len() + chunk.len() > frame.MAX_HEADER { fail "line too long" }
     buf = bytes.concat([buf, chunk])
   }
 }
@@ -68,23 +87,28 @@ export proc connect(host: Str, port: Int) [net, error] -> Result[Client, Error] 
   Ok({conn: conn, buf: info.buf, next_sid: 1, inbox_n: 1})
 }
 
-## Sends PING and waits for PONG.
+## Sends PING and waits for PONG. Messages that arrive first are kept, in order,
+## for `next_msg`.
 export proc ping(client: Client) [net, error] -> Result[Client, Error] {
   let _ = client.conn.send(b"PING\r\n", timeout: 5 * 1s)?
+  var kept = []
+  var held = 0
+  var buf = client.buf
   loop {
-    let res = read_frame(client)?
-    if res.frame.kind == "PONG" {
-      return Ok({conn: client.conn, buf: res.buf, next_sid: client.next_sid, inbox_n: client.inbox_n})
-    }
-
-    if res.frame.kind == "ERR" { fail "server ERR" }
+    let got = read_event({...client, buf: buf})?
+    if got.frame.kind == "PONG" { return Ok({...client, buf: bytes.concat([@kept, got.buf])}) }
+    let data = frame.encode_line(got.frame.tokens)
+    kept += [data, got.frame.payload, b"\r\n"]
+    held += data.len() + got.frame.payload.len() + 2
+    if held > MAX_KEPT { fail "too many messages before PONG" }
+    buf = got.buf
   }
 }
 
 # Subscribes to a subject; returns the assigned sid and updated client.
 type SubResult = {client: Client, sid: Int}
 
-## proc helper.
+## Sends SUB, for one member of a queue group when `queue` is given.
 export proc subscribe(client: Client, subject: Str, queue: Str?) [net, error] -> SubResult {
   let sid = client.next_sid
   let line = if queue == null {
@@ -110,21 +134,13 @@ export proc publish(
 # Waits for the next MSG frame; returns the frame and updated client.
 type NextMsg = {client: Client, frame: frame.Frame}
 
-## proc helper.
+## Waits for the next message. A PONG that nobody waited for is passed over.
 export proc next_msg(client: Client) [net, error] -> Result[NextMsg, Error] {
+  var buf = client.buf
   loop {
-    let res = read_frame(client)?
-    if res.frame.kind == "MSG" {
-      return Ok(
-        {client: {conn: client.conn, buf: res.buf, next_sid: client.next_sid, inbox_n: client.inbox_n}, frame: res.frame},
-      )
-    }
-
-    continue when res.frame.kind == "PONG"
-
-    if res.frame.kind == "ERR" {
-      fail "server ERR"
-    }
+    let got = read_event({...client, buf: buf})?
+    buf = got.buf
+    return Ok({client: {...client, buf: buf}, frame: got.frame}) when got.frame.kind == "MSG"
   }
 }
 

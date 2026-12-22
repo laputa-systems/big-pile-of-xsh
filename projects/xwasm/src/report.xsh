@@ -29,6 +29,7 @@ export pure trap(t: interp.Trap) -> Str {
     interp.OutOfBoundsMemoryAccess => "out of bounds memory access"
     interp.StackOverflow => "call stack exhausted"
     interp.FuelExhausted => "fuel exhausted"
+    interp.BadArguments => "arguments do not match the function type"
     interp.Unsupported(op) => f"unsupported opcode {op}"
     else => "invalid module state"
   }

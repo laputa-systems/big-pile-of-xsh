@@ -31,7 +31,7 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 
 ## Verification summary
 
-- `xsht check` on the lane is clean (12 files) and all 75 tests pass.
+- `xsht check` on the lane is clean (12 files) and all 78 tests pass.
 - Native tests include five primitive types and nullable fields in the same reference batch.
 - Independent oracle: `fixtures/verify.py` (Python stdlib only, written from the pinned `.fbs`/spec text, not from XSH code) decodes `fixtures/expected_stream.hex` and asserts schema fields, node/buffer metadata, and every body buffer byte (validity bits, int/float encodings, Utf8 offsets/data, bool/int64 extremes). `tests/t_golden.xsh` regenerates the stream with the XSH writer and compares its hex to the checked-in fixture byte-for-byte.
 - `fixtures/interop.py` checks schema and every value, then independently builds a matching batch. The 800-byte reference stream uses an EOS marker and omitted validity buffers. The native golden test compares both schema and values. This exposed an extra union table, incorrect field and alignment offsets, missing empty type vtables, unpadded metadata length and byte-wide boolean storage.
@@ -50,7 +50,15 @@ The [original findings](FEEDBACK.md) led to signed field and float conversions. 
 
 A value is the raw count since 1970-01-01. The zone is text that is carried unchanged; xarrow does not look it up or convert civil time. An empty zone reads as no zone, as in PyArrow, and is refused on write.
 
-`fixtures/rejected.tsv` holds 21 streams from PyArrow, eleven of them with one metadata value changed, and records whether PyArrow rejects each. XSH rejects all 21 and the native test checks each message. PyArrow accepts four of the eleven damaged ones: a timestamp unit of 4 or −1, a zone that is not UTF-8, and a null count that contradicts the bitmap. The other ten are valid Arrow that xarrow does not support.
+`fixtures/rejected.tsv` holds 34 streams from PyArrow, 21 of them with one metadata value changed, and records whether PyArrow rejects each. XSH rejects all 34 and the native test checks each message. PyArrow accepts five of the 21 changed ones: a timestamp unit of 4 or −1, a zone that is not UTF-8, a null count that contradicts the bitmap, and a schema marked with another byte order. The other 13 are valid Arrow that xarrow does not support. Three of them concern framing and versions, not types:
+
+- V4 metadata, written before Arrow 1.0. Only V5 is read, in the schema and in every batch.
+- Legacy framing without the `0xFFFFFFFF` continuation marker, written before Arrow 0.15.
+- The 4-byte legacy end marker. A stream must end with the 8-byte marker or with its last message.
+
+As in PyArrow, bytes after the end marker are ignored, and an empty utf8 column may have an offsets buffer of no bytes. `fixtures/interop.py` compares both, and `read_stream_ignores_bytes_after_the_end_marker` and `decode_empty_utf8_without_offsets` test them natively.
+
+A FlatBuffers offset below 4 and a string without its zero byte are damage. The reader once accepted both, so a damaged zone was lost or shortened and a damaged field name became empty. It also ignored the metadata version of a batch.
 
 That list exposed two defects in the earlier reader. It ignored `Int.is_signed`, so a uint32 value of 4000000000 was returned as a negative number, and it ignored `FloatingPoint.precision`, so an empty float32 column was read as float64. It also failed on dictionary, float32 and compressed streams only by accident, with misleading messages. Custom metadata, extension type names included, is still dropped without an error.
 

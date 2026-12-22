@@ -62,9 +62,6 @@ pure val_type_byte(v: decode.ValType) -> Result[Bytes, EncodeError] {
     decode.I64 => byte_vec([126])?
     decode.F32 => byte_vec([125])?
     decode.F64 => byte_vec([124])?
-    decode.V128 => byte_vec([128])?
-    decode.FuncRef => byte_vec([129])?
-    decode.ExternRef => byte_vec([130])?
   }
 }
 

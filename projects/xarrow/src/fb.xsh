@@ -201,8 +201,11 @@ export pure fb_read_i8(data: Bytes, offset: Int) -> Result[Int, Error] {
 }
 
 ## Resolve a uoffset at pos: returns the absolute target position.
+## An offset below 4 would point into itself, so it is damage; zero never means absent.
 export pure fb_resolve(data: Bytes, pos: Int) -> Result[Int, Error] {
   let delta = fb_read_u32(data, pos)?
+  return Err(error.failure("flatbuffer offset points into itself")) when delta < 4
+
   Ok(pos + delta)
 }
 
@@ -260,7 +263,7 @@ export pure fb_uoffset_field(data: Bytes, table_pos: Int, field_id: Int) -> Resu
   }
 }
 
-## Read a string field.
+## Read a string field. The format requires a zero byte after the text.
 export pure fb_string_field(data: Bytes, table_pos: Int, field_id: Int) -> Result[Str?, Error] {
   let target = fb_uoffset_field(data, table_pos, field_id)?
   if target == null {
@@ -270,7 +273,8 @@ export pure fb_string_field(data: Bytes, table_pos: Int, field_id: Int) -> Resul
     let length = fb_read_u32(data, pos)?
     let start = pos + 4
     let end = start + length
-    return Err(error.failure("flatbuffer string overruns buffer")) when end > data.len()
+    return Err(error.failure("flatbuffer string overruns buffer")) when end >= data.len()
+    return Err(error.failure("flatbuffer string has no zero byte after it")) when data.byte_at(end) != 0
 
     let raw = data[start..end]
     Ok(raw as Str)

@@ -25,6 +25,7 @@ errors and connection reuse. See `PARITY.md`.
 | `tests/integration.xsh` | Native protocol and mock-backed tests. |
 | `tests/postgres_check.xsh` | Scoped real-server check against a disposable trust-authenticated server. |
 | `tests/typed_check.xsh` | Runs `reference/typed_steps.json` and compares the transcript with pgx. `postgres_check.xsh` calls it. |
+| `tests/replay_test.xsh` | Checks with canned replies that errors leave the connection in step or closed. `replay_server.xsh` plays them. |
 | `tests/typed_test.xsh` | Offline codec tests with byte values from the pinned server. |
 | `xsht-config.ini` | `module_path = .` so `use src.pg` resolves from the lane root. |
 
@@ -116,13 +117,28 @@ proc main(...argv: List[Str]) {
   `open_portal`, `fetch` and `close_portal` read a larger result in steps.
   `suspended` is true when the limit ended the read, also if no row is left.
 - A portal needs an open transaction, since a portal ends with one.
-- After an error the connection is in step with the server. An error holds
-  no connection record, so call `refresh` to get the transaction status.
+- An error holds no connection record, so call `refresh` to get the
+  transaction status. See [After an error](#after-an-error).
   Rows that came before the error are dropped.
-- One operation keeps at most 64 MiB of replies. A single backend message
-  over 16 MiB leaves the connection unusable, so close it.
+- One operation keeps at most 64 MiB of replies.
+- Do not use a `Portal` after its name was bound again. `fetch` refuses it
+  when the columns differ, and otherwise reads the new portal.
 - `PgError.Server` now also has the detail, hint, position, schema, table,
   column, data type and constraint fields, each null when the server sent none.
+
+## After an error
+
+An error leaves the connection in step with the server or closes it.
+
+- `Io`, `Closed` and `Auth` errors, and a `Server` error whose severity is
+  FATAL or PANIC, mean that the connection is closed. Every later use fails,
+  also through an older `PgConn` record. This includes a single backend
+  message over 16 MiB.
+- After any other `Server` error and after every `Protocol` error it is usable.
+
+The client sends and expects UTF-8, so do not change `client_encoding`.
+`COPY` is refused with a `Protocol` error, but the server has then already
+run a `COPY ... TO STDOUT`.
 
 ## What works (L1 plus bounded extended slice)
 

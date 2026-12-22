@@ -18,7 +18,7 @@
       "name": "WABT",
       "repo": "https://github.com/WebAssembly/wabt",
       "commit": "4fdb5de2550cb2816fbeb2c84de5d7b55d469257",
-      "status": "Built locally with CMake and Ninja. wast2json and wasm-validate verified two memory.wast cases. wat2wasm and wasm-interp produce the execution goldens (reference/execution.sh).",
+      "status": "Built locally with CMake and Ninja. wast2json and wasm-validate verified two memory.wast cases. wat2wasm and wasm-interp produce the execution goldens (reference/execution.sh). wasm-validate decides the verdicts in reference/malformed.txt (reference/malformed.sh).",
       "archive_sha256": "a38d9ac1e3c07aa3f98790ea870ce9f89a51b20cf7342a88cd8ed0ec1fb154c2"
     },
     {
@@ -31,12 +31,23 @@
       "name": "wasmtime",
       "repo": "https://github.com/bytecodealliance/wasmtime",
       "commit": null,
-      "status": "not available locally. Not used; execution results are compared against hand-computed expected values only."
+      "status": "not available locally. Not used. Execution results are compared with WABT wasm-interp."
     }
   ],
   "fixtures": {
     "location": "projects/xwasm/fixtures/*.wasm",
-    "provenance": "Hand-assembled by the lane from the spec text (no foreign tooling). Section layout and opcode encodings were verified by an independent Python structural parse; expected execution results were computed by hand. See README.md."
+    "hand_assembled": {
+      "files": ["add.wasm", "sum_to.wasm", "mem.wasm", "div.wasm", "spin.wasm"],
+      "provenance": "Assembled by the lane from the spec text. Expected results were computed by hand. See README.md."
+    },
+    "wat2wasm": {
+      "files": ["calls.wasm", "numeric.wasm", "memory.wasm", "integers.wasm", "words.wasm", "float_bits.wasm", "work-256.wasm", "work-4096.wasm"],
+      "provenance": "Output of the pinned WABT wat2wasm. dev/oracle xwasm assembles each again and compares the bytes. The *.expected files are wasm-interp output."
+    },
+    "wast2json": {
+      "files": ["memory.6.wasm", "memory.23.wasm"],
+      "provenance": "Output of the pinned WABT wast2json for the official memory.wast below. dev/oracle xwasm compares the bytes."
+    }
   },
   "verified": "2026-12-20",
   "memory_corpus": {

@@ -76,6 +76,30 @@ source_tree() {
     tar -xf "$cache/$1" -C source --strip-components=1
 }
 archive() { fetch "https://codeload.github.com/$1/tar.gz/$2" "$3"; }
+# Check that the reference gives the output dev/bench expects from this lane's workloads.
+# Arguments: a command that prints the reference's answer when given an input.
+workloads() {
+    checked=0
+    while read -r row_lane _ _ input _ digest <&3; do
+        [ "$row_lane" = "$lane" ] || continue
+        "$@" "$input" > "$work/workload"
+        verify "$work/workload" "$digest"
+        checked=$((checked+1))
+    done 3< "$root/dev/workloads"
+    test "$checked" -gt 0
+    echo "$checked $lane workloads match the reference"
+}
+computed() { python3.14 "$root/dev/workload_reference.py" "$lane" "$1"; }
+disks() {
+    awk -v rows="$1" 'NR <= rows { print "disk", $1, 3 }' "$project/reference/ids.txt" > disks
+    ./topology/grid < disks
+}
+assembled() {
+    words=${1##*work-}
+    (cd "$project" && fixtures/memory_work.sh 16 "${words%.wasm}" 8 "$work/work.wasm")
+    cmp "$work/work.wasm" "$project/$1"
+    wasm-interp "$work/work.wasm" --run-all-exports
+}
 port() { xsh "$root/dev/port.xsh"; }
 cd "$work"
 case "$lane" in
@@ -125,6 +149,7 @@ xgrpc)
 esac
 if [ -n "$acquire" ]; then exit 0; fi
 export GOPROXY=off UV_OFFLINE=1
+case "$lane" in xarrow | xcrdt | xical | xnats) workloads computed ;; esac
 case "$lane" in
 xarrow|xgrpc|xpg)
     generator=$root/dev/encode_reference.py
@@ -222,6 +247,7 @@ xgeo)
     (cd "$project" && xsh reference/resolutions.xsh centers "$work/res-cells") > res-centers
     ./resolutions centers < res-centers
     (cd "$project" && reference/topology.sh "$work/build" "$work/topology")
+    workloads disks
     ;;
 xical)
     source_tree "$source_sha"
@@ -272,6 +298,7 @@ xwasm)
     wat2wasm "$project/reference/float_bits.wat" -o float_bits.wasm
     cmp float_bits.wasm "$project/fixtures/float_bits.wasm"
     (cd "$project" && reference/execution.sh "$work/execution")
+    workloads assembled
     (cd "$project" && xsht test tests/integers_test.xsh)
     ;;
 xpg)

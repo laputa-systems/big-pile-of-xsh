@@ -152,6 +152,62 @@ proc transcript(port: Int, steps: List[Step]) -> Result[List[Str]] {
   lines
 }
 
+proc copy_refused(result: Result[Any, pg.PgError]) {
+  if let Err(pg.PgError.Protocol {message}) = result {
+    assert message == "COPY is not supported"
+  } else {
+    fail "expected that COPY is refused"
+  }
+}
+
+# COPY on every path. The server fails some after it has asked for data.
+# The answers after each must belong to the questions.
+proc copies(start: pg.PgConn, pair: typed.Statement) -> Result[pg.PgConn] {
+  var conn = pg.query(start, "CREATE TEMP VIEW shown AS SELECT 1 AS n")?.conn
+  for i, sql in ["COPY shown FROM STDIN", "COPY copied FROM STDIN", "COPY copied TO STDOUT"] {
+    let statement = typed.prepare(conn, f"copy{i}", sql)?.statement
+    copy_refused(typed.execute(conn, statement, [], 1))
+    copy_refused(pg.query(conn, sql))
+    copy_refused(pg.query_params(conn, sql, [], 1))
+
+    for n in [i * 2, i * 2 + 1] {
+      let values = [typed.Int4(n), typed.Text(sql)]
+      assert typed.execute(conn, pair, values, 1)?.rows == [values]
+      assert pg.query(conn, f"SELECT {n}")?.result.rows[0][0] == f"{n}"
+    }
+  }
+
+  # A portal that took over the name of another one.
+  conn = pg.query(conn, "BEGIN")?.conn
+  let old = typed.open_portal(conn, typed.prepare(conn, "old", "SELECT 1::int8 AS n")?.statement, "p", [])?.portal
+  conn = typed.close_portal(conn, old)?
+  let new = typed.open_portal(conn, typed.prepare(conn, "new", "SELECT 1::float8 AS n")?.statement, "p", [])?.portal
+  assert typed.fetch(conn, old, 1) is Err(pg.PgError.Protocol {..})
+  assert typed.fetch(conn, new, 1)?.rows == []
+  pg.query(conn, "ROLLBACK")?.conn
+}
+
+# Text and error text from a database with another encoding. The client asks
+# for UTF-8, and the server refuses to send anything else.
+proc assert_encoding(port: Int, encoding: Str, expected: Str) {
+  let name = f"xpg_{encoding.lower()}"
+  let admin = pg.connect("127.0.0.1", port, "xpg", "postgres")?
+  let dropped = pg.query(admin, f"DROP DATABASE IF EXISTS {name}")?.conn
+  let created = pg.query(dropped, f"CREATE DATABASE {name} ENCODING '{encoding}' TEMPLATE template0")?.conn
+  let conn = pg.connect("127.0.0.1", port, "xpg", name)?
+  let bad = typed.prepare(conn, "bad", "SELECT chr(233)::int4")
+  let failure = if let Ok(made) = bad { typed.execute(conn, made.statement, [], 1) } else { fail "Parse failed" }
+  if let Err(pg.PgError.Server {code, message, ..}) = failure {
+    assert f"{code} {message}" == expected
+  } else {
+    fail "expected a server error"
+  }
+
+  let one = typed.prepare(conn, "one", "SELECT length($1::text)")?.statement
+  assert typed.execute(conn, one, [.Text("abc")], 1)?.rows == [[typed.Int4(3)]]
+  for ended in [conn, created] { let _ = pg.close(ended)? }
+}
+
 # The client refuses these itself, and the connection must stay usable.
 proc refusals(start: pg.PgConn, port: Int) {
   var conn = start
@@ -183,16 +239,26 @@ proc refusals(start: pg.PgConn, port: Int) {
   conn = pg.query(conn, "CREATE TEMP TABLE copied (n int4)")?.conn
   conn = pg.query(conn, "BEGIN")?.conn
   let output = typed.prepare(conn, "output", "COPY copied TO STDOUT")?.statement
-  assert typed.execute(conn, output, [], 1) is Err(pg.PgError.Protocol {..})
+  copy_refused(typed.execute(conn, output, [], 1))
   conn = typed.refresh(conn)?
   assert conn.transaction_status == .InTransaction
   let input = typed.prepare(conn, "input", "COPY copied FROM STDIN")?.statement
-  assert typed.execute(conn, input, [], 1) is Err(pg.PgError.Protocol {..})
+  copy_refused(typed.execute(conn, input, [], 1))
   conn = typed.refresh(conn)?
   assert conn.transaction_status == .FailedTransaction
   conn = pg.query(conn, "ROLLBACK")?.conn
+  conn = copies(conn, pair)?
+  assert_encoding(port, "LATIN1", "22P02 invalid input syntax for type integer: \"é\"")
+  assert_encoding(port, "SQL_ASCII", "22021 invalid byte sequence for encoding \"UTF8\": 0xe9 0x22")
   let big = typed.prepare(conn, "big", "SELECT repeat('x', 16000000) FROM generate_series(1, 5)")?.statement
   assert typed.execute(conn, big, [], 5) is Err(pg.PgError.Protocol {..})
+
+  # One message over 16 MiB ends the connection, also after another refusal.
+  let ended = pg.connect("127.0.0.1", port, "xpg", "postgres")?
+  let sizes = "SELECT repeat('x', CASE WHEN i < 6 THEN 16000000 ELSE 17000000 END) FROM generate_series(1, 6) AS i"
+  let huge = typed.prepare(ended, "huge", sizes)?.statement
+  assert typed.execute(ended, huge, [], 10) is Err(pg.PgError.Closed {..})
+  assert typed.refresh(ended) is Err(_)
 
   let last = typed.execute(conn, pair, good, 1)?
   assert last.suspended and last.rows == [good]

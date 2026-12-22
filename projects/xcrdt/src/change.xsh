@@ -316,8 +316,6 @@ pure known_column(spec: Int) -> Bool {
     or spec == COL_PRED_COUNT
     or spec == COL_PRED_ACTOR
     or spec == COL_PRED_COUNTER
-    or spec == COL_EXPAND
-    or spec == COL_MARK_NAME
 }
 
 pure null_ints(count: Int) -> List[Int?] {
@@ -491,6 +489,8 @@ pure decode_boolean(data: Bytes, max_values: Int) -> Result[List[Bool], Error] {
     pos = count.next
     let room = max_values - out.len()
     return Err(error.failure("column limit exceeded")) when count.value > room
+    # Only the first run, of false, may be empty.
+    return Err(error.failure("column encoding is not canonical")) when count.value == 0 and (current or ! out.is_empty())
     var j = 0
     while j < count.value {
       out += [current]
@@ -503,12 +503,27 @@ pure decode_boolean(data: Bytes, max_values: Int) -> Result[List[Bool], Error] {
   Ok(out)
 }
 
+# Automerge rebuilds the changes of a saved document. It writes each column one
+# way, and only if it holds something, so any other form would no longer match
+# the hash of its change.
+pure check_runs(column: Bytes, values: List[Int?], signed_values: Bool) -> Result[Unit, Error] {
+  let canonical = values |> any . != null and column == encode_rle(values, signed_values)?
+  return Err(error.failure("column encoding is not canonical")) unless canonical
+  Ok(())
+}
+
+pure decode_uint_runs(column: Bytes, max_values: Int) -> Result[List[Int?], Error] {
+  let values = decode_rle_uint(column, max_values)?
+  check_runs(column, values, false)
+  Ok(values)
+}
+
 pure decode_uint_column(column: Bytes?, row_count: Int) -> Result[List[Int?], Error] {
   guard column != null else {
     return Ok(null_ints(row_count))
   }
 
-  let values = decode_rle_uint(column, row_count)?
+  let values = decode_uint_runs(column, row_count)?
   return Err(error.failure("column row count mismatch")) when values.len() != row_count
   Ok(values)
 }
@@ -519,6 +534,7 @@ pure decode_delta_column(column: Bytes?, row_count: Int) -> Result[List[Int?], E
   }
 
   let deltas = decode_rle_signed(column, row_count)?
+  check_runs(column, deltas, true)
   return Err(error.failure("column row count mismatch")) when deltas.len() != row_count
   var absolute = 0
   let out: List[Int?] = collect {
@@ -535,13 +551,19 @@ pure decode_delta_column(column: Bytes?, row_count: Int) -> Result[List[Int?], E
   Ok(out)
 }
 
-pure decode_string_column(column: Bytes?, row_count: Int) -> Result[List[Str?], Error] {
+# A change names one key, so its key column is one run or a single value.
+pure decode_key_column(column: Bytes?, row_count: Int) -> Result[List[Str?], Error] {
   guard column != null else {
     return Ok(null_strings(row_count))
   }
 
   let values = decode_rle_string(column, row_count)?
   return Err(error.failure("column row count mismatch")) when values.len() != row_count
+  guard let key = values[0] else {
+    return Err(error.failure("invalid key columns"))
+  }
+  return Err(error.failure("unsupported multiple keys")) when values |> any . != key
+  return Err(error.failure("column encoding is not canonical")) when column != encode_key_column(key, row_count)?
   Ok(values)
 }
 
@@ -605,9 +627,13 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   pos = other_count.next
   return Err(error.failure("actor limit exceeded")) when other_count.value > MAX_ACTORS
   var oi = 0
+  var last_other = -1
   let others = collect {
     while oi < other_count.value {
       let other = read_single_actor(body, pos)?
+      # Automerge lists the other actors once each, in ascending order.
+      return Err(error.failure("invalid actor table")) when other.value <= last_other or other.value == author
+      last_other = other.value
       pos = other.next
       yield other.value
       oi = oi + 1
@@ -626,7 +652,9 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
       let length_read = read_uleb(body, pos)?
       pos = length_read.next
       return Err(error.failure("compressed columns unsupported")) when spec.value.bit_and(8) != 0
+      return Err(error.failure("unsupported mark")) when spec.value == COL_EXPAND or spec.value == COL_MARK_NAME
       return Err(error.failure("invalid change columns")) when spec.value <= previous or ! known_column(spec.value)
+      return Err(error.failure("empty change column")) when length_read.value == 0
       previous = spec.value
       yield SpecLen(spec: spec.value, length: length_read.value)
       ci = ci + 1
@@ -650,7 +678,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   let empty_data = empty_bytes()
   let action_column = find_column(columns, COL_ACTION)
   return Err(error.failure("missing action column")) when action_column == null
-  let actions = decode_rle_uint(action_column, MAX_OPERATIONS)?
+  let actions = decode_uint_runs(action_column, MAX_OPERATIONS)?
   return Err(error.failure("change has no operations")) when actions.is_empty()
   let op_count = actions.len()
   return Err(error.failure("operation counter limit exceeded")) when op_count - 1 > document.MAX_COUNTER - start_op.value
@@ -709,7 +737,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
 
   let key_actors = decode_uint_column(find_column(columns, COL_KEY_ACTOR), op_count)?
   let key_counters = decode_delta_column(find_column(columns, COL_KEY_COUNTER), op_count)?
-  let key_strings = decode_string_column(find_column(columns, COL_KEY_STRING), op_count)?
+  let key_strings = decode_key_column(find_column(columns, COL_KEY_STRING), op_count)?
   var chosen_key = ""
   var has_prop_key = false
   var has_seq_key = false
@@ -810,7 +838,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
 
   let value_meta_column = find_column(columns, COL_VALUE_META)
   return Err(error.failure("missing value metadata column")) when value_meta_column == null
-  let metas = decode_rle_uint(value_meta_column, op_count)?
+  let metas = decode_uint_runs(value_meta_column, op_count)?
   return Err(error.failure("value metadata row count mismatch")) when metas.len() != op_count
   let raw = find_column(columns, COL_VALUE) ?? empty_data
   var raw_offset = 0
@@ -846,7 +874,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   return Err(error.failure("value column length mismatch")) when raw_offset != raw.len()
   let predecessor_count_column = find_column(columns, COL_PRED_COUNT)
   return Err(error.failure("missing predecessor count column")) when predecessor_count_column == null
-  let predecessor_counts_opt = decode_rle_uint(predecessor_count_column, op_count)?
+  let predecessor_counts_opt = decode_uint_runs(predecessor_count_column, op_count)?
   return Err(error.failure("predecessor count row count mismatch")) when predecessor_counts_opt.len() != op_count
   var total_predecessors = 0
   let predecessor_counts = collect {
@@ -876,10 +904,18 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     predecessor_actors = decode_uint_column(predecessor_actor_column, total_predecessors)?
     predecessor_counters = decode_delta_column(predecessor_counter_column, total_predecessors)?
   } else {
-    let actor_bytes = predecessor_actor_column ?? empty_data
-    let counter_bytes = predecessor_counter_column ?? empty_data
-    return Err(error.failure("predecessor column length mismatch")) when ! actor_bytes.is_empty()
-    return Err(error.failure("predecessor column length mismatch")) when ! counter_bytes.is_empty()
+    return Err(error.failure("unexpected predecessor columns")) when predecessor_actor_column != null or predecessor_counter_column != null
+  }
+
+  var used_actors: Map[Int, Int] = {}
+  if let object = chosen_object {
+    used_actors[object.actor] = 1
+  }
+
+  for element in seq_keys {
+    if let id = element {
+      used_actors[id.actor] = 1
+    }
   }
 
   var predecessors_by_op = []
@@ -889,6 +925,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     let count = predecessor_counts[i]
     let predecessors: List[document.Id] = collect {
       var j = 0
+      var last = -1
       while j < count {
         guard let actor_index = predecessor_actors[cursor] else {
           return Err(error.failure("unexpected null predecessor"))
@@ -897,7 +934,11 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
           return Err(error.failure("unexpected null predecessor"))
         }
         let actor = resolve_actor(actor_index, author, others)?
-        return Err(error.failure("invalid predecessor counter")) when counter <= 0
+        return Err(error.failure("invalid predecessor counter")) when counter <= 0 or counter > document.MAX_COUNTER
+        let order = counter * 256 + actor
+        return Err(error.failure("unsupported predecessor order")) when order <= last
+        last = order
+        used_actors[actor] = 1
         yield document.Id(actor:, counter:)
         cursor = cursor + 1
         j = j + 1
@@ -908,28 +949,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   }
 
   return Err(error.failure("predecessor column length mismatch")) when cursor != total_predecessors
-  let expand_column = find_column(columns, COL_EXPAND)
-  if expand_column != null {
-    let expands = decode_boolean(expand_column, op_count)?
-    return Err(error.failure("expand column row count mismatch")) when expands.len() != op_count
-    for expanded in expands {
-      guard ! expanded else {
-        return Err(error.failure("unsupported mark expansion"))
-      }
-    }
-  }
-
-  let mark_column = find_column(columns, COL_MARK_NAME)
-  if mark_column != null {
-    let marks = decode_rle_string(mark_column, op_count)?
-    return Err(error.failure("mark name row count mismatch")) when marks.len() != op_count
-    for mark in marks {
-      guard mark == null else {
-        return Err(error.failure("unsupported mark"))
-      }
-    }
-  }
-
+  return Err(error.failure("unused actor")) unless others |> all { |other| other in used_actors }
   if has_make_list {
     let list_object = document.Id(actor: author, counter: start_op.value)
     return Ok(
@@ -1704,6 +1724,27 @@ export pure validate(state: State) -> Result[State, Error] {
   Ok(state)
 }
 
+# The change that made an operation. The counters of an actor's changes ascend
+# with their sequence numbers.
+pure find_origin(state: State, id: document.Id) -> Result[Str, Error] {
+  var low = 1
+  var high = state.actor_latest.get(f"{id.actor}") ?? 0
+  while low <= high {
+    let seq = (low + high) / 2
+    let hash = state.actor_seqs.get(f"{id.actor}:{seq}")?
+    let record = state.changes.get(hash)?
+    if id.counter < record.start_op {
+      high = seq - 1
+    } else if id.counter > last_op(record) {
+      low = seq + 1
+    } else {
+      return Ok(hash)
+    }
+  }
+
+  Err(error.failure("missing predecessor"))
+}
+
 pure import_decoded(state: State, decoded: Decoded) -> Result[State, Error] {
   return Ok(state) when decoded.hash in state.changes
 
@@ -1776,6 +1817,15 @@ pure import_decoded(state: State, decoded: Decoded) -> Result[State, Error] {
     SetValues(edit) => {
       resolved_key = edit.key
       fail "list key conflict" when edit.key in state.lists
+      var origins: Map[Int] = {}
+      for write in edit.writes {
+        for predecessor in write.predecessors {
+          continue when predecessor.actor == decoded.actor and predecessor.counter >= decoded.start_op
+          origins[find_origin(state, predecessor)?] = 1
+        }
+      }
+
+      fail "unrelated predecessor" unless all_reachable(origins.keys(), decoded.dependencies, state)
       registers[edit.key] = document.apply_all(state.registers.get(edit.key) ?? document.empty(), edit.writes)?
     }
   }

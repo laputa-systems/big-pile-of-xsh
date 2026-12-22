@@ -248,3 +248,40 @@ test unsub_unknown_or_after_limit_is_noop {
   assert state.subs.is_empty()
   assert state.published == 2
 }
+
+test filters_and_literal_subjects {
+  for subject in ["a", "a.b", "a.*", "*", ">", "a.>", "a>", "a.>b.c", "*a.b"] {
+    assert broker.valid_filter(subject), subject
+  }
+
+  for subject in ["", ".", ".a", "a.", "a..b", ">.a", "a.>.b", ">.>"] {
+    assert ! broker.valid_filter(subject), subject
+  }
+
+  for subject in ["a", "a.b", "a*", "*a.b", "a>", ">>"] {
+    assert broker.literal_subject(subject), subject
+  }
+
+  for subject in ["", ".", ".a", "a.", "a..b", "*", ">", "a.*.b", "a.>", ">.a"] {
+    assert ! broker.literal_subject(subject), subject
+  }
+}
+
+test a_subject_with_an_empty_token_reaches_nobody {
+  let state = broker.add_sub(broker.broker_init(), 1, ">", null, 1).state
+  for subject in ["a..b", ".a", "a.", ""] {
+    assert broker.select_deliveries(state, subject).targets.is_empty(), subject
+  }
+}
+
+test excepted_connection_keeps_its_limit_and_its_turn {
+  var state = broker.add_sub(broker.broker_init(), 1, "a", null, 1).state
+  state = broker.add_sub(state, 1, "a", "q", 2).state
+  state = broker.add_sub(state, 2, "a", "q", 3).state
+  state = broker.unsub(state, 1, 1, 1)
+  let without = broker.select_deliveries(state, "a", except: 1)
+  assert [sub.sid for sub in without.targets] == [3]
+  assert without.state.subs.len() == 3
+  let all = broker.select_deliveries(without.state, "a")
+  assert [sub.sid for sub in all.targets] == [1, 2]
+}

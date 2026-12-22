@@ -69,13 +69,15 @@ compared through its verdict and its re-encoded bytes.
 
 | Rows | Go | Python |
 |---|---:|---:|
-| Named cases, valid and invalid | 89 | 78 |
+| Named cases, valid and invalid | 98 | 87 |
 | Seeded messages from Go, with shuffled fields, changed packing and unknown fields | 1,000 | 500 |
 | Seeded messages that XSH builds and encodes | 600 | 300 |
 | Seeded messages with one or two damaged bytes | 600 | 600 |
 
-The references disagree with each other in seven places. The test names each
-one, and any other difference fails it.
+The references disagree with each other, or with XSH, in eight places. The test
+names each one, and any other difference fails it. Numbers of closed enums are
+compared with a copy of the input whose unrecognized numbers and map entries
+were moved to unknown fields on the wire, so the unknown bytes must match too.
 
 | Input | XSH | Go | Python |
 |---|---|---|---|
@@ -86,14 +88,32 @@ one, and any other difference fails it.
 | Unknown group at level 100 | accepts | accepts | rejects |
 | Unrecognized number of a closed enum | unknown field | keeps it in the field | unknown field |
 | The same in a map value | whole entry becomes an unknown field, like C++ in `Proto2UnknownEnumThrowsAwayUnknownData` of the pinned `map_test.inc` | keeps it | uses zero |
+| NaN with a sign, a payload or a clear quiet bit | writes the canonical `0000c07f` or `000000000000f87f` | keeps the bits | writes the canonical one |
+
+XSH cannot keep the bits: `bytes.pack_float` writes one NaN and no other call
+gives the bits of a `Float`. `show.text` prints `nan` for all of them.
+
+`schema.load` refuses what Go `protodesc` refuses among duplicate names, required
+fields in proto3, enums in proto3 that do not begin with zero, aliases without
+`allow_alias` and oneofs without fields. It does not check that a oneof's fields
+are contiguous or that reserved numbers and names are unused, which Go does.
+`TestTypedRejectedSchemas` holds both lists. protoc never writes such a set.
 
 Field order is ascending and map entries follow their key text. This is not a
 canonical form, and other runtimes may order bytes differently.
 
-Loading the 33 KB set of official and lane schemas takes 2.70 billion
+Loading the 33 KB set of official and lane schemas takes 2.67 billion
 instructions. Decoding, encoding and printing one official proto3 message
-of 107 bytes on average then takes 24.5 million, counted by callgrind on
-`fefd5975` over 97 messages. No reference was timed.
+of 35 bytes then takes 18.2 million, counted by callgrind on `fefd5975` over 97
+copies. No reference was timed.
+
+Decoding takes time in proportion to the input. 16,000 unpacked `bool` items,
+48 KB, take 1.1 s of processor time, 0.3 s of which load the schemas. They took
+25 s when each append copied the list. [tests/growth.xsh](tests/growth.xsh)
+compares allocated bytes at 400, 800 and 1,600 repetitions of nine shapes. It
+would not see a store that walks a map without allocating. One case has a higher
+bound: a singular group that occurs again is scanned for its end before it is
+read, so nested ones are scanned once for each level, at most 100 times.
 
 The flat `message` codec is stricter than the references in two ways that
 `typed` is not: it rejects a field with another wire type instead of keeping it
@@ -177,7 +197,7 @@ for the independent reference.
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean.
-- `.tools/xsht test` (from `projects/xgrpc`) — **67 passed, 0 failed**:
-  19 wire, 18 message, 6 frame, 8 descriptor, 13 typed, 3 http2_exposure
+- `.tools/xsht test` (from `projects/xgrpc`) — **73 passed, 0 failed**:
+  19 wire, 18 message, 6 frame, 8 descriptor, 18 typed, 1 growth, 3 http2_exposure
   (`tests/http2_exposure.xsh`: HTTP/2 preface and SETTINGS frame rejected by
   the HTTP/1.1 head parser, HTTP/1.1 gRPC-shaped head accepted).

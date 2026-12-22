@@ -175,8 +175,17 @@ proc decode_rows(pool: schema.Pool, rows: Path) [fs, error, io] {
   }
 }
 
-## Modes: `schema SET`, `decode SET ROWS`, `generate SET TYPE SEED COUNT`.
+## Modes: `load SET`, `schema SET`, `decode SET ROWS`, `generate SET TYPE SEED COUNT`.
 proc main(mode: Str, set: Path, ...rest: List[Str]) [fs, error, io] {
+  if mode == "load" {
+    match schema.load(set.read_bytes()?) {
+      Ok(_) => print "ok"
+      Err(error) => print f"error {error.message}"
+    }
+
+    return
+  }
+
   let pool = schema.load(set.read_bytes()?)?
   match mode {
     "schema" => describe(pool)

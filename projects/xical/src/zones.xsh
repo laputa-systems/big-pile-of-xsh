@@ -212,7 +212,8 @@ pure onsets_of(component: calendar.Component, first_year: Int, last_year: Int) -
     # Expand only around the window, but reach back to the last onset before it.
     var end_year = last_year + 1
     if let count = rule.count {
-      end_year = smaller(end_year, start.year + count - 1)
+      # Compared before adding, since COUNT may be any positive integer.
+      end_year = start.year + count - 1 when count - 1 < end_year - start.year
     }
 
     if let deadline = rule.until {

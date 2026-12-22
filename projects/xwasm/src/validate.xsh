@@ -18,6 +18,7 @@ export enum ValidateError {
     StackUnderflow,
     StackTypeMismatch,
     BadAlignment(Int),
+    BadOffset(Int),
     UnbalancedBlock,
     MissingEnd,
     Unsupported(Int),
@@ -262,25 +263,12 @@ pure block_result(bt: decode.BlockType) -> List[decode.ValType] {
 pure select_type(a: StackVal, b: StackVal) -> Result[StackVal, ValidateError] {
   match a {
     Known(ta) => {
-      return Err(StackTypeMismatch) when ta == .FuncRef or ta == .ExternRef
       match b {
-        Known(tb) => {
-          return Err(StackTypeMismatch) when ta != tb
-          return Err(StackTypeMismatch) when tb == .FuncRef or tb == .ExternRef
-          Ok(Known(ta))
-        }
-        Unknown => Ok(Known(ta))
+        Known(tb) => if ta == tb { Ok(a) } else { Err(StackTypeMismatch) }
+        Unknown => Ok(a)
       }
     }
-    Unknown => {
-      match b {
-        Known(tb) => {
-          return Err(StackTypeMismatch) when tb == .FuncRef or tb == .ExternRef
-          Ok(Known(tb))
-        }
-        Unknown => Ok(Unknown)
-      }
-    }
+    Unknown => Ok(b)
   }
 }
 
@@ -550,6 +538,7 @@ pure validate_load(
   result: decode.ValType,
 ) -> Result[List[StackVal], ValidateError] {
   return Err(BadAlignment(arg.align)) when arg.align < 0 or arg.align > max_align
+  return Err(BadOffset(arg.offset)) when arg.offset < 0 or arg.offset > 4294967295
   return Err(MemoryIndex(0)) when memories.is_empty()
   unop(st, frames, .I32, result)
 }
@@ -563,6 +552,7 @@ pure validate_store(
   value: decode.ValType,
 ) -> Result[List[StackVal], ValidateError] {
   return Err(BadAlignment(arg.align)) when arg.align < 0 or arg.align > max_align
+  return Err(BadOffset(arg.offset)) when arg.offset < 0 or arg.offset > 4294967295
   return Err(MemoryIndex(0)) when memories.is_empty()
   let address = pop_expect(st, frames, value)?
   pop_expect(address, frames, .I32)

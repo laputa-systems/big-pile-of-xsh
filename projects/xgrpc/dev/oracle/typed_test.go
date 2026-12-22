@@ -145,8 +145,32 @@ func (r *reference) message(t *testing.T, name string) *dynamicpb.Message {
 	return dynamicpb.NewMessage(found.(protoreflect.MessageDescriptor))
 }
 
-// The notation of fixtures/typed.xsh.
-func scalar(fd protoreflect.FieldDescriptor, v protoreflect.Value) string {
+// How a dump shows a NaN.
+type nanText int
+
+const (
+	nanPlain     nanText = iota // "nan", all that an XSH Float can tell
+	nanBits                     // with the bits that Go holds
+	nanCanonical                // with the bits that XSH writes for every NaN
+)
+
+func (n nanText) show(kind protoreflect.Kind, v float64) string {
+	bits := math.Float64bits(v)
+	canonical := uint64(0x7ff8000000000000)
+	if kind == protoreflect.FloatKind {
+		bits, canonical = uint64(math.Float32bits(float32(v))), 0x7fc00000
+	}
+	switch n {
+	case nanBits:
+		return fmt.Sprintf("nan:%x", bits)
+	case nanCanonical:
+		return fmt.Sprintf("nan:%x", canonical)
+	}
+	return "nan"
+}
+
+// The notation of xgrpc.show.
+func scalar(fd protoreflect.FieldDescriptor, v protoreflect.Value, nan nanText) string {
 	switch fd.Kind() {
 	case protoreflect.BoolKind:
 		return fmt.Sprint(v.Bool())
@@ -158,7 +182,7 @@ func scalar(fd protoreflect.FieldDescriptor, v protoreflect.Value) string {
 		return "b" + hex.EncodeToString(v.Bytes())
 	case protoreflect.FloatKind, protoreflect.DoubleKind:
 		if math.IsNaN(v.Float()) {
-			return "nan"
+			return nan.show(fd.Kind(), v.Float())
 		}
 		return fmt.Sprintf("d%016x", math.Float64bits(v.Float()))
 	case protoreflect.Uint32Kind, protoreflect.Uint64Kind, protoreflect.Fixed32Kind, protoreflect.Fixed64Kind:
@@ -167,14 +191,14 @@ func scalar(fd protoreflect.FieldDescriptor, v protoreflect.Value) string {
 	return fmt.Sprint(v.Int())
 }
 
-func single(fd protoreflect.FieldDescriptor, v protoreflect.Value) string {
+func single(fd protoreflect.FieldDescriptor, v protoreflect.Value, nan nanText) string {
 	if fd.Message() != nil {
-		return dump(v.Message())
+		return dump(v.Message(), nan)
 	}
-	return scalar(fd, v)
+	return scalar(fd, v, nan)
 }
 
-func dump(m protoreflect.Message) string {
+func dump(m protoreflect.Message, nan nanText) string {
 	type entry struct {
 		number int
 		text   string
@@ -187,13 +211,13 @@ func dump(m protoreflect.Message) string {
 			var keys []string
 			items := map[string]string{}
 			v.Map().Range(func(k protoreflect.MapKey, item protoreflect.Value) bool {
-				shown := scalar(fd.MapKey(), k.Value())
+				shown := scalar(fd.MapKey(), k.Value(), nan)
 				order := shown
 				if fd.MapKey().Kind() == protoreflect.StringKind {
 					order = "s" + k.String()
 				}
 				keys = append(keys, order)
-				items[order] = shown + ":" + single(fd.MapValue(), item)
+				items[order] = shown + ":" + single(fd.MapValue(), item, nan)
 				return true
 			})
 			sort.Strings(keys)
@@ -204,11 +228,11 @@ func dump(m protoreflect.Message) string {
 		case fd.IsList():
 			var items []string
 			for i := 0; i < v.List().Len(); i++ {
-				items = append(items, single(fd, v.List().Get(i)))
+				items = append(items, single(fd, v.List().Get(i), nan))
 			}
 			text = "[" + strings.Join(items, ",") + "]"
 		default:
-			text = single(fd, v)
+			text = single(fd, v, nan)
 		}
 		fields = append(fields, entry{int(fd.Number()), text})
 		return true
@@ -285,7 +309,7 @@ func (r *reference) golang(t *testing.T, item row) result {
 	if err != nil {
 		return result{text: err.Error()}
 	}
-	return result{ok: true, data: data, text: dump(m)}
+	return result{ok: true, data: data, text: dump(m, nanPlain)}
 }
 
 // python parses and re-encodes every row with upstream's conformance testee.
@@ -350,26 +374,220 @@ func (r *reference) python(t *testing.T, rows []row) []result {
 
 // view gives two encodings a common form. It parses them with Go, whose
 // open treatment of proto2 enums sees through a value kept as unknown.
-func (r *reference) view(t *testing.T, kind string, data []byte) string {
-	got := r.golang(t, row{kind, data})
-	if !got.ok {
-		return "unreadable: " + got.text
+func (r *reference) view(t *testing.T, kind string, data []byte, nan nanText) string {
+	m := r.message(t, kind)
+	if err := proto.Unmarshal(data, m); err != nil {
+		return "unreadable: " + err.Error()
 	}
-	return got.text
+	return dump(m, nan)
 }
 
-// againstGo returns how XSH and Go differ on one row, or "".
+// againstGo returns how XSH and Go differ on one row, or "". XSH must write
+// the canonical NaN wherever Go has any NaN; nanDiffers tells when that is
+// a difference.
 func (r *reference) againstGo(t *testing.T, item row, got result) string {
 	want := r.golang(t, item)
-	switch {
-	case want.ok != got.ok:
+	if want.ok != got.ok {
 		return fmt.Sprintf("verdict: go %t %s, xsh %t %s", want.ok, want.text, got.ok, got.text)
-	case !want.ok:
+	}
+	if !want.ok {
 		return ""
-	case want.text != got.text:
+	}
+	if want.text != got.text {
 		return fmt.Sprintf("value:\n go  %s\n xsh %s", want.text, got.text)
-	case r.view(t, item.kind, got.data) != want.text:
-		return fmt.Sprintf("encoding:\n go  %s\n xsh %s", want.text, r.view(t, item.kind, got.data))
+	}
+	return differ("go ", r.view(t, item.kind, item.data, nanCanonical), r.view(t, item.kind, got.data, nanBits))
+}
+
+func differ(name, want, got string) string {
+	if want == got {
+		return ""
+	}
+	return fmt.Sprintf("encoding:\n %s %s\n xsh %s", name, want, got)
+}
+
+func (r *reference) nanDiffers(t *testing.T, item row, got result) bool {
+	return got.ok && r.view(t, item.kind, item.data, nanCanonical) != r.view(t, item.kind, item.data, nanBits)
+}
+
+// How closed enums are read.
+type enumRule int
+
+const (
+	// As XSH and C++ do: an unrecognized number is an unknown field, and in a
+	// map its whole entry, without the entry's own unknown fields.
+	unknownEntry enumRule = iota
+	// As Python does: in a map the entry has zero instead.
+	zeroEntry
+)
+
+// moved is added to a field number so that Go keeps the field as unknown,
+// in its place. closedView takes it off again.
+const moved = 1 << 28
+
+func isClosed(fd protoreflect.FieldDescriptor) bool {
+	return fd.Enum() != nil && fd.Enum().IsClosed()
+}
+
+func isForeign(fd protoreflect.FieldDescriptor, v uint64) bool {
+	return fd.Enum().Values().ByNumber(protoreflect.EnumNumber(int32(v))) == nil
+}
+
+func appendEnum(out []byte, number protowire.Number, v uint64) []byte {
+	return protowire.AppendVarint(protowire.AppendTag(out, number, protowire.VarintType), uint64(int64(int32(v))))
+}
+
+// moveForeign rewrites a valid encoding so that Go reads its closed enums by
+// the given rule. It works on the wire and shares nothing with XSH.
+func moveForeign(t *testing.T, md protoreflect.MessageDescriptor, data []byte, rule enumRule) []byte {
+	t.Helper()
+	var out []byte
+	for len(data) > 0 {
+		number, kind, head := protowire.ConsumeTag(data)
+		if head < 0 {
+			t.Fatalf("moveForeign needs a valid encoding: %x", data)
+		}
+		size := head + protowire.ConsumeFieldValue(number, kind, data[head:])
+		part, value := data[:size], data[head:size]
+		data = data[size:]
+		fd := md.Fields().ByNumber(number)
+		switch {
+		case fd == nil:
+			out = append(out, part...)
+		case kind == protowire.BytesType && fd.IsMap() && isClosed(fd.MapValue()):
+			body, _ := protowire.ConsumeBytes(value)
+			out = moveEntry(t, out, fd, body, rule)
+		case kind == protowire.BytesType && fd.Message() != nil && fd.Kind() == protoreflect.MessageKind:
+			body, _ := protowire.ConsumeBytes(value)
+			out = protowire.AppendBytes(protowire.AppendTag(out, number, kind), moveForeign(t, fd.Message(), body, rule))
+		case kind == protowire.StartGroupType && fd.Kind() == protoreflect.GroupKind:
+			body, _ := protowire.ConsumeGroup(number, value)
+			out = append(protowire.AppendTag(out, number, kind), moveForeign(t, fd.Message(), body, rule)...)
+			out = protowire.AppendTag(out, number, protowire.EndGroupType)
+		case kind == protowire.VarintType && isClosed(fd):
+			v, _ := protowire.ConsumeVarint(value)
+			if !isForeign(fd, v) {
+				out = append(out, part...)
+			} else if fd.IsList() {
+				out = appendEnum(out, number+moved, v)
+			} else {
+				out = append(protowire.AppendTag(out, number+moved, kind), value...)
+			}
+		case kind == protowire.BytesType && isClosed(fd) && fd.IsList():
+			body, _ := protowire.ConsumeBytes(value)
+			for len(body) > 0 {
+				v, n := protowire.ConsumeVarint(body)
+				body = body[n:]
+				if isForeign(fd, v) {
+					out = appendEnum(out, number+moved, v)
+				} else {
+					out = appendEnum(out, number, v)
+				}
+			}
+		default:
+			out = append(out, part...)
+		}
+	}
+	return out
+}
+
+func moveEntry(t *testing.T, out []byte, fd protoreflect.FieldDescriptor, body []byte, rule enumRule) []byte {
+	t.Helper()
+	if fd.MapKey().Kind() != protoreflect.StringKind {
+		t.Fatalf("moveEntry only knows string keys, not %s", fd.FullName())
+	}
+	var key []byte
+	var last, known uint64
+	for rest := body; len(rest) > 0; {
+		number, kind, head := protowire.ConsumeTag(rest)
+		size := head + protowire.ConsumeFieldValue(number, kind, rest[head:])
+		value := rest[head:size]
+		rest = rest[size:]
+		if number == 1 && kind == protowire.BytesType {
+			key, _ = protowire.ConsumeBytes(value)
+		}
+		if number == 2 && kind == protowire.VarintType {
+			last, _ = protowire.ConsumeVarint(value)
+			if !isForeign(fd.MapValue(), last) {
+				known = last
+			}
+		}
+	}
+	number := fd.Number()
+	if rule == zeroEntry {
+		last = known
+	} else if isForeign(fd.MapValue(), last) {
+		number += moved
+	}
+	entry := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), key)
+	return protowire.AppendBytes(protowire.AppendTag(out, number, protowire.BytesType), appendEnum(entry, 2, last))
+}
+
+// restore gives moved unknown fields their own numbers.
+func restore(m protoreflect.Message) {
+	var out []byte
+	for data := m.GetUnknown(); len(data) > 0; {
+		number, kind, head := protowire.ConsumeTag(data)
+		size := head + protowire.ConsumeFieldValue(number, kind, data[head:])
+		part := data[:size]
+		if number > moved {
+			fd := m.Descriptor().Fields().ByNumber(number - moved)
+			if fd != nil && (isClosed(fd) || fd.IsMap() && isClosed(fd.MapValue())) {
+				part = append(protowire.AppendTag(nil, number-moved, kind), data[head:size]...)
+			}
+		}
+		out = append(out, part...)
+		data = data[size:]
+	}
+	if out != nil {
+		m.SetUnknown(out)
+	}
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		switch {
+		case fd.IsMap() && fd.MapValue().Message() != nil:
+			v.Map().Range(func(_ protoreflect.MapKey, item protoreflect.Value) bool {
+				restore(item.Message())
+				return true
+			})
+		case fd.IsList() && fd.Message() != nil:
+			for i := 0; i < v.List().Len(); i++ {
+				restore(v.List().Get(i).Message())
+			}
+		case !fd.IsMap() && !fd.IsList() && fd.Message() != nil:
+			restore(v.Message())
+		}
+		return true
+	})
+}
+
+// closedView is view with closed enums read by the given rule. The bytes of
+// each unknown field show, so an entry must be right to the last byte.
+func (r *reference) closedView(t *testing.T, kind string, data []byte, rule enumRule, nan nanText) string {
+	t.Helper()
+	m := r.message(t, kind)
+	if err := proto.Unmarshal(moveForeign(t, m.Descriptor(), data, rule), m); err != nil {
+		return "unreadable: " + err.Error()
+	}
+	restore(m)
+	return dump(m, nan)
+}
+
+// closedDiff compares a row that has unrecognized closed enum numbers with
+// what the rules of the two implementations make of it.
+func (r *reference) closedDiff(t *testing.T, item row, got result, python *result) string {
+	t.Helper()
+	if want := r.closedView(t, item.kind, item.data, unknownEntry, nanPlain); want != got.text {
+		return fmt.Sprintf("closed enum value:\n want %s\n xsh  %s", want, got.text)
+	}
+	want := r.closedView(t, item.kind, item.data, unknownEntry, nanCanonical)
+	if diff := differ("rule", want, r.closedView(t, item.kind, got.data, unknownEntry, nanBits)); diff != "" {
+		return diff
+	}
+	if python != nil {
+		want := r.closedView(t, item.kind, item.data, zeroEntry, nanCanonical)
+		if have := r.closedView(t, item.kind, python.data, unknownEntry, nanBits); !python.ok || have != want {
+			return fmt.Sprintf("closed enum in Python:\n want   %s\n python %s", want, have)
+		}
 	}
 	return ""
 }
@@ -378,8 +596,8 @@ func (r *reference) againstPython(t *testing.T, item row, got, want result) stri
 	switch {
 	case want.ok != got.ok:
 		return fmt.Sprintf("verdict: python %t %s, xsh %t %s", want.ok, want.text, got.ok, got.text)
-	case want.ok && r.view(t, item.kind, got.data) != r.view(t, item.kind, want.data):
-		return fmt.Sprintf("encoding:\n python %s\n xsh    %s", r.view(t, item.kind, want.data), r.view(t, item.kind, got.data))
+	case want.ok && r.view(t, item.kind, got.data, nanBits) != r.view(t, item.kind, want.data, nanBits):
+		return fmt.Sprintf("encoding:\n python %s\n xsh    %s", r.view(t, item.kind, want.data, nanBits), r.view(t, item.kind, got.data, nanBits))
 	}
 	return ""
 }
@@ -665,6 +883,8 @@ const (
 	deepGroup = "unknown group at level 100"
 	// Python reads any tag number. Go rejects it as XSH does.
 	largeNumber = "field number above 536870911"
+	// Go keeps the bits of a NaN. Python writes the canonical one as XSH does.
+	otherNaN = "NaN with other bits"
 )
 
 // foreignEnums looks for closed enum numbers without a name.
@@ -698,21 +918,22 @@ func foreignEnums(m protoreflect.Message) (found, inMap bool) {
 	return found, inMap
 }
 
-// classify names the known reason for a difference, or returns "".
-func (r *reference) classify(t *testing.T, item row, got result, goDiff, pythonDiff string) string {
+// classify names the known reason for a difference, or returns "" and, for
+// a wrong reading of closed enums, what is wrong.
+func (r *reference) classify(t *testing.T, item row, got result, python *result, goDiff, pythonDiff string) (string, string) {
 	m := r.message(t, item.kind)
 	goOK := proto.Unmarshal(item.data, m) == nil
 	switch {
 	case !got.ok && goOK && pythonDiff == "" && strings.HasPrefix(got.text, "error TypedError.BadUtf8") && item.kind != allTypes3:
-		return proto2Text
+		return proto2Text, ""
 	case !got.ok && goOK && pythonDiff == "" && strings.HasPrefix(got.text, "error TypedError.TooDeep"):
-		return nesting
+		return nesting, ""
 	case !got.ok && goDiff == "" && strings.HasPrefix(got.text, "error Wire.WireError.TooLong"):
-		return wideVarint
+		return wideVarint, ""
 	case !got.ok && goDiff == "" && strings.HasPrefix(got.text, "error Wire.WireError.BadFieldNumber"):
-		return largeNumber
+		return largeNumber, ""
 	case got.ok && goDiff == "" && strings.Contains(pythonDiff, "too many levels of nesting"):
-		return deepGroup
+		return deepGroup, ""
 	case got.ok && goOK:
 		found, inMap := foreignEnums(m)
 		if !found {
@@ -720,18 +941,24 @@ func (r *reference) classify(t *testing.T, item row, got result, goDiff, pythonD
 			// unknown field last.
 			again := r.message(t, item.kind)
 			if err := proto.Unmarshal(got.data, again); err != nil {
-				return ""
+				return "", ""
 			}
 			found, inMap = foreignEnums(again)
 		}
-		if inMap {
-			return closedMapEnum
+		if !found {
+			return "", ""
 		}
-		if found && pythonDiff == "" {
-			return closedEnum
+		if diff := r.closedDiff(t, item, got, python); diff != "" {
+			return "", diff
+		}
+		if inMap {
+			return closedMapEnum, ""
+		}
+		if pythonDiff == "" {
+			return closedEnum, ""
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // compare checks every row against Go and, for official types, Python. It
@@ -746,18 +973,24 @@ func (r *reference) compare(t *testing.T, rows []row, got []result) (classes []s
 		}
 	}
 	pythonDiffs := make([]string, len(rows))
+	pythons := make([]*result, len(rows))
 	for i, want := range r.python(t, subset) {
+		pythons[index[i]] = &want
 		pythonDiffs[index[i]] = r.againstPython(t, subset[i], got[index[i]], want)
 	}
 	classes = make([]string, len(rows))
 	for i, item := range rows {
 		goDiff := r.againstGo(t, item, got[i])
-		if goDiff == "" && pythonDiffs[i] == "" {
-			continue
+		if goDiff != "" || pythonDiffs[i] != "" {
+			class, wrong := r.classify(t, item, got[i], pythons[i], goDiff, pythonDiffs[i])
+			if class == "" {
+				t.Errorf("row %d %s %x\n%s\n%s\n%s", i, item.kind, item.data, goDiff, pythonDiffs[i], wrong)
+				continue
+			}
+			classes[i] = class
 		}
-		classes[i] = r.classify(t, item, got[i], goDiff, pythonDiffs[i])
-		if classes[i] == "" {
-			t.Errorf("row %d %s %x\n%s\n%s", i, item.kind, item.data, goDiff, pythonDiffs[i])
+		if r.nanDiffers(t, item, got[i]) {
+			classes[i] = strings.TrimPrefix(classes[i]+" and "+otherNaN, " and ")
 		}
 	}
 	return classes, len(subset)
@@ -766,8 +999,10 @@ func (r *reference) compare(t *testing.T, rows []row, got []result) (classes []s
 func summary(classes []string) string {
 	counts := map[string]int{}
 	for _, class := range classes {
-		if class != "" {
-			counts[class]++
+		for _, one := range strings.Split(class, " and ") {
+			if one != "" {
+				counts[one]++
+			}
 		}
 	}
 	var parts []string
@@ -834,7 +1069,16 @@ var typedCases = []typedCase{
 	{"closed enum in unpacked", allTypes2, "980301980363980302", true, closedEnum},
 	{"closed enum in map", allTypes2, "ca04050a01611063", true, closedMapEnum},
 	{"closed enum in map with unknown fields", allTypes2, "ca04070a016110631805", true, closedMapEnum},
+	{"closed enum in map without a key", allTypes2, "ca04021063", true, closedMapEnum},
+	{"closed enum in map after a known one", allTypes2, "ca04050a01611001ca04050a01611063", true, closedMapEnum},
 	{"closed enum in map replaced", allTypes2, "ca04070a016110631001", true, ""},
+	{"negative NaN", allTypes3, "5d0000c0ff", true, otherNaN},
+	{"signaling NaN", allTypes3, "5d0100807f", true, otherNaN},
+	{"NaN payload", allTypes3, "61efbeadde0000f8ff", true, otherNaN},
+	{"canonical NaN", allTypes3, "5d0000c07f61000000000000f87f", true, ""},
+	{"occurrences truncated apart", allTypes3, "92010108920101" + "01", false, ""},
+	{"replaced oneof member truncated", allTypes3, "82070108f80601", false, ""},
+	{"oneof message set again", allTypes3, "8207020801f80605820702100282070208038207020804", true, ""},
 	{"nested merge", allTypes3, "920102080192010412020802", true, ""},
 	{"nested lists append", allTypes3, "da0103f80101da0103f80102", true, ""},
 	{"nested scalar replaced", allTypes3, "920102080192010208059201021200", true, ""},
@@ -906,6 +1150,17 @@ var typedCases = []typedCase{
 	{"oneof enum zero", presence, "60057000", true, ""},
 }
 
+// The bytes that XSH writes for the cases with unrecognized numbers: known
+// fields first, then each number, or the entry with it, as an unknown field.
+var closedBytes = map[string]string{
+	"closed enum number":                     "a80163",
+	"closed enum number before a known one":  "a80101a80163",
+	"closed enum in map":                     "ca04050a01611063",
+	"closed enum in map with unknown fields": "ca04050a01611063",
+	"closed enum in map without a key":       "ca04040a001063",
+	"closed enum in map after a known one":   "ca04050a01611001ca04050a01611063",
+}
+
 func TestTypedCases(t *testing.T) {
 	r := open(t)
 	var rows []row
@@ -921,6 +1176,9 @@ func TestTypedCases(t *testing.T) {
 	for i, c := range typedCases {
 		if got[i].ok != c.accepted || classes[i] != c.class {
 			t.Errorf("%s: accepted %t (%s), class %q", c.name, got[i].ok, got[i].text, classes[i])
+		}
+		if want, found := closedBytes[c.name]; found && hex.EncodeToString(got[i].data) != want {
+			t.Errorf("%s: encoded as %x, want %s", c.name, got[i].data, want)
 		}
 	}
 	t.Logf("%d cases against Go, %d also against Python: %s", len(rows), python, summary(classes))
@@ -1051,4 +1309,74 @@ func TestTypedGoldens(t *testing.T) {
 		}
 	}
 	t.Logf("lane.binpb and %d golden rows are current", rows)
+}
+
+func enumValue(name string, number int32) *descriptorpb.EnumValueDescriptorProto {
+	return &descriptorpb.EnumValueDescriptorProto{Name: &name, Number: &number}
+}
+
+func enumType(name string, values ...*descriptorpb.EnumValueDescriptorProto) *descriptorpb.EnumDescriptorProto {
+	return &descriptorpb.EnumDescriptorProto{Name: &name, Value: values}
+}
+
+func intField(name string, number int32, label descriptorpb.FieldDescriptorProto_Label) *descriptorpb.FieldDescriptorProto {
+	kind := descriptorpb.FieldDescriptorProto_TYPE_INT32
+	return &descriptorpb.FieldDescriptorProto{Name: &name, Number: &number, Label: &label, Type: &kind}
+}
+
+func inOneof(field *descriptorpb.FieldDescriptorProto) *descriptorpb.FieldDescriptorProto {
+	field.OneofIndex = proto.Int32(0)
+	return field
+}
+
+// TestTypedRejectedSchemas compares verdicts on descriptor sets that protoc
+// would not write.
+func TestTypedRejectedSchemas(t *testing.T) {
+	const optional, required = descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL, descriptorpb.FieldDescriptorProto_LABEL_REQUIRED
+	type file = descriptorpb.FileDescriptorProto
+	message := func(m *descriptorpb.DescriptorProto) []*descriptorpb.DescriptorProto {
+		m.Name = proto.String("M")
+		return []*descriptorpb.DescriptorProto{m}
+	}
+	enums := func(list ...*descriptorpb.EnumDescriptorProto) []*descriptorpb.EnumDescriptorProto { return list }
+	fields := func(list ...*descriptorpb.FieldDescriptorProto) []*descriptorpb.FieldDescriptorProto { return list }
+	alias := enumType("E", enumValue("A", 0), enumValue("B", 0))
+	alias.Options = &descriptorpb.EnumOptions{AllowAlias: proto.Bool(true)}
+	oneof := []*descriptorpb.OneofDescriptorProto{{Name: proto.String("o")}}
+	reserved := []*descriptorpb.DescriptorProto_ReservedRange{{Start: proto.Int32(1), End: proto.Int32(2)}}
+	for _, c := range []struct {
+		name, syntax string
+		file         *file
+		goOK, xshOK  bool
+	}{
+		{"plain", "proto3", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional))})}, true, true},
+		{"alias allowed", "proto2", &file{EnumType: enums(alias)}, true, true},
+		{"proto2 enum from one", "proto2", &file{EnumType: enums(enumType("E", enumValue("A", 1)))}, true, true},
+		{"proto3 required", "proto3", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, required))})}, false, false},
+		{"message and enum share a name", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{}), EnumType: enums(enumType("M", enumValue("A", 0)))}, false, false},
+		{"message and enum value share a name", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{}), EnumType: enums(enumType("E", enumValue("M", 0)))}, false, false},
+		{"message and service share a name", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{}), Service: []*descriptorpb.ServiceDescriptorProto{{Name: proto.String("M")}}}, false, false},
+		{"field and nested enum share a name", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional)), EnumType: enums(enumType("a", enumValue("A", 0)))})}, false, false},
+		{"field and oneof share a name", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(inOneof(intField("o", 1, optional))), OneofDecl: oneof})}, false, false},
+		{"proto3 enum from one", "proto3", &file{EnumType: enums(enumType("E", enumValue("A", 1), enumValue("B", 0)))}, false, false},
+		{"alias not allowed", "proto2", &file{EnumType: enums(enumType("E", enumValue("A", 0), enumValue("B", 0)))}, false, false},
+		{"empty oneof", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{OneofDecl: oneof})}, false, false},
+		// Not checked by xgrpc.schema, see PARITY.md.
+		{"oneof with a gap", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(inOneof(intField("a", 1, optional)), intField("b", 2, optional), inOneof(intField("c", 3, optional))), OneofDecl: oneof})}, false, true},
+		{"reserved number", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional)), ReservedRange: reserved})}, false, true},
+		{"reserved name", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional)), ReservedName: []string{"a"}})}, false, true},
+	} {
+		c.file.Name, c.file.Syntax = proto.String("f.proto"), &c.syntax
+		set := &descriptorpb.FileDescriptorSet{File: []*file{c.file}}
+		_, err := protodesc.NewFiles(set)
+		raw, _ := proto.Marshal(set)
+		path := filepath.Join(t.TempDir(), "set")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := strings.TrimSpace(string(run(t, project(t), "xsh", "fixtures/typed.xsh", "load", path)))
+		if (err == nil) != c.goOK || (got == "ok") != c.xshOK {
+			t.Errorf("%s: go %v, xsh %s", c.name, err, got)
+		}
+	}
 }

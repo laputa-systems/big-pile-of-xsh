@@ -438,7 +438,7 @@ pure decode_type(data: Bytes, field_pos: Int) -> Result[types.TypeId, Error] {
 export pure decode_schema_flatbuffer(data: Bytes) -> Result[List[types.Field], Error] {
   let root = fbmod.fb_root(data)?
   let version = fbmod.fb_i16_field(data, root, 0)?
-  return Err(error.failure("unsupported metadata version")) when version != 4
+  return Err(error.failure("unsupported metadata version")) when version != METADATA_VERSION
 
   let header_id = fbmod.fb_u8_field(data, root, 1)?
   return Err(error.failure("expected a Schema message")) when header_id != 1
@@ -473,6 +473,9 @@ export type DecodedHeader = {length: Int, nodes: List[FieldNodeMeta], metas: Lis
 ## Decode a RecordBatch FlatBuffer into nodes and buffer metadata plus body length.
 export pure decode_record_batch_header(data: Bytes) -> Result[DecodedHeader, Error] {
   let root = fbmod.fb_root(data)?
+  let version = fbmod.fb_i16_field(data, root, 0)?
+  return Err(error.failure("unsupported metadata version")) when version != METADATA_VERSION
+
   let header_id = fbmod.fb_u8_field(data, root, 1)?
   return Err(error.failure("expected a RecordBatch message")) when header_id != 3
 
@@ -677,8 +680,11 @@ export pure decode_bool_column(validity: Bytes, values: Bytes, length: Int) -> R
 }
 
 ## Decode a Utf8 column from validity, offsets and data buffers.
+## An empty column may leave out its only offset.
 export pure decode_utf8_column(validity: Bytes, offsets: Bytes, data: Bytes, length: Int) -> Result[List[Str?], Error] {
   let flags = xcodec.decode_validity_bitmap(validity, length)?
+  return Ok([]) when length == 0 and offsets.is_empty()
+
   if offsets.len() < (length + 1) * 4 {
     return Err(error.failure("utf8 offsets buffer too short"))
   }
@@ -815,6 +821,7 @@ export pure decode_record_batch_message(
 export type DecodedStream = {fields: List[types.Field], batches: List[types.RecordBatch]}
 
 ## Read an IPC stream: returns the schema fields and all record batches.
+## The stream ends at its end marker, or without one at the end of the data; later bytes are ignored.
 export pure read_stream(data: Bytes) -> Result[DecodedStream, Error] {
   guard data.len() >= 8 else {
     return Err(error.failure("IPC stream is empty"))
@@ -825,7 +832,7 @@ export pure read_stream(data: Bytes) -> Result[DecodedStream, Error] {
   var offset = first.next
   let batches: List[types.RecordBatch] = collect {
     while offset < data.len() {
-      break when data.len() - offset == 8 and data[offset..].hex() == "ffffffff00000000"
+      break when data.len() - offset >= 8 and data[offset..offset + 8].hex() == "ffffffff00000000"
 
       let framed = read_framed_message(data, offset)?
       let header_id = fbmod.fb_u8_field(framed.metadata, fbmod.fb_root(framed.metadata)?, 1)?

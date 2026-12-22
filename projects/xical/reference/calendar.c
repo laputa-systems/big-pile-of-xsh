@@ -343,6 +343,23 @@ static void compare_invalid(const char *project) {
     free(native);
 }
 
+/* Files libical flags and this library keeps, because it does not read the property. */
+static void compare_unchecked(const char *project) {
+    char path[4096];
+    size_t files = 0;
+    char *native = run_native(project, "unchecked");
+    if (strstr(native, "\nerror ")) fail("the native reader refuses an unchecked file");
+    for (char *line = strtok(native, "\n"); line; line = strtok(NULL, "\n")) {
+        if (strncmp(line, "file ", 5)) continue;
+        snprintf(path, sizeof(path), "%s/fixtures/unchecked/%s", project, line + 5);
+        if (strcmp(verdict(path), "flagged")) fail("libical does not flag %s", path);
+        ++files;
+    }
+    if (!files) fail("no unchecked files");
+    free(native);
+    printf("libical flags %zu calendars that the native modules keep unchecked\n", files);
+}
+
 static void compare_calendars(const char *project) {
     /* By default libical replaces unregistered names with an error and loses them. */
     ical_set_unknown_token_handling_setting(ICAL_ASSUME_IANA_TOKEN);
@@ -391,4 +408,5 @@ static void compare_calendars(const char *project) {
            "%zu more ends differ as documented\n",
            files, fields - files - repeated_ends, repeated_ends);
     compare_invalid(project);
+    compare_unchecked(project);
 }

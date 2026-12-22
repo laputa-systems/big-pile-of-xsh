@@ -56,6 +56,20 @@ test slice_column_rejects_out_of_range {
   assert ! (result is Ok(_))
 }
 
+test slice_rejects_counts_near_the_integer_limit {
+  let batch = types.RecordBatch(
+    fields: [types.Field("a", .Int64, true)],
+    columns: [.I64Col([10, 20, 30])],
+    length: 3,
+  )
+  let most = 9223372036854775807
+  assert types.slice_batch(batch, 1, most) is Err(_)
+  assert types.slice_batch(batch, most, most) is Err(_)
+  assert types.slice_column(batch.columns[0], 1, most) is Err(_)
+  assert types.slice_batch(batch, 3, 0)?.length == 0
+  assert types.slice_batch(batch, 4, 0) is Err(_)
+}
+
 test slice_batch_recomputes_length {
   let batch = types.RecordBatch(
     fields: [types.Field("a", .Int64, true)],

@@ -236,3 +236,44 @@ pure halve(n: Int) -> shapes.Value {
 
 - **Expected:** the warning names the parenthesized form and `--fix` writes it.
 - **Classification:** diagnostics, low.
+
+## F-10 — Reading a map entry with `get` makes the next append copy the list
+
+`m[key] += [x]` takes constant time. After `m.get(key)` in the same iteration it
+copies the whole list, even when the result is dropped at once. This made
+`typed.decode` quadratic: 25 s for 48 KB.
+
+```xsh
+pure filled(n: Int) -> Int {
+  var lists: Map[Int, List[Int]] = {}
+  for i in range(n) {
+    if lists.get(1) is Err(_) { lists[1] = [] }
+    lists[1] += [i]
+  }
+
+  lists[1].len()
+}
+```
+
+| Items | With `get` | With `1 not in lists` |
+|---:|---:|---:|
+| 1,000 | 52.6 M | 14.6 M |
+| 2,000 | 166.0 M | 21.0 M |
+| 4,000 | 599.8 M | 33.8 M |
+| 8,000 | 2,295.5 M | 59.3 M |
+
+Instructions counted by callgrind on `fefd5975`, Linux x86_64. FB-30 is a
+walk without allocation after a call. This one allocates: 64 MB at 2,000 items.
+`lists[1] = lists[1].push(i)` is slow as well.
+
+- **Expected:** a dropped lookup result does not keep the list shared.
+- **Classification:** performance, high.
+
+## F-11 — The bits of a NaN cannot be kept
+
+`bytes.unpack_float` reads any NaN and `bytes.pack_float` documents one canonical
+NaN. No other call gives a `Float`'s bits, so a decoder that offers `Float` values
+cannot write back what it read. Go keeps the bits, Python does not.
+
+- **Expected:** a bits accessor, or a packing mode that keeps the NaN.
+- **Classification:** missing primitive, low.

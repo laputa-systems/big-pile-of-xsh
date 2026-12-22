@@ -6,6 +6,7 @@
 
 use broker
 use frame
+use options
 use outbox
 
 # Send calls on one peer before the broker turns to the next one.
@@ -63,10 +64,11 @@ proc drop_peer(live: Live, peer: broker.ConnState) [net, error] -> Live {
   {state: broker.remove_conn(live.state, peer.id), out: live.out.remove(peer.id)}
 }
 
-# Drops a peer that does not read fast enough, and says so on stderr.
+# Drops a peer that does not read fast enough, and says so on stderr. Nobody may
+# be reading that, which is no reason to stop serving the others.
 proc drop_slow(live: Live, peer: broker.ConnState, box: outbox.Outbox, reason: Str) -> Live {
-  io.write_stderr(f"slow consumer {peer.id}: {reason}, {box.bytes} bytes and {box.frames} messages pending\n")
-  io.flush_stderr()
+  let _ = io.write_stderr(f"slow consumer {peer.id}: {reason}, {box.bytes} bytes and {box.frames} messages pending\n")
+  let _ = io.flush_stderr()
   drop_peer(live, peer)
 }
 
@@ -125,109 +127,90 @@ proc flush_peers(start: Live, limits: outbox.Limits, now: Int, again: Bool) -> R
   {live: live, active: active}
 }
 
-# Parses a CONNECT JSON line; returns true when it parses as a JSON object.
-pure connect_ok(text: Str) -> Bool {
-  return false when text.is_empty()
-  match json.decode(text) {
-    Ok(_) => true
-    else => false
-  }
+# What to do after one client frame: the new state, the bytes for this client,
+# whether to close it, and its own entry, which a CONNECT changes.
+type Handled = {state: broker.BrokerState, out: Bytes, close: Bool, peer: broker.ConnState}
+
+# Refuses a frame and closes, as nats-server does. The reason is ours: for most
+# of these nats-server closes without one.
+pure refuse(state: broker.BrokerState, peer: broker.ConnState, reason: Str) -> Handled {
+  {state: state, out: bytes.from_text(f"-ERR '{reason}'\r\n"), close: true, peer: peer}
 }
 
-# Parses an optional UNSUB max_msgs token like the Go server's parseSize:
-# one to nine decimal digits; anything else means "unsubscribe now" (0).
-pure parse_max_msgs(token: Str) -> Int {
-  let length = token.byte_len()
-  return 0 when length < 1 or length > 9
-  var i = 0
-  var value = 0
-  while i < length {
-    let code = token.byte_at(i) ?? -1
-    return 0 when code < 48 or code > 57
-    value = value * 10 + (code - 48)
-    i = i + 1
-  }
-
-  value
-}
-
-# Handles one parsed frame for a connection. Returns a new state, the
-# bytes to send back to the publishing connection (usually empty), and
-# whether the connection should be closed.
-## Result of handling one client frame.
-export type HandleResult = {state: broker.BrokerState, out: Bytes, close: Bool}
-
-proc handle_client_frame(state: broker.BrokerState, conn_id: Int, fr: frame.Frame) [net, error] -> HandleResult {
-  match fr.kind {
-    "PING" => {
-      state: {
-        next_conn_id: state.next_conn_id,
-        subs: state.subs,
-        conns: state.conns,
-        published: state.published,
-        delivered: state.delivered,
-        pinged: state.pinged + 1,
-        queue_cursors: state.queue_cursors,
-      },
-      out: b"PONG\r\n",
-      close: false,
-    }
-    "CONNECT" => {
-      if connect_ok(fr.tokens[1]) {
-        {
-          state: {
-            next_conn_id: state.next_conn_id,
-            subs: state.subs,
-            conns: state.conns,
-            published: state.published,
-            delivered: state.delivered,
-            pinged: state.pinged,
-            queue_cursors: state.queue_cursors,
-          },
-          out: b"",
-          close: false,
-        }
-      } else {
-        {state: state, out: b"-ERR 'CONNECT' malformed JSON\r\n", close: true}
+pure handle_connect(state: broker.BrokerState, peer: broker.ConnState, fr: frame.Frame) -> Handled {
+  return refuse(state, peer, "CONNECT needs options") when fr.tokens.len() != 2
+  match options.read_connect(peer.options, fr.tokens[1]) {
+    Ok(wanted) => {
+      # nats-server starts afresh on a second CONNECT, but keeps what came before the first.
+      {
+        state: if peer.connected {
+          broker.drop_subs_for(state, peer.id)
+        } else {
+          state
+        },
+        out: if wanted.verbose {
+          b"+OK\r\n"
+        } else {
+          b""
+        },
+        close: false,
+        peer: {...peer, connected: true, options: wanted},
       }
     }
+    Err(.Refused as failure) => refuse(state, peer, failure.message)
+    Err(_) => refuse(state, peer, "CONNECT options are not valid")
+  }
+}
+
+pure handle_client_frame(state: broker.BrokerState, peer: broker.ConnState, fr: frame.Frame) -> Handled {
+  let ok = if peer.options.verbose { b"+OK\r\n" } else { b"" }
+  let count = fr.tokens.len()
+  match fr.kind {
+    "PING" => {state: {...state, pinged: state.pinged + 1}, out: b"PONG\r\n", close: false, peer: peer}
+    "PONG" => {state: state, out: b"", close: false, peer: peer}
+    "CONNECT" => handle_connect(state, peer, fr)
     "SUB" => {
-      guard fr.tokens.len() >= 3 else { return {state: state, out: b"-ERR 'SUB' bad format\r\n", close: true} }
-      guard fr.tokens.len() <= 4 else { return {state: state, out: b"-ERR 'SUB' bad format\r\n", close: true} }
-      let sid_token = if fr.tokens.len() == 4 { fr.tokens[3] } else { fr.tokens[2] }
-      let sid = if let Ok(n) = sid_token.parse_int_decimal() { n } else { 0 }
-      return {state: state, out: b"-ERR 'SUB' bad sid\r\n", close: true} when sid <= 0
-      let queue: Str? = if fr.tokens.len() == 4 { fr.tokens[2] } else { null }
-      {state: broker.add_sub(state, conn_id, fr.tokens[1], queue, sid).state, out: b"", close: false}
+      return refuse(state, peer, "SUB needs a subject, an optional queue and a sid") unless count == 3 or count == 4
+      # nats-server takes any token as a sid. This broker keeps sids as numbers.
+      let sid = fr.tokens[-1].parse_int_decimal() ?? 0
+      return refuse(state, peer, "SUB needs a positive decimal sid") when sid <= 0
+      let taken = broker.has_sub(state, peer.id, sid)
+      if ! taken and ! broker.valid_filter(fr.tokens[1]) {
+        return {state: state, out: b"-ERR 'Invalid Subject'\r\n", close: false, peer: peer}
+      }
+
+      let queue: Str? = if count == 4 { fr.tokens[2] } else { null }
+      {state: broker.add_sub(state, peer.id, fr.tokens[1], queue, sid).state, out: ok, close: false, peer: peer}
     }
     "UNSUB" => {
-      guard fr.tokens.len() >= 2 and fr.tokens.len() <= 3 else {
-        return {state: state, out: b"-ERR 'UNSUB' bad format\r\n", close: true}
-      }
-      let sid = if let Ok(n) = fr.tokens[1].parse_int_decimal() { n } else { 0 }
-      let max_msgs = if fr.tokens.len() == 3 { parse_max_msgs(fr.tokens[2]) } else { 0 }
-      {state: broker.unsub(state, conn_id, sid, max_msgs), out: b"", close: false}
+      return refuse(state, peer, "UNSUB needs a sid and an optional limit") unless count == 2 or count == 3
+      let sid = fr.tokens[1].parse_int_decimal() ?? 0
+      let max_msgs = if count == 3 { frame.parse_size(fr.tokens[2]) } else { 0 }
+      {state: broker.unsub(state, peer.id, sid, max_msgs), out: ok, close: false, peer: peer}
     }
     "PUB" => {
-      guard fr.tokens.len() >= 3 else { return {state: state, out: b"-ERR 'PUB' bad format\r\n", close: true} }
-      {state: state, out: b"", close: false}
+      return refuse(state, peer, "PUB needs a subject, an optional reply and a size") unless count == 3 or count == 4
+      let bad = peer.options.pedantic and ! broker.literal_subject(fr.tokens[1])
+      let warning = if bad { b"-ERR 'Invalid Publish Subject'\r\n" } else { b"" }
+      {state: state, out: bytes.concat([warning, ok]), close: false, peer: peer}
     }
-    "QUIT" => {state: state, out: b"", close: true}
-    else => {state: state, out: bytes.from_text(f"-ERR '{fr.kind}' unknown protocol op\r\n"), close: true}
+    else => refuse(state, peer, "Unknown Protocol Operation")
   }
 }
 
 # Queues one published message for every selected subscription. The state's
 # `delivered` counts messages queued, as nats-server counts them.
-proc deliver(start: Live, subject: Str, reply_to: Str?, payload: Bytes, limits: outbox.Limits, now: Int) -> Live {
-  let route = broker.select_deliveries(start.state, subject)
+proc deliver(start: Live, from: broker.ConnState, fr: frame.Frame, limits: outbox.Limits, now: Int) -> Live {
+  let subject = fr.tokens[1]
+  let reply_to: Str? = if fr.tokens.len() == 4 { fr.tokens[2] } else { null }
+  let route = broker.select_deliveries(start.state, subject, except: if from.options.echo { 0 } else { from.id })
   var delivered = 0
   var live: Live = Live(state: route.state, out: start.out)
   for sub in route.targets {
     for peer in live.state.conns {
       if peer.id == sub.conn_id {
         let before = live.state.conns.len()
-        live = enqueue(live, peer, frame.encode_msg(subject, sub.sid, reply_to, payload), 1, limits, now)
+        live = enqueue(live, peer, frame.encode_msg(subject, sub.sid, reply_to, fr.payload), 1, limits, now)
         if live.state.conns.len() == before { delivered += 1 }
         break
       }
@@ -248,33 +231,42 @@ pure connected(state: broker.BrokerState, conn_id: Int) -> Bool {
 # Handles every complete frame that one peer has sent so far.
 proc read_frames(start: Live, peer: broker.ConnState, data: Bytes, limits: outbox.Limits, now: Int) -> Live {
   var live = start
+  var me = peer
   var rest = bytes.concat([peer.buf, data])
   loop {
     let parsed = frame.parse_frame(rest)
-    return finish_peer(live, peer, now) when parsed is Err(_)
+    if parsed is Err(_) {
+      if parsed is Err(.TooBig) {
+        live = enqueue(live, peer, b"-ERR 'Maximum Payload Violation'\r\n", 0, limits, now)
+      }
+
+      return if connected(live.state, peer.id) { finish_peer(live, peer, now) } else { live }
+    }
+
     let fr = parsed?
     break when fr == null
-    let res = handle_client_frame(live.state, peer.id, fr)
+    let res = handle_client_frame(live.state, me, fr)
+    me = res.peer
     live = {state: res.state, out: live.out}
     if ! res.out.is_empty() { live = enqueue(live, peer, res.out, 0, limits, now) }
     if res.close {
       return if connected(live.state, peer.id) { finish_peer(live, peer, now) } else { live }
     }
 
+    # A peer can overflow its own queue, with its own messages or with replies.
+    return live unless connected(live.state, peer.id)
     if fr.kind == "PUB" {
-      let reply_to: Str? = if fr.tokens.len() == 4 { fr.tokens[2] } else { null }
-      live = deliver(live, fr.tokens[1], reply_to, fr.payload, limits, now)
+      live = deliver(live, me, fr, limits, now)
+      return live unless connected(live.state, peer.id)
     }
 
-    # A peer can overflow its own queue, with its own messages or with PONGs.
-    return live unless connected(live.state, peer.id)
     rest = rest[fr.consumed..]
   }
 
-  if ! rest.is_empty() or ! peer.buf.is_empty() {
+  if ! rest.is_empty() or ! peer.buf.is_empty() or me.options != peer.options or me.connected != peer.connected {
     let updated: List[broker.ConnState] = collect {
       for entry in live.state.conns {
-        if entry.id == peer.id { yield {...entry, buf: rest} } else { yield entry }
+        if entry.id == peer.id { yield {...me, buf: rest} } else { yield entry }
       }
     }
     live = {state: {...live.state, conns: updated}, out: live.out}
@@ -297,7 +289,7 @@ proc poll_conns(start: Live, limits: outbox.Limits) -> Result[Round, Error] {
       Ok(data) => {
         active = true
         let now = time.monotonic()?
-        if data.is_empty() or peer.buf.len() + data.len() > broker.MAX_BUFFER {
+        if data.is_empty() {
           live = finish_peer(live, peer, now)
         } else {
           live = read_frames(live, peer, data, limits, now)
@@ -346,7 +338,13 @@ cli main serve(
     var accepted = false
     if let Ok(conn) = listener.accept(timeout: 0 * 1ms) {
       accepted = true
-      let peer = broker.ConnState(id: live.state.next_conn_id, conn:, buf: b"", connected: false)
+      let peer = broker.ConnState(
+        id: live.state.next_conn_id,
+        conn:,
+        buf: b"",
+        connected: false,
+        options: options.defaults(),
+      )
       let state: broker.BrokerState = {
         ...live.state,
         next_conn_id: live.state.next_conn_id + 1,
