@@ -20,14 +20,27 @@ type Step = {
 
 type Scenario = {actors: List[Int], given: List[Str], steps: List[Step]}
 
-type View = {change: Str, pending: Int, heads: List[Str], lists: Map[List[List[document.ListValue]]]}
+type View = {
+  change: Str,
+  pending: Int,
+  heads: List[Str],
+  lists: Map[List[List[document.ListValue]]],
+  registers: Map[List[document.ListValue]],
+}
 
 pure view(state: change.State, made: Str, pending: Int) -> View {
   let lists: Map[List[List[document.ListValue]]] = {
     key: [element.values for element in document.list_elements(doc)]
     for {key, value: doc} in state.lists
   }
-  {change: made, pending: pending, heads: change.heads(state), lists: lists}
+  let registers: Map[List[document.ListValue]] = {
+    key: [
+      document.ListValue(actor: write.actor, counter: write.counter, value: write.value)
+      for write in document.conflicts(doc) |> sort-by .counter * 256 + .actor
+    ]
+    for {key, value: doc} in state.registers
+  }
+  {change: made, pending: pending, heads: change.heads(state), lists: lists, registers: registers}
 }
 
 pure edit(state: change.State, actor: Int, step: Step) -> Result[change.LocalChange, Error] {
@@ -58,9 +71,10 @@ proc replay(scenario: Scenario) {
     let replica = step.replica
     if step.kind == "offer" {
       # Changes that the replica may refuse. It stays as it was either way.
-      let offered = change.import_changes(states[replica], [made[i] for i in step.changes])
-      if let Ok(state) = offered {
-        print (json.encode(view(state, "accepted", 0))?)
+      let offered = change.import_unordered(states[replica], [made[i] for i in step.changes])
+      if let Ok(delivery) = offered {
+        let answer = if delivery.pending.is_empty() { "accepted" } else { "refused" }
+        print (json.encode(view(delivery.state, answer, delivery.pending.len()))?)
       } else {
         print (json.encode(view(states[replica], "refused", 0))?)
       }
