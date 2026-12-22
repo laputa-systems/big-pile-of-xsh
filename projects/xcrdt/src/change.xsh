@@ -16,6 +16,8 @@ const MAX_STRING_BYTES = 4096
 const MAX_PREDECESSORS = 16
 const MAX_DELIVERY = 4096
 
+const HEX = rx"\A(?:[0-9a-f]{8})+\z"
+
 const COL_OBJ_ACTOR = 1
 const COL_OBJ_COUNTER = 2
 const COL_KEY_ACTOR = 17
@@ -956,28 +958,16 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   )
 }
 
-pure hex_digit_value(byte: Int) -> Result[Int, Error] {
-  if byte >= 48 and byte <= 57 {
-    Ok(byte - 48)
-  } else if byte >= 97 and byte <= 102 {
-    Ok(byte - 87)
-  } else {
-    Err(error.failure("invalid hex digit"))
-  }
-}
-
+# Read lowercase hex of whole four-byte words, which is all this format needs.
 pure hex_bytes(text: Str, byte_count: Int) -> Result[Bytes, Error] {
   return Err(error.failure("invalid hex length")) when text.byte_len() != byte_count * 2
-  let digits: List[Int] = collect {
-    var index = 0
-    while index < byte_count {
-      let high = hex_digit_value(text.byte_at(index * 2) ?? -1)?
-      let low = hex_digit_value(text.byte_at(index * 2 + 1) ?? -1)?
-      yield high * 16 + low
-      index = index + 1
+  return Err(error.failure("invalid hex digit")) unless HEX.matches(text)
+  let words = collect {
+    for word in range(byte_count / 4) {
+      yield bytes.pack_be(f"0x{text.byte_slice(word * 8, 8)}" as Int, 4)?
     }
   }
-  bytes.from_ints(digits)
+  Ok(bytes.concat(words))
 }
 
 pure encode_uleb(value: Int) -> Result[Bytes, Error] {
