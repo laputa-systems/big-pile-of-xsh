@@ -578,9 +578,13 @@ pure write_dict(
   limits: Limits,
 ) -> Result[Bytes, TypedError] {
   let own = type_of(pool, field.desc.type_name)?
+  # An entry is a message of its own when read back.
+  fail .TooDeep(limit: limits.max_depth) when depth >= limits.max_depth and ! entries.is_empty()
   let out: List[Bytes] = collect {
     for {key, value: pair} in entries {
-      fail .TypeMismatch(field: field.desc.name) when key != key_text(pair.key)
+      # A key in another form would stand beside the same key as decoded.
+      let kept = stored_scalar(own.fields[1], pair.key)
+      fail .TypeMismatch(field: field.desc.name) when key != key_text(pair.key) or key != key_text(kept)
       let head = write_scalar(pool, own.fields[1], pair.key)?
       let tail = write_single(pool, own.fields[2], pair.value, depth + 1, limits)?
       yield lift(wire.encode_length_delimited(field.desc.number, bytes.concat([head, tail])))?
@@ -658,14 +662,23 @@ pure field_named(pool: schema.Pool, item: Message, name: Str) -> Result[schema.F
   Ok(own.fields[number])
 }
 
-# The value as its field stores it. Only binary32 loses precision.
+# The value in the form that decoding gives: an unsigned field holds words
+# and a binary32 field the rounded number.
 pure stored_scalar(field: schema.Field, value: message.Value) -> message.Value {
-  if field.desc.kind == .F32 {
-    if let .Real(f) = value {
-      if let Ok(raw) = bytes.pack_float(f, "binary32", "little") {
-        return .Real(bytes.unpack_float(raw, 0, "binary32", "little") ?? f)
+  match value {
+    message.Number(n) => {
+      let is_unsigned = field.desc.kind is (.UInt32 | .UInt64 | .Fixed32 | .Fixed64)
+      return .Unsigned(n.word_shr(32), n.word_and(4294967295)) when is_unsigned and n >= 0
+      return .EnumValue(n) when field.desc.kind == .EnumKind
+    }
+    message.Real(f) => {
+      if field.desc.kind == .F32 {
+        if let Ok(raw) = bytes.pack_float(f, "binary32", "little") {
+          return .Real(bytes.unpack_float(raw, 0, "binary32", "little") ?? f)
+        }
       }
     }
+    else => ()
   }
 
   value
@@ -679,8 +692,18 @@ pure stored(pool: schema.Pool, field: schema.Field, value: Value) -> Result[Valu
       Ok(Items(kept))
     }
     Dict(entries) => {
-      let target = type_of(pool, field.desc.type_name)?.fields[2]
-      Ok(dict([Pair(key: pair.key, value: stored(pool, target, pair.value)?) for pair in entries.values()]))
+      fail .TypeMismatch(field: field.desc.name) when ! field.map
+      let own = type_of(pool, field.desc.type_name)?
+      var kept: Map[Pair] = {}
+      for {key, value: pair} in entries {
+        let item = stored_scalar(own.fields[1], pair.key)
+        let text = key_text(item)
+        # Two forms of one key leave no telling which entry is meant.
+        fail .TypeMismatch(field: field.desc.name) when key != key_text(pair.key) or text in kept
+        kept[text] = Pair(key: item, value: stored(pool, own.fields[2], pair.value)?)
+      }
+
+      Ok(Dict(kept))
     }
     Node(_) => Ok(value)
   }
@@ -688,11 +711,12 @@ pure stored(pool: schema.Pool, field: schema.Field, value: Value) -> Result[Valu
 
 ## Set field `name`, checking its type and range and clearing the rest of
 ## its oneof. Zero removes a field without presence, and so does an empty
-## list or map. A binary32 field keeps the rounded value.
+## list or map. The value is kept in the form that `decode` gives, so an
+## unsigned number becomes `Unsigned` and a binary32 field is rounded.
 export pure with_field(pool: schema.Pool, item: Message, name: Str, value: Value) -> Result[Message, TypedError] {
   let field = field_named(pool, item, name)?
-  let _ = write_field(pool, field, value, 0, DEFAULT_LIMITS)?
   let kept = stored(pool, field, value)?
+  let _ = write_field(pool, field, kept, 0, DEFAULT_LIMITS)?
   let is_absent = match kept {
     Scalar(scalar) => ! field.presence and ! field.required and is_zero(scalar),
     Items(items) => items.is_empty(),
