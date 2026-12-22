@@ -856,9 +856,11 @@ export pure decode_integers(
       let half = if ! signed { 65536 } else if width == 1 { 128 } else { 32768 }
       while i < length {
         if flags[i] {
-          let low = values.byte_at(i * width) ?? 0
-          let word = if width == 1 { low } else { low + (values.byte_at(i * 2 + 1) ?? 0) * 256 }
-          yield if word < half { word } else { word - half * 2 }
+          # Statements, because an if value costs about twice as much here on fefd5975.
+          var word = values.byte_at(i * width) ?? 0
+          if width == 2 { word += (values.byte_at(i * 2 + 1) ?? 0) * 256 }
+          if word >= half { word -= half * 2 }
+          yield word
         } else {
           yield null
         }

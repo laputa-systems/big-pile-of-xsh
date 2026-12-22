@@ -90,6 +90,46 @@ pure inferred(values) {
 - **Repro:** `xarrow-inferred-param-loop.xsh MODE COUNT`, measured as above.
 - **Classification:** performance, medium. Sharing one helper between the four column types raised allocation from 960 MB to 2,430 MB for a 100,000-row decode. xarrow repeats the expression per type instead.
 
+## 9. An `if` or `??` value inside `collect` costs twice the same choice written as statements
+
+```xsh
+for i in range(n) {            # 3,268 instructions per item
+  var word = i
+  if word >= 32768 { word -= 65536 }
+  yield word
+}
+for i in range(n) {            # 6,302
+  let word = if i < 32768 { i } else { i - 65536 }
+  yield word
+}
+```
+
+- **Expected:** the same cost.
+- **Observed:** on `fefd5975`, Linux x86_64, callgrind, 5,000 items minus none: 3,268 against 6,302 instructions per item, and 6,135 when the value is appended to a list without `collect`. `yield data.byte_at(i) ?? 0` costs 5,327, and 2,399 when a `let` binds it first. A `??` inside a `let` has no such cost.
+- **Repro:** `xarrow-if-value-in-collect.xsh MODE COUNT`.
+- **Classification:** performance, medium. In the int16 decoder the statement form saved 12,000 instructions per cell. Lint suggests neither form.
+
+## 10. `==` does not give a list literal the type of its other operand
+
+- **Expected:** with `let names: List[Str?] = ["a", null]`, `assert names == ["a", null]` passes the check, as the annotated `let` does.
+- **Observed:** "expected Str, found Null" and "expected List[Str?], found List[Str]". Binding the literal to an annotated name first works.
+- **Repro:** `xarrow-list-literal-equality.xsh`.
+- **Classification:** inference, low. The same gap as FB-26, which covers `Ok` and `Err`.
+
+## 11. `?` after a call that returns no Result is accepted in `let` and refused in `yield`
+
+- **Expected:** one answer for `bytes.from_text(text)?`, which returns `Bytes`.
+- **Observed:** `let raw = bytes.from_text(text)?` passes `xsht check` and lint and hides that the call cannot fail. `yield bytes.from_text(text)?` in a `collect` typed `List[Bytes]` is "expected Result[Bytes, Error], found Bytes". A user function that returns Int behaves the same in `let`.
+- **Repro:** `xarrow-result-question-in-yield.xsh`.
+- **Classification:** diagnostics, low.
+
+## 12. A subcommand named `stream` gets an error about command arguments
+
+- **Expected:** "`stream` is reserved and cannot be used as a name", as `let stream = 1` reports.
+- **Observed:** `cli main stream(input: Path) {` reports "command args cannot contain call expressions; try `$stream()`".
+- **Repro:** `xarrow-command-named-stream.xsh`.
+- **Classification:** diagnostics, low.
+
 ## Not deficiencies (verified working)
 
 - `bytes.unpack_float` with `binary32`/`binary64` + `little`/`big` decodes correctly (verified against known bit patterns: 1.0 = `0x3ff0000000000000`, 1.5 = `0x3ff8000000000000`).
