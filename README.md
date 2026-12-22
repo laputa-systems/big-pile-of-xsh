@@ -207,7 +207,7 @@ Foreign tools stay outside the production import path.
 
 | Lane | Native tests | Comparison |
 |---|---:|---|
-| [xnats](projects/xnats/PARITY.md) | 54 | Pinned nats-server and nats.go, including delivery limits, queues, request/reply and a stalled subscriber |
+| [xnats](projects/xnats/PARITY.md) | 63 | Pinned nats-server and nats.go, including delivery limits, queues, request/reply, and healthy delivery while one subscriber stalls, resumes or is dropped |
 | [xarrow](projects/xarrow/PARITY.md) | 75 | Seven column types in both directions with PyArrow 26.0.1, including dates, timestamps, nullable sliced streams and a table of up to 100,000 rows, and 21 refused streams |
 | [xgrpc](projects/xgrpc/PARITY.md) | 67 | Typed messages from a protoc descriptor set against Go and pure-Python Protobuf: 89 named cases, 2,200 seeded messages and 600 damaged ones, plus the earlier wire cases. No RPC transport |
 | [xpg](projects/xpg/PARITY.md) | 31 | PostgreSQL 16.16 baseline and pinned 20devel. pgx and XSH run the same 105 steps of prepared statements, typed values, portals and errors with equal transcripts |

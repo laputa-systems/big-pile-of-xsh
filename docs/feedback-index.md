@@ -19,7 +19,7 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-3 | No float pack / float→bits primitive (`unpack_float` only) | xarrow, xgrpc, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | consumed in `867789772` |
 | FB-4 | `UInt` exists. Full unsigned 64-bit wire range exceeds the `Int` result of `parse_uint` | xarrow, xgrpc, xwasm | semantic limitation | medium | — | recorded, unfiled |
 | FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | [XSH #944](https://github.com/laputa-systems/xsh/pull/944) | concat copies consumed in `763c36a8`, mutable storage still open. Slices share storage. xwasm now stores in constant time on a map of eight-byte cells; its [measurements](../projects/xwasm/FEEDBACK.md) say what a byte buffer would have to beat |
-| FB-6 | [Shared listeners work, but socket waits lack multiplexing and resumable writes](../projects/xnats/FEEDBACK.md) | xnats | missing primitive | high | — | recorded, unfiled |
+| FB-6 | [A send that times out says how much it sent only in the text of its message](../projects/xnats/FEEDBACK.md). A documented count, as a field of the timeout or a write-once method, would make resumable writes safe. Waiting on several sockets at once is still missing too | xnats | missing primitive | high | — | open on `fefd5975`. xnats resumes partial sends by reading that text and closes the connection when it does not match |
 | FB-7 | [Internal HTTP/2 client negotiation lacks public streams, trailers and server support](../projects/xgrpc/FEEDBACK.md) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
 | FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | consumed in `7c95adff2` |
@@ -43,7 +43,7 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-27 | [Two record literal shapes lose the expected type](#record-literals-that-lose-the-expected-type): a nested list whose records differ in an optional field, and `{}` for a `Map` field in a spread. The first reports "expected List[Record], found List[Record]" | xcrdt | inference | low | — | open on `fefd5975` |
 | FB-28 | A failed `assert a == b` on two Results prints `left: Result`, `right: Result`. Records, lists and optionals print their content | xical | diagnostics | low | — | open on `fefd5975` |
 | FB-29 | `{name.upper(): 1 for name in names}` is answered with "write `set.from([])`". The fix is `[name.upper()]: 1` | xical | diagnostics | low | — | open on `fefd5975` |
-| FB-30 | [Passing a `Map` or `List` local to a function and then storing into it walks the whole collection on every store](#storing-after-a-call) | xwasm | performance | high | — | open on `fefd5975` |
+| FB-30 | [Passing a `Map` or `List` local to a function and then storing into it walks the whole collection on every store](#storing-after-a-call) | xwasm, xnats | performance | high | — | open on `fefd5975` |
 | FB-31 | A `match` on an enum value tests its arms in order, about 1,430 instructions for each arm passed over. An interpreter loop over 180 opcodes pays for it on every step | xwasm | performance | medium | — | open on `fefd5975` |
 | FB-32 | [Two list shapes pass type checking and fail in `compact.indexed-build`](#lists-the-verifier-refuses): a list literal returned as `Any`, and an empty list field inside a comprehension that a constructor takes | xwasm, XSH tests | bug | medium | — | open on `fefd5975` |
 | FB-33 | `bytes.unpack_signed` costs 15,838 instructions and 13 allocations per number, `Bytes.byte_at` 1,136 and none. A columnar decode spends about 40% of its instructions there. One call that converts a whole buffer would help more than mutable bytes | xarrow | performance | medium | — | open on `fefd5975` |
@@ -336,6 +336,8 @@ pure work(entries: Int, count: Int) -> Int {
 }
 print f"{work(1000, 100)}"
 ```
+
+Building a record has the same cost. `Box(blocks: box.blocks, count: box.count + 1)` walks the unchanged `blocks` list on every step: 30,000 instructions with 10 elements and 1,280,000 with 1,000. The runtime remembers that one shared value matched a parameter's type, but not the shared values inside it, so any new outer value is checked in full.
 
 ## Lists the verifier refuses
 
