@@ -347,6 +347,9 @@ proc cancels(start: pg.PgConn) -> Result[pg.PgConn] {
     assert pg.query(conn, "SELECT pg_sleep(0.002)::text, 'next'")?.result.rows[0][1] == "next"
   }
 
+  # A NUL would let a user name add settings to the startup packet.
+  assert pg.connect("127.0.0.1", conn.port, "xpg\0application_name\0x", "postgres") is Err(pg.PgError.Protocol {..})
+
   # Neither a wrong key nor a cancel without a request has an effect.
   let key = pg.cancel_key(conn)
   pg.cancel({...key, key: key.key - 1})

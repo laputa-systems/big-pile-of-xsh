@@ -282,11 +282,15 @@ export pure framed_message(kind: Str, payload: Bytes) -> Result[Bytes, PgError] 
   bytes.concat([one_byte(first)?, len_bytes, payload])
 }
 
-## Startup message. `settings` holds a name and a value in turn.
+## Startup message. `settings` holds a name and a value in turn. A NUL would
+## end a text early and turn the rest into further settings, so it is refused.
 export pure startup_message(user: Str, database: Str, settings: List[Str] = []) -> Result[Bytes, PgError] {
+  let texts = ["user", user, "database", database, @settings]
+  for text in texts { fail .Protocol("NUL in a startup setting") when "\0" in text }
+
   let parts = collect {
     yield i32_bytes(196608)?
-    for text in ["user", user, "database", database, @settings] { yield @[text_bytes(text)?, zero_byte()?] }
+    for text in texts { yield @[text_bytes(text)?, zero_byte()?] }
 
     yield zero_byte()?
   }

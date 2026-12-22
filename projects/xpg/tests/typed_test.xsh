@@ -264,6 +264,22 @@ test malformed_and_unsupported_arrays_are_rejected {
   }
 }
 
+test an_array_without_null_may_carry_the_null_flag {
+  # The server sends this for ('{7,NULL}'::int4[])[1:1].
+  assert typed.decode_value(1007, words(1, 1, 23, 1, 1, 4, 7)?)? == typed.Array([.Int4(7)])
+}
+
+test startup_text_cannot_hold_a_nul {
+  assert pg.startup_message("u", "d")?.hex() == "0000001b0003000075736572007500646174616261736500640000"
+  for {user, database, settings} in [
+    {user: "u\0options\0x", database: "d", settings: []},
+    {user: "u", database: "d\0", settings: []},
+    {user: "u", database: "d", settings: ["application_name", "a\0b"]},
+  ] {
+    assert pg.startup_message(user, database, settings:) is Err(pg.PgError.Protocol {..})
+  }
+}
+
 test cancel_request_and_key_data {
   assert pg.cancel_message(424242, -2)?.hex() == "0000001004d2162e00067932fffffffe"
   assert pg.parse_backend_key_data(words(7, -2)?)? == pg.KeyData(pid: 7, key: -2)
