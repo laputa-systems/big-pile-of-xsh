@@ -737,3 +737,64 @@ test dropping_a_peer_needs_no_stderr { |ctx|
   let _ = drop_with_stderr(ctx.core_dir, "2>&-")?
   if p"/dev/full".exists() { let _ = drop_with_stderr(ctx.core_dir, "2>/dev/full")? }
 }
+
+type Pair = {client: client.Client, server: TcpConnection}
+
+## A client whose server is this test, so that the test decides what arrives together.
+proc scripted(sent: Bytes) -> Result[Pair, Error] {
+  let listener = net.listen("127.0.0.1", 0)?
+  let conn = net.connect("127.0.0.1", listener.port, timeout: 3 * 1s)?
+  let server = listener.accept(timeout: 3 * 1s)?
+  let _ = server.send(sent, timeout: 3 * 1s)?
+  let _ = listener.close()
+  Ok({client: {conn: conn, buf: b"", next_sid: 1, inbox_n: 1}, server: server})
+}
+
+test ping_keeps_messages_that_arrive_before_pong {
+  let pair = scripted(
+    b"+OK\r\nMSG a 1 1\r\nx\r\nINFO {\"a\": 1, \"b\": 2}\r\nMSG a 1 r 1\r\ny\r\nPONG\r\nMSG a 1 1\r\nz\r\n",
+  )?
+  let ready = client.ping(pair.client)?
+  let got = read_messages(ready, 3)?
+  assert got.payloads == [b"x", b"y", b"z"]
+  let _ = expect_quiet(got.client)?
+  let _ = client.close(got.client)
+  let _ = pair.server.close()
+}
+
+test next_msg_passes_over_a_buffered_pong {
+  let pair = scripted(b"MSG a 1 1\r\nx\r\nPONG\r\nPONG\r\nPING\r\nMSG a 1 1\r\ny\r\n")?
+  let got = read_messages(pair.client, 2)?
+  assert got.payloads == [b"x", b"y"]
+  assert pair.server.recv(64, timeout: 3 * 1s)? == b"PONG\r\n"
+  let _ = client.close(got.client)
+  let _ = pair.server.close()
+}
+
+test client_reports_a_server_error {
+  let pair = scripted(b"-ERR 'Permissions Violation for Publish with Reply of \"_R_.b\" and more words'\r\nPONG\r\n")?
+  match client.ping(pair.client) {
+    Ok(_) => test.fail("the server error was passed over")
+    Err(failure) => assert failure.message.starts_with("server error: 'Permissions Violation")
+  }
+
+  let _ = client.close(pair.client)
+  let _ = pair.server.close()
+}
+
+test ping_keeps_a_bounded_amount { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let sub = connect_sub(srv.port, "a", null)?
+  let payload = b"z".repeat(1048576)?
+  for _ in range(8) {
+    let _ = client.publish(sub.client, "a", null, payload)?
+  }
+
+  match client.ping(sub.client) {
+    Ok(_) => test.fail("more than the limit was kept")
+    Err(failure) => assert failure.message == "too many messages before PONG"
+  }
+
+  let _ = client.close(sub.client)
+  let _ = srv.handle.cancel()
+}
