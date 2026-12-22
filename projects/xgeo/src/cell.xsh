@@ -4,7 +4,8 @@
 # Copyright 2016-2023, 2026 Uber Technologies, Inc. Apache-2.0, see LICENSE-H3 and NOTICE-H3.
 use geo
 
-## Invalid cell index, components, coordinate, resolution, child position, grid distance or result size.
+## Why a cell, coordinate or grid operation was refused. `Undefined` and `PentagonDistortion` mark
+## valid cells between which H3 defines no distance or path.
 export enum CellError {
     Invalid,
     UnsupportedResolution,
@@ -13,6 +14,11 @@ export enum CellError {
     InvalidPosition,
     InvalidDistance,
     TooManyCells,
+    Undefined,
+    PentagonDistortion,
+    DuplicateCell,
+    InvalidPolygon,
+    TooMuchWork,
 }
 
 ## Decoded resolution, base cell and active digits.
@@ -403,6 +409,9 @@ const FACE_NEIGHBORS = [
   [14, 0, 2, 2, 3],
 ]
 
+# The twelve pentagons among the base cells.
+const PENTAGON_BASES = [4, 14, 24, 38, 49, 58, 63, 72, 83, 97, 107, 117]
+
 # Pentagon base cell and its two clockwise-offset faces, derived from
 # baseCellData cwOffsetPent. The polar pentagons 4 and 117 have none.
 const PENTAGON_CW_OFFSETS = [
@@ -427,7 +436,17 @@ const DIGIT_ROTATE_CW = [0, 3, 6, 2, 5, 1, 4]
 const VERTICES_CLASS_II = [[2, 1, 0], [1, 2, 0], [0, 2, 1], [0, 1, 2], [1, 0, 2], [2, 0, 1]]
 const VERTICES_CLASS_III = [[5, 4, 0], [1, 5, 0], [0, 5, 4], [0, 1, 5], [4, 0, 5], [5, 0, 1]]
 
-type Ijk = {i: Int, j: Int, k: Int}
+## Hexagon grid coordinates on three axes 120 degrees apart, nonnegative once normalized.
+export type Ijk = {i: Int, j: Int, k: Int}
+
+## Digits from an address up to its base cell, and the base cell's own address.
+export type Ascent = {digits: List[Int], base: Ijk}
+
+# Each digit's step on the i and j axes when k is taken off both, and the digit for a step at
+# 3 * i + j + 4. Two axes need no normalizing between resolutions.
+const DIGIT_I = [0, -1, 0, -1, 1, 0, 1]
+const DIGIT_J = [0, -1, 1, 0, 0, -1, 1]
+const STEP_DIGITS = [1, 3, 7, 5, 0, 2, 7, 4, 6]
 
 type FaceIjk = {face: Int, c: Ijk}
 
@@ -464,7 +483,8 @@ pure trunc_nonneg(value: Float) -> Int {
   value.floor() ?? 0
 }
 
-pure ijk_normalize(i0: Int, j0: Int, k0: Int) -> Ijk {
+## The equal address whose smallest coordinate is zero.
+export pure ijk_normalize(i0: Int, j0: Int, k0: Int) -> Ijk {
   var i = i0
   var j = j0
   var k = k0
@@ -508,12 +528,9 @@ pure ijk_rotate_ccw(c: Ijk) -> Ijk {
   ijk_normalize(c.i + c.k, c.i + c.j, c.j + c.k)
 }
 
-pure ijk_rotate_cw(c: Ijk) -> Ijk {
+## Rotate an address 60 degrees clockwise about the origin.
+export pure ijk_rotate_cw(c: Ijk) -> Ijk {
   ijk_normalize(c.i + c.j, c.j + c.k, c.i + c.k)
-}
-
-pure down_ap7(c: Ijk) -> Ijk {
-  ijk_normalize(3 * c.i + c.j, 3 * c.j + c.k, c.i + 3 * c.k)
 }
 
 pure down_ap7r(c: Ijk) -> Ijk {
@@ -536,26 +553,73 @@ pure round_div7(n: Int) -> Int {
   -((7 - 2 * n) / 14)
 }
 
-pure up_ap7(c: Ijk) -> Ijk {
-  let i = c.i - c.k
-  let j = c.j - c.k
-  ijk_normalize(round_div7(3 * i - j), round_div7(i + 2 * j), 0)
-}
-
 pure up_ap7r(c: Ijk) -> Ijk {
   let i = c.i - c.k
   let j = c.j - c.k
   ijk_normalize(round_div7(2 * i + j), round_div7(3 * j - i), 0)
 }
 
-pure ijk_neighbor(c: Ijk, digit: Int) -> Ijk {
+## The address one step away in a direction from 1 through 6.
+export pure ijk_neighbor(c: Ijk, digit: Int) -> Ijk {
   return c when digit <= 0 or digit >= 7
   ijk_normalize(c.i + digit / 4, c.j + digit / 2 % 2, c.k + digit % 2)
 }
 
-pure unit_ijk_to_digit(c: Ijk) -> Int {
+## The direction of a unit address, or 7 when it is farther than one step.
+export pure unit_ijk_to_digit(c: Ijk) -> Int {
   return 7 when c.i > 1 or c.j > 1 or c.k > 1
   c.i * 4 + c.j * 2 + c.k
+}
+
+## Follow digits down from a base cell address, one resolution for each digit.
+export pure descend(start: Ijk, digits: List[Int]) -> Ijk {
+  var i = start.i - start.k
+  var j = start.j - start.k
+  var class_iii = true
+  for digit in digits {
+    let last = i
+    if class_iii {
+      i = 2 * i + j + DIGIT_I[digit]
+      j = 3 * j - last + DIGIT_J[digit]
+    } else {
+      i = 3 * i - j + DIGIT_I[digit]
+      j = last + 2 * j + DIGIT_J[digit]
+    }
+
+    class_iii = ! class_iii
+  }
+
+  ijk_normalize(i, j, 0)
+}
+
+## Find the digits that lead from a base cell address down to an address at a resolution.
+export pure ascend(start: Ijk, resolution: Int) -> Ascent {
+  var i = start.i - start.k
+  var j = start.j - start.k
+  var digits = [0 for _ in range(resolution)]
+  for step in range(resolution) {
+    let r = resolution - 1 - step
+    # The step from the center of the coarser cell gives the digit.
+    var di = i
+    var dj = j
+    if r % 2 == 0 {
+      let coarse_i = round_div7(3 * i - j)
+      j = round_div7(i + 2 * j)
+      i = coarse_i
+      di -= 2 * i + j
+      dj -= 3 * j - i
+    } else {
+      let coarse_i = round_div7(2 * i + j)
+      j = round_div7(3 * j - i)
+      i = coarse_i
+      di -= 3 * i - j
+      dj -= i + 2 * j
+    }
+
+    digits[r] = STEP_DIGITS[3 * di + dj + 4]
+  }
+
+  Ascent(digits:, base: ijk_normalize(i, j, 0))
 }
 
 pure pow7(n: Int) -> Int {
@@ -644,7 +708,7 @@ pure hex2d_to_ijk(vx: Float, vy: Float) -> Ijk {
 
 ## Whether a base cell is a pentagon.
 export pure pentagon_base(base: Int) -> Bool {
-  base in [4, 14, 24, 38, 49, 58, 63, 72, 83, 97, 107, 117]
+  base in PENTAGON_BASES
 }
 
 ## Whether a pentagon base cell is entered clockwise from a face.
@@ -661,7 +725,8 @@ export pure home_face(base: Int) -> Int {
   BASE_CELL_HOME[base] / 27
 }
 
-pure leading_digit(digits: List[Int]) -> Int {
+## The first nonzero digit, or 0.
+export pure leading_digit(digits: List[Int]) -> Int {
   for digit in digits {
     return digit when digit != 0
   }
@@ -791,8 +856,8 @@ pure azimuth_rads(p1: Vec3, p: Vec3) -> Float {
 pure closest_face(p: Vec3) -> FaceIjkDistance {
   var face = 0
   var sqd = 5.0
-  for candidate in range(20) {
-    let center = FACE_CENTERS[candidate]
+  var candidate = 0
+  for center in FACE_CENTERS {
     let dx = p.x - center[0]
     let dy = p.y - center[1]
     let dz = p.z - center[2]
@@ -801,6 +866,8 @@ pure closest_face(p: Vec3) -> FaceIjkDistance {
       face = candidate
       sqd = distance_sq
     }
+
+    candidate += 1
   }
 
   FaceIjkDistance(face:, sqd:)
@@ -826,23 +893,9 @@ pure vec3_to_face_ijk(p: Vec3, res: Int) -> FaceIjk {
 }
 
 pure face_ijk_to_cell(f: FaceIjk, res: Int) -> Result[Cell, CellError] {
-  var cur = f.c
-  var digits = [0 for _ in range(res)]
-  for step in range(res) {
-    let r = res - 1 - step
-    let last = cur
-    var center = cur
-    if (r + 1) % 2 == 1 {
-      cur = up_ap7(cur)
-      center = down_ap7(cur)
-    } else {
-      cur = up_ap7r(cur)
-      center = down_ap7r(cur)
-    }
-
-    digits[r] = unit_ijk_to_digit(ijk_normalize(last.i - center.i, last.j - center.j, last.k - center.k))
-  }
-
+  let ascent = ascend(f.c, res)
+  let cur = ascent.base
+  var digits = ascent.digits
   return Err(Invalid) when cur.i > 2 or cur.j > 2 or cur.k > 2
   let row = f.face * 3 + cur.i
   let col = cur.j * 3 + cur.k
@@ -907,22 +960,13 @@ pure cell_to_face_ijk(c: Cell) -> FaceIjk {
 
   let home = BASE_CELL_HOME[c.base]
   let face = home / 27
-  var cur = Ijk(i: home % 27 / 9, j: home / 3 % 3, k: home % 3)
+  let start = Ijk(i: home % 27 / 9, j: home / 3 % 3, k: home % 3)
   var overage_possible = true
-  if ! pentagon and (res == 0 or (cur.i == 0 and cur.j == 0 and cur.k == 0)) {
+  if ! pentagon and (res == 0 or (start.i == 0 and start.j == 0 and start.k == 0)) {
     overage_possible = false
   }
 
-  for r in range(res) {
-    if (r + 1) % 2 == 1 {
-      cur = down_ap7(cur)
-    } else {
-      cur = down_ap7r(cur)
-    }
-
-    cur = ijk_neighbor(cur, digits[r])
-  }
-
+  var cur = descend(start, digits)
   return FaceIjk(face:, c: cur) when ! overage_possible
   let original = cur
   var adjusted_res = res

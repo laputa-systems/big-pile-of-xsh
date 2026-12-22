@@ -7,9 +7,8 @@ pure reason(error: cell.CellError) -> Str {
     cell.UnsupportedResolution => "resolution"
     cell.ResolutionMismatch => "mismatch"
     cell.InvalidPosition => "position"
-    cell.InvalidDistance => "distance"
     cell.TooManyCells => "limit"
-    cell.InvalidLatLng => "latlng"
+    else => "unexpected"
   }
 }
 

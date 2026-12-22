@@ -8,16 +8,18 @@ use cell
 export const MAX_CHILDREN = 1000000
 
 const MAX_RESOLUTION = 15
-const RESOLUTION_STEP = 4503599627370496
 
-# The resolution field, read without validating the rest of the index, because H3
-# reports a bad resolution argument before it looks at the cell.
-pure resolution_bits(id: Int) -> Int {
+## One in the resolution field.
+export const RESOLUTION_STEP = 4503599627370496
+
+## The resolution field, read without validating the rest of the index, because H3
+## reports a bad resolution argument before it looks at the cell.
+export pure resolution_bits(id: Int) -> Int {
   id.word_shr(52).word_and(15)
 }
 
-# A one in the digit position of `resolution`. Every finer digit is below it.
-pure digit_place(resolution: Int) -> Int {
+## A one in the digit position of `resolution`. Every finer digit is below it.
+export pure digit_place(resolution: Int) -> Int {
   1.word_shl(3 * (MAX_RESOLUTION - resolution))
 }
 
