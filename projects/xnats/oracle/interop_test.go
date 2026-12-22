@@ -232,7 +232,9 @@ func checkBlockedReader(t *testing.T, c *nats.Conn, port int) {
  slow, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
  if err != nil { t.Fatal(err) }
  defer slow.Close()
- if err := slow.(*net.TCPConn).SetReadBuffer(4096); err != nil { t.Fatal(err) }
+ // Small enough to stall the broker within 96 messages, and larger than a loopback segment:
+ // below that, Linux trickles out the bytes queued before the disconnect for many seconds.
+ if err := slow.(*net.TCPConn).SetReadBuffer(256*1024); err != nil { t.Fatal(err) }
  if err := slow.SetDeadline(time.Now().Add(12*time.Second)); err != nil { t.Fatal(err) }
  reader := bufio.NewReader(slow)
  if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "INFO ") {

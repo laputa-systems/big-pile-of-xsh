@@ -85,6 +85,10 @@ xsh reference/resolutions.xsh centers "$TMPDIR/cells" > "$TMPDIR/centers"
 
 The native run took 5.6 s of CPU for the 27,152 encodes and 4.4 s for the 39,409 centers on a loaded 32-thread host (about 4,900 and 9,000 conversions per second including startup), with 28 MB and 33 MB peak RSS. Decoding is unchanged by the extension. Five interleaved base/new pairs of the 103,168-ID decode workload (`reference/inspect.xsh` with `cell.xsh` at `b838496` against this change, load average 2.2 to 2.4, outputs identical to the C reference) measured median CPU of 0.97 s and 0.99 s, with pair ratios of 1.04, 0.98, 0.97, 0.99 and 0.99, so no change beyond noise. Median peak RSS rose from 36.1 to 37.8 MB for the larger module, and the 3,968-ID run from 25.8 to 27.0 MB at 0.04 s of CPU either way. The existing resolution-0 comparisons (225 and 65,160 points, 122 centers, 3,968 decode IDs) still match unchanged, and the base-cell center worst difference fell from 4.4e-16 rad to 0 after the vector normalization copied H3's reciprocal multiply.
 
+### The reference libm
+
+Points on a cell edge follow the last bit of `acos` and `atan`, so the reference has to use the same libm as the runtime. The Linux XSH release links a musl libm. Against H3 built with `musl-gcc` 1.2.4 on an x86_64 Ubuntu host, all 27,152 comparisons and both resolution-0 corpora match. Against the same source built with glibc 2.39, 27,136 match. The other 16 are points on icosahedron edges, 5 at resolution 0, 4 each at 4 and 6, and 3 at 8, where the glibc build picks the neighbouring cell. `dev/oracle` therefore builds H3 with `musl-gcc` on Linux, and nothing is excused.
+
 ## Runtime benchmark
 
 From the repository root run `dev/bench` for five process samples each at

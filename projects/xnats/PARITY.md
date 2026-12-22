@@ -31,7 +31,7 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 Notes:
 
 - `TestOfficialClient` in [interop_test.go](oracle/interop_test.go) ran against nats.go commit
-  `c1987b6bbd3945da51644f0e176c154b605d4bad`, Go 1.27.5 darwin/arm64,
+  `c1987b6bbd3945da51644f0e176c154b605d4bad`, Go 1.27.5 darwin/arm64 and linux/amd64,
   with offline module resolution and the dependency checksums in `oracle/go.sum`.
   From `oracle`, run `GOPROXY=off go test -v` with the admitted `xsh` in PATH.
   It covers handshake, binary publish, ordinary subscription and one queue
@@ -43,8 +43,10 @@ Notes:
   official client's `AutoUnsubscribe` for fresh, already-delivered, repeated
   replacement, below-delivered immediate and queue-group limits, verifying both
   the permitted deliveries and that no extra MSG frames arrive after cleanup.
-  The blocked-reader probe uses a 4 KiB receive buffer and stops reading after
-  PONG. The healthy subscriber received 96 ordered 128 KiB payloads while the
+  The blocked-reader probe uses a 256 KiB receive buffer and stops reading after
+  PONG. With the earlier 4 KiB buffer the check could not pass on Linux: the
+  broker disconnected after two seconds, but the kernel sent the bytes it had
+  queued at about 40 KB/s, past the test's deadline. The healthy subscriber received 96 ordered 128 KiB payloads while the
   stalled connection closed after a partial stream. A send timeout may have
   written a prefix, so the broker drops that connection and its subscriptions
   without retrying. The synchronous loop can still pause for two seconds per
