@@ -1,0 +1,285 @@
+##! Errors leave a connection in step with the server or closed.
+##!
+##! `replay_server.xsh` plays the server side, so these tests fix the exact
+##! order of replies. `typed_check.xsh` asks the pinned server for the same
+##! cases where it can produce them.
+
+use src.pg
+
+use src.typed
+
+type Step = {after: Str, send: Str}
+
+type TestCtx = {core_dir: Path, file: Path, name: Str, temp_root: Path, xsh_bin: Path}
+
+type Backend = {child: ProcessHandle, dir: Path, conn: pg.PgConn}
+
+const NOT_UTF8 = b"SERROR\0VERROR\0C22P02\0Mbad \xe9\0\0"
+
+pure message(kind: Str, body = b"") -> Result[Bytes, pg.PgError] {
+  pg.framed_message(kind, body)
+}
+
+pure step(after: Str, frames: List[Bytes]) -> Step {
+  Step(after:, send: bytes.concat(frames).base64())
+}
+
+# RowDescription of one column n.
+pure described(format: Int, oid = 23) -> Result[Bytes, pg.PgError] {
+  message(
+    "T",
+    bytes.concat([b"\0\x01n\0", b"\0\0\0\0\0\0", pg.i32_bytes(oid)?, b"\0\x04\xff\xff\xff\xff", pg.i16_bytes(format)?]),
+  )
+}
+
+pure row(data: Bytes) -> Result[Bytes, pg.PgError] {
+  message("D", bytes.concat([b"\0\x01", pg.i32_bytes(data.len())?, data]))
+}
+
+pure server_error(severity: Str) -> Result[Bytes, pg.PgError] {
+  message("E", pg.text_bytes(f"S{severity}\0V{severity}\0C55000\0Mrefused\0\0")?)
+}
+
+pure ready() -> Result[Bytes, pg.PgError] {
+  message("Z", b"I")
+}
+
+# Replies to one simple query and to one execute that return the number.
+pure simple(number: Str) -> Result[Step, pg.PgError] {
+  step("Q", [described(0)?, row(pg.text_bytes(number)?)?, message("C", b"SELECT 1\0")?, ready()?])
+}
+
+pure executed(number: Int) -> Result[Step, pg.PgError] {
+  step(
+    "S",
+    [
+      message("2")?,
+      described(1)?,
+      row(pg.i32_bytes(number)?)?,
+      message("C", b"SELECT 1\0")?,
+      ready()?,
+    ],
+  )
+}
+
+proc replay(ctx: TestCtx, steps: List[Step], name = "one") -> Result[Backend] {
+  let dir = ctx.temp_root / fp"{name}"
+  dir.mkdir()
+  let greeting = step("", [message("R", b"\0\0\0\0")?, ready()?])
+  (dir / p"script.json").write(json.encode([greeting, @steps])?)
+  let child = spawn run ${ctx.xsh_bin} ${ctx.core_dir / p"tests/replay_server.xsh"} ${dir} ?
+  let port_file = dir / p"port.txt"
+  for _ in range(500) {
+    break when port_file.exists() and port_file.read_text()?.ends_with("\n")
+
+    time.sleep(10ms)
+  }
+
+  let port = port_file.read_text()?.trim() as Int
+  Ok(Backend(child:, dir:, conn: pg.connect("127.0.0.1", port, "xpg", "db")?))
+}
+
+# What the server read, once the client has closed the connection.
+proc seen(backend: Backend) -> Result[List[Str]] {
+  let _ = pg.close(backend.conn)
+  let done = wait backend.child?
+  assert done.ok
+  (backend.dir / p"seen.txt").read_text()?.split("\n")
+}
+
+const ONE = typed.Statement(name: "one", param_types: [], columns: [])
+
+proc ask(conn: pg.PgConn) -> Result[List[List[typed.PgValue]], pg.PgError] {
+  typed.execute(conn, ONE, [], 10)?.rows
+}
+
+proc protocol_error(result: Result[Any, pg.PgError], expected: Str) {
+  if let Err(pg.PgError.Protocol {message: found}) = result {
+    assert found == expected
+  } else {
+    test.fail(f"expected the refusal {expected}")
+  }
+}
+
+# The next answers belong to the next questions.
+proc assert_in_step(conn: pg.PgConn) {
+  assert ask(conn)? == [[typed.Int4(1)]]
+  assert ask(conn)? == [[typed.Int4(2)]]
+}
+
+test connect_asks_for_utf8 { |ctx|
+  let backend = replay(ctx, [])?
+  let startup = b"\0\x03\0\0user\0xpg\0database\0db\0client_encoding\0UTF8\0\0"
+  assert seen(backend)? == ["startup " + startup.hex(), "X"]
+}
+
+test copy_in_that_fails_at_once_answers_every_sync { |ctx|
+  let backend = replay(
+    ctx,
+    [
+      step(
+        "S",
+        [
+          message("2")?,
+          message("n")?,
+          message("G", b"\0\0\0")?,
+          server_error("ERROR")?,
+          ready()?,
+        ],
+      ),
+      step("S", [ready()?]),
+      step("S", [message("3")?, ready()?]),
+      executed(1)?,
+      executed(2)?,
+    ],
+  )?
+  protocol_error(typed.execute(backend.conn, ONE, [], 10), "COPY is not supported")
+  assert_in_step(backend.conn)
+  assert seen(backend)?[1..9] == ["B", "D", "E", "S", "f", "S", "C", "S"]
+}
+
+test copy_in_that_waits_ignores_the_first_sync { |ctx|
+  let backend = replay(
+    ctx,
+    [
+      step("S", [message("2")?, message("n")?, message("G", b"\0\0\0")?]),
+      step("S", [server_error("ERROR")?, ready()?]),
+      step("S", [message("3")?, ready()?]),
+      executed(1)?,
+      executed(2)?,
+    ],
+  )?
+  protocol_error(pg.query_params(backend.conn, "COPY t FROM STDIN", [], 10), "COPY is not supported")
+  assert_in_step(backend.conn)
+  let _ = seen(backend)?
+}
+
+test copy_through_simple_query_is_drained { |ctx|
+  let backend = replay(
+    ctx,
+    [
+      step("Q", [message("G", b"\0\0\0")?]),
+      step("f", [server_error("ERROR")?, ready()?]),
+      simple("1")?,
+      step("Q", [message("G", b"\0\0\0")?, server_error("ERROR")?, ready()?]),
+      simple("2")?,
+      step(
+        "Q",
+        [
+          message("H", b"\0\0\0")?,
+          message("d", b"1\n")?,
+          message("c")?,
+          message("C", b"COPY 1\0")?,
+          ready()?,
+        ],
+      ),
+      simple("3")?,
+    ],
+  )?
+  for answer in ["1", "2", "3"] {
+    protocol_error(pg.query(backend.conn, "COPY"), "COPY is not supported")
+    assert pg.query(backend.conn, "SELECT")?.result.rows[0][0] == answer
+  }
+
+  assert seen(backend)?[1..] == ["Q", "f", "Q", "Q", "f", "Q", "Q", "Q", "X"]
+}
+
+test copy_out_is_refused_by_name { |ctx|
+  let copied = step(
+    "S",
+    [
+      message("2")?,
+      message("n")?,
+      message("H", b"\0\0\0")?,
+      message("d", b"1\n")?,
+      message("c")?,
+      message("C", b"COPY 1\0")?,
+      ready()?,
+    ],
+  )
+  let backend = replay(ctx, [copied, copied, executed(1)?, executed(2)?])?
+  protocol_error(typed.execute(backend.conn, ONE, [], 10), "COPY is not supported")
+  protocol_error(pg.query_params(backend.conn, "COPY", [], 10), "COPY is not supported")
+  assert_in_step(backend.conn)
+  let _ = seen(backend)?
+}
+
+test errors_that_do_not_parse_are_drained { |ctx|
+  let latin = [message("E", NOT_UTF8)?, ready()?]
+  let backend = replay(
+    ctx,
+    [
+      step("S", latin),
+      step("Q", latin),
+      step("S", latin),
+      step("S", [message("E", b"SERR")?, ready()?]),
+      executed(1)?,
+      executed(2)?,
+    ],
+  )?
+  let conn = backend.conn
+  for failure in [
+    if let Err(e) = ask(conn) { e } else { fail "expected an error" },
+    if let Err(e) = pg.query(conn, "SELECT") { e } else { fail "expected an error" },
+    if let Err(e) = pg.query_params(conn, "SELECT", [], 1) { e } else { fail "expected an error" },
+  ] {
+    if let pg.PgError.Server {code, message: found, ..} = failure {
+      assert code == "22P02"
+      assert found == "bad �"
+    } else {
+      test.fail("expected a server error")
+    }
+  }
+
+  protocol_error(ask(conn), "unterminated cstr")
+  assert_in_step(conn)
+  let _ = seen(backend)?
+}
+
+test a_lost_place_closes_the_connection { |ctx|
+  let too_long = b"D\x01\x03fh"
+  for i, frames in [
+    [message("H", b"\0\0\0")?, too_long],
+    [message("w")?, ready()?],
+    [message("Z", b"?")?],
+    [message("D")?, b"D\0\0\0\x03"],
+  ] {
+    let backend = replay(ctx, [step("S", frames), executed(1)?], name: f"{i}")?
+    assert ask(backend.conn) is Err(pg.PgError.Closed {..}), f"case {i}"
+    assert ask(backend.conn) is Err(_), f"case {i}"
+    assert pg.query(backend.conn, "SELECT") is Err(_), f"case {i}"
+    assert pg.close(backend.conn) is Err(pg.PgError.Closed {..}), f"case {i}"
+    let _ = wait backend.child
+  }
+}
+
+test a_fatal_error_closes_the_connection { |ctx|
+  let backend = replay(ctx, [step("S", [server_error("FATAL")?]), executed(1)?])?
+  if let Err(pg.PgError.Server {severity, code, ..}) = ask(backend.conn) {
+    assert [severity, code] == ["FATAL", "55000"]
+  } else {
+    test.fail("expected a server error")
+  }
+
+  assert ask(backend.conn) is Err(_)
+  assert typed.refresh(backend.conn) is Err(_)
+  let _ = wait backend.child
+}
+
+test suspension_needs_the_requested_rows { |ctx|
+  let suspended = step(
+    "S",
+    [
+      message("2")?,
+      described(1)?,
+      row(pg.i32_bytes(7)?)?,
+      message("s")?,
+      ready()?,
+    ],
+  )
+  let backend = replay(ctx, [suspended, suspended, executed(1)?, executed(2)?])?
+  assert typed.execute(backend.conn, ONE, [], 1)?.suspended
+  protocol_error(typed.execute(backend.conn, ONE, [], 2), "invalid suspension")
+  assert_in_step(backend.conn)
+  let _ = seen(backend)?
+}
