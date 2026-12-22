@@ -8,11 +8,14 @@ use src.pg
 
 use src.typed
 
-type Step = {after: Str, send: Str}
+type Step = {after: Str, send: Str, split: Int}
 
 type TestCtx = {core_dir: Path, file: Path, name: Str, temp_root: Path, xsh_bin: Path}
 
 type Backend = {child: ProcessHandle, dir: Path, conn: pg.PgConn}
+
+# Process 7 with the key 9.
+const KEY = b"\0\0\0\x07\0\0\0\t"
 
 const NOT_UTF8 = b"SERROR\0VERROR\0C22P02\0Mbad \xe9\0\0"
 
@@ -20,8 +23,8 @@ pure message(kind: Str, body = b"") -> Result[Bytes, pg.PgError] {
   pg.framed_message(kind, body)
 }
 
-pure step(after: Str, frames: List[Bytes]) -> Step {
-  Step(after:, send: bytes.concat(frames).base64())
+pure step(after: Str, frames: List[Bytes], split = 0) -> Step {
+  Step(after:, send: bytes.concat(frames).base64(), split:)
 }
 
 # RowDescription of one column n.
@@ -65,7 +68,7 @@ pure executed(number: Int) -> Result[Step, pg.PgError] {
 proc replay(ctx: TestCtx, steps: List[Step], name = "one") -> Result[Backend] {
   let dir = ctx.temp_root / fp"{name}"
   dir.mkdir()
-  let greeting = step("", [message("R", b"\0\0\0\0")?, ready()?])
+  let greeting = step("", [message("R", b"\0\0\0\0")?, message("K", KEY)?, ready()?])
   (dir / p"script.json").write(json.encode([greeting, @steps])?)
   let child = spawn run ${ctx.xsh_bin} ${ctx.core_dir / p"tests/replay_server.xsh"} ${dir} ?
   let port_file = dir / p"port.txt"
@@ -314,5 +317,40 @@ test a_portal_bound_again_is_refused { |ctx|
   assert typed.fetch(backend.conn, portal, 1)?.rows == [[typed.Int4(7)]]
   protocol_error(typed.fetch(backend.conn, portal, 1), "portal p was bound again with other columns")
   assert_in_step(backend.conn)
+  let _ = seen(backend)?
+}
+
+# The whole reply waits at the client, so a read never has to wait. The
+# server takes a cancel only after it, and the call ends without that.
+test a_reply_that_keeps_coming_does_not_hold_back_the_cancel { |ctx|
+  let rows = row(b"1234567").repeat(5000)?
+  let backend = replay(
+    ctx,
+    [
+      step("Q", [described(0)?, rows, message("C", b"SELECT 5000\0")?, ready()?]),
+      step("cancel", []),
+      simple("2")?,
+    ],
+  )?
+  assert pg.query(backend.conn, "SELECT", cancel_after: 20ms)?.result.rows.len() == 5000
+  assert pg.query(backend.conn, "SELECT", cancel_after: 30s)?.result.rows[0][0] == "2"
+  let request = pg.cancel_message(7, 9)?.hex()
+  assert seen(backend)?[1..] == ["Q", f"cancel {request}", "Q", "X"]
+}
+
+test a_message_header_may_arrive_in_two_parts { |ctx|
+  let reply = [described(0)?, row(b"1")?, message("C", b"SELECT 1\0")?, ready()?]
+  let backend = replay(
+    ctx,
+    [
+      step("Q", reply, split: i / 2 + 1)
+      for i in range(12)
+    ],
+  )?
+  for _ in range(6) {
+    assert pg.query(backend.conn, "SELECT", cancel_after: 30s)?.result.rows[0][0] == "1"
+    assert pg.query(backend.conn, "SELECT")?.result.rows[0][0] == "1"
+  }
+
   let _ = seen(backend)?
 }

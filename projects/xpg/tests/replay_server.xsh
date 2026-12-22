@@ -4,10 +4,12 @@
 ##! Usage: xsh replay_server.xsh DIR
 ##! DIR/script.json is a list of steps. A step reads client messages until
 ##! one of the kind `after` arrived (empty: the startup packet), then sends
-##! `send` (base64). Then the server reads to the end of the connection. It
+##! `send` (base64), with a pause after the first `split` bytes if that is not 0.
+##! A step with `after` "cancel" takes a second connection instead, reads one
+##! CancelRequest and closes it. Then the server reads to the end of the connection. It
 ##! writes its port to DIR/port.txt and, if no step was left over, what it read to DIR/seen.txt.
 
-type Step = {after: Str, send: Str}
+type Step = {after: Str, send: Str, split: Int}
 
 proc exactly(conn: TcpConnection, want: Int) -> Result[Bytes] {
   var got = b""
@@ -35,13 +37,26 @@ proc main(...argv: List[Str]) {
   let conn = listener.accept()?
   let seen = collect {
     for step in steps {
+      if step.after == "cancel" {
+        let second = listener.accept(timeout: 5s) ?? { |_| return }
+        yield "cancel " + exactly(second, 16)?.hex()
+        second.close()
+        continue
+      }
+
       loop {
         let kind = message(conn, step.after != "") ?? { |_| return }
         yield kind
         break when kind == step.after or step.after == ""
       }
 
-      conn.send(step.send.base64_decode()?)
+      let data = step.send.base64_decode()?
+      if step.split > 0 {
+        conn.send(data[..step.split])
+        time.sleep(30ms)
+      }
+
+      conn.send(data[step.split..])
     }
 
     while let Ok(kind) = message(conn, true) { yield kind }

@@ -159,7 +159,10 @@ must belong to the next questions, except where the connection has ended.
 `tests/replay_test.xsh` plays canned replies for cases that the server does not
 give on request: error text that is not UTF-8, an error body that does not
 parse, an unknown message, a bad length or status, a FATAL error, a column in
-text format and a suspension before the row limit.
+text format, a suspension before the row limit, a message header in two parts,
+rows without RowDescription or CommandComplete, and a cancel that comes due while
+the reply keeps coming. `typed_check.xsh` cancels a 40 MB
+reply of the pinned server while its rows arrive.
 
 ## State after an error
 

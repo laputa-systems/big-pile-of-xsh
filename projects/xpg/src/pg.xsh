@@ -656,7 +656,8 @@ type Reply = {conn: PgConn, messages: List[WireMessage], failure: PgError?}
 ##
 ## With `cancel_after`, a request that has not ended after that time is
 ## canceled once over a second connection. Its reply is still read to the
-## end, so it is `Server` with code 57014, or the result if that came first.
+## end, so it is `Server` with code 57014, or the result if that came first, or
+## `Protocol` if the reply passed `max_reply` before the cancel took effect.
 ## The server has the signal before this returns, so it cannot stop the next
 ## request. If the cancel itself fails, the connection is closed.
 ##
@@ -751,11 +752,13 @@ proc converse(
   }
 }
 
-# First bytes of the next message, or none if the time is over.
+# First bytes of the next message, or none if the time is over, also when
+# data waits. Else a reply that keeps coming would never be canceled.
 proc begins(conn: PgConn, most: Duration, begun: Int) -> Result[Bytes, PgError] {
   let passed = time.millis((monotonic()? - begun) / 1000000)
-  let left = if passed < most { most - passed } else { 0ms }
-  match conn.sock.recv(5, timeout: left) {
+  return Ok(b"") when passed >= most
+
+  match conn.sock.recv(5, timeout: most - passed) {
     Ok(data) => {
       fail .Io("connection closed while waiting for a message") when data.is_empty()
       Ok(data)

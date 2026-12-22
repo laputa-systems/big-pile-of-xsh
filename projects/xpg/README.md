@@ -158,9 +158,15 @@ let outcome = pg.query(conn, "SELECT pg_sleep(60)", cancel_after: 2s)
 ```
 
 - `query`, `query_all`, `typed.execute` and `typed.fetch` take `cancel_after`.
-  A request that has not ended by then is canceled over a second connection. The
-  call returns `Server` with code 57014, or the result if that came first.
+  A request that has not ended by then is canceled over a second connection, also
+  while rows keep coming. The call returns `Server` with code 57014, or the
+  result if that came first. If the reply passes `max_reply` before the cancel
+  takes effect, it returns the `Protocol` error for that instead.
   The cancel cannot hit a later request on the connection.
+- It stops the server, not the reading. Rows that the server has already sent are
+  still read, and if it has sent them all, the call returns the result. 200,000
+  rows of one int4 fit in the socket buffers, and reading them took 9 to 16
+  seconds on a busy machine.
 - It limits the request, not the network. If the server stops answering, the call
   still waits.
 - `pg.cancel(pg.cancel_key(conn))` does the same from another process or worker.
