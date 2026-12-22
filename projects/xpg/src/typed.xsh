@@ -23,7 +23,9 @@ export enum PgValue {
 ## A statement the server holds until `close_statement` or disconnect.
 export type Statement = {name: Str, param_types: List[Int], columns: List[pg.Column]}
 
-## A bound statement. It ends with its transaction.
+## A bound statement. It ends with its transaction. The name alone tells
+## the server which portal to read, so do not use a `Portal` after its name
+## was bound again. `fetch` refuses it only if the columns differ.
 export type Portal = {name: Str, columns: List[pg.Column]}
 
 ## The connection and the new statement.
@@ -352,11 +354,21 @@ export proc execute(
   bound_batch(done, max_rows)
 }
 
+# The request asks for binary, and PostgreSQL gives it. Text from another
+# backend must not pass as a number: "1234" has the size of an int4.
+pure result_columns(message: pg.WireMessage) -> Result[List[pg.Column], pg.PgError] {
+  let columns = described(message)?
+  check_types(columns)
+  for column in columns {
+    fail .Protocol(f"column {column.name} is not in binary format") when column.format_code != 1
+  }
+
+  columns
+}
+
 pure bound_columns(done: pg.Exchange) -> Result[List[pg.Column], pg.PgError] {
   fail .Protocol("unexpected reply to Bind") when done.messages.len() < 2 or done.messages[0].kind != "2"
-  let columns = described(done.messages[1])?
-  check_types(columns)
-  columns
+  result_columns(done.messages[1])
 }
 
 pure bound_batch(done: pg.Exchange, max_rows: Int) -> Result[Batch, pg.PgError] {
@@ -379,11 +391,18 @@ export proc open_portal(
   Ok({conn: done.conn, portal: Portal(name:, columns: bound_columns(done)?)})
 }
 
-## Read at most `max_rows` further rows from a portal.
+## Read at most `max_rows` further rows from a portal. Describe is repeated
+## because the name may by now belong to a portal with other columns.
 export proc fetch(conn: pg.PgConn, portal: Portal, max_rows: Int) -> Result[Batch, pg.PgError] {
   check_limit(max_rows)
-  let done = exchange(conn, [pg.execute_message(max_rows, portal: portal.name)?])?
-  batch(done, 0, portal.columns, max_rows)
+  let done = exchange(
+    conn,
+    [pg.describe_message("P", portal.name)?, pg.execute_message(max_rows, portal: portal.name)?],
+  )?
+  fail .Protocol("missing description") when done.messages.is_empty()
+  let columns = result_columns(done.messages[0])?
+  fail .Protocol(f"portal {portal.name} was bound again with other columns") when columns != portal.columns
+  batch(done, 1, columns, max_rows)
 }
 
 ## Release a portal before its transaction ends.

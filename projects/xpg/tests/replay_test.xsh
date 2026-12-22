@@ -266,6 +266,20 @@ test a_fatal_error_closes_the_connection { |ctx|
   let _ = wait backend.child
 }
 
+test text_columns_are_refused { |ctx|
+  let backend = replay(
+    ctx,
+    [
+      step("S", [message("2")?, described(0)?, row(b"1234")?, message("C", b"SELECT 1\0")?, ready()?]),
+      executed(1)?,
+      executed(2)?,
+    ],
+  )?
+  protocol_error(ask(backend.conn), "column n is not in binary format")
+  assert_in_step(backend.conn)
+  let _ = seen(backend)?
+}
+
 test suspension_needs_the_requested_rows { |ctx|
   let suspended = step(
     "S",
@@ -280,6 +294,25 @@ test suspension_needs_the_requested_rows { |ctx|
   let backend = replay(ctx, [suspended, suspended, executed(1)?, executed(2)?])?
   assert typed.execute(backend.conn, ONE, [], 1)?.suspended
   protocol_error(typed.execute(backend.conn, ONE, [], 2), "invalid suspension")
+  assert_in_step(backend.conn)
+  let _ = seen(backend)?
+}
+
+test a_portal_bound_again_is_refused { |ctx|
+  let fetched = [row(pg.i32_bytes(7)?)?, message("C", b"SELECT 1\0")?, ready()?]
+  let backend = replay(
+    ctx,
+    [
+      step("S", [described(1)?, @fetched]),
+      step("S", [described(1, oid: 25)?, @fetched]),
+      executed(1)?,
+      executed(2)?,
+    ],
+  )?
+  let columns = pg.parse_row_description(described(1)?.slice(5, 22))?
+  let portal = typed.Portal(name: "p", columns:)
+  assert typed.fetch(backend.conn, portal, 1)?.rows == [[typed.Int4(7)]]
+  protocol_error(typed.fetch(backend.conn, portal, 1), "portal p was bound again with other columns")
   assert_in_step(backend.conn)
   let _ = seen(backend)?
 }
