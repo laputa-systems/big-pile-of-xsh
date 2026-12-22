@@ -1,6 +1,6 @@
 # XSH deficiencies found by xgeo
 
-The admitted pair is XSH/xsht `release-915295bfe7c75b60eeab35b65f396ce2c59b8791`
+The admitted pair is XSH/xsht `release-fefd597571d17aa6b399dda961c5e9b18d4ad4ab`
 (x86_64-unknown-linux-musl), recorded in the root lock.
 
 ## F-01 — Float has no `acos` (missing primitive, low)
