@@ -45,6 +45,30 @@ test locals_are_bounded_over_the_module {
   assert decode.decode(bodies(21)?) == Err(decode.TooManyLocals(1050000))
 }
 
+pure feature(data: Bytes) -> Str {
+  match decode.decode(data) {
+    Ok(m) => {
+      match validate.validate_module(m) {
+        Ok(_) => "accepted"
+        Err(e) => validate.unsupported(e) ?? "-"
+      }
+    }
+    Err(e) => decode.unsupported(e) ?? "-"
+  }
+}
+
+# reference/features.sh checks with WABT which of these modules are valid.
+test refused_valid_modules_name_their_feature { |ctx|
+  let rows = (ctx.core_dir / p"reference/features.txt").read_lines()?
+  assert rows.len() == 52
+  for row in rows {
+    let fields = row.split("|")
+    let valid = fields[0] == "valid"
+    assert valid == (fields[2] != "-"), fields[1]
+    assert feature(module_bytes(fields[3].split(" ").join(""))?) == fields[2], fields[1]
+  }
+}
+
 test a_global_initializer_names_only_earlier_globals {
   # Global 1 names global 0, itself, or global 2.
   for item in [

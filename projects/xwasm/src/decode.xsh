@@ -27,6 +27,13 @@ export enum DecodeError {
     BadFuncIndex(Int),
     BadLocalIndex(Int),
     BadMemoryIndex(Int),
+    BadBlockTypeIndex(Int),
+    BadTableType(Int),
+    BadTableLimits(Int),
+    BadElementKind(Int),
+    BadDataSegment(Int),
+    BlockTypeIndex(Int),
+    MemoryIndexed(Int),
     BadMutability(Int),
     BadSegment(Int),
     BadDataCount(Int, Int),
@@ -366,6 +373,13 @@ pure read_s32(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
   }
 }
 
+# A block type: at most five bytes, from -2^32 to 2^32 - 1.
+pure read_s33(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
+  let read = read_s(data, pos)?
+  let fits = read.next - pos <= 5 and read.value >= -4294967296 and read.value <= 4294967295
+  if fits { Ok(read) } else { Err(Overflow(33)) }
+}
+
 # The i64.const immediate.
 pure read_s(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
   match leb.decode_s(data, pos) {
@@ -520,13 +534,19 @@ pure decode_exports(data: Bytes, start: Int, end: Int) -> Result[List[Export], D
 }
 
 # Tables hold function references (0x70); limits are written as for memories.
+# The two bytes 0x40 0x00 start a table with an initializer.
 pure decode_tables(data: Bytes, start: Int, end: Int) -> Result[List[TableDef], DecodeError] {
   let count = read_u(data, start)?
   var i = count.next
   let tables: List[TableDef] = collect {
     for _ in range(count.value) {
       let element = byte_at(data, i)?
-      return Err(BadValType(element)) when element != 112
+      return Err(BadTableType(element)) when element == 64 and byte_at(data, i + 1)? == 0
+      return Err(BadTableType(-1)) when element == 64
+      return Err(BadTableType(element)) when element != 112
+
+      let flags = byte_at(data, i + 1)?
+      return Err(BadTableLimits(flags)) when flags > 1
 
       let read = decode_limits(data, i + 1)?
       yield TableDef(flags: read.mem.flags, min: read.mem.min, max: read.mem.max)
@@ -590,7 +610,7 @@ pure decode_element(data: Bytes, pos: Int, end: Int) -> Result[ElementRead, Deco
   let offset = decode_expr(data, table.next, end)?
   if kind.value == 2 {
     let element = byte_at(data, offset.next)?
-    return Err(BadValType(element)) when element != 0
+    return Err(BadElementKind(element)) when element != 0
   }
 
   let first = if kind.value == 2 { offset.next + 1 } else { offset.next }
@@ -619,7 +639,7 @@ pure decode_elements(data: Bytes, start: Int, end: Int) -> Result[List[Element],
 # segments (kind 1) are unsupported.
 pure decode_data_segment(data: Bytes, pos: Int, end: Int) -> Result[DataRead, DecodeError] {
   let kind = read_u(data, pos)?
-  return Err(BadSegment(kind.value)) when kind.value != 0 and kind.value != 2
+  return Err(BadDataSegment(kind.value)) when kind.value != 0 and kind.value != 2
 
   let memory = if kind.value == 2 { read_u(data, kind.next)? } else { kind }
   let offset = decode_expr(data, memory.next, end)?
@@ -646,12 +666,17 @@ pure decode_data(data: Bytes, start: Int, end: Int) -> Result[List[Data], Decode
   Ok(segments)
 }
 
+# Bit 6 of the alignment field says that a memory index follows.
 pure decode_memarg(data: Bytes, pos: Int) -> Result[MemArgRead, DecodeError] {
   let align = read_u(data, pos)?
+  return Err(BadMemoryIndex(read_u(data, align.next)?.value)) when align.value >= 64 and align.value < 128
+
   let offset = read_u64(data, align.next)?
   Ok({arg: {align: align.value, offset: offset.value}, next: offset.next})
 }
 
+# A block type is 0x40, a value type, or a type index written as a nonnegative
+# s33. Only the first two are supported.
 pure block_type(data: Bytes, pos: Int) -> Result[BlockTypeRead, DecodeError] {
   let b = byte_at(data, pos)?
   if b == 64 {
@@ -659,6 +684,9 @@ pure block_type(data: Bytes, pos: Int) -> Result[BlockTypeRead, DecodeError] {
   } else if b == 127 or b == 126 or b == 125 or b == 124 {
     let v = val_type(data, pos)?
     Ok({bt: Val(v.vt), next: v.next})
+  } else if b < 64 or b >= 128 {
+    let index = read_s33(data, pos)?
+    if index.value < 0 { Err(BadBlockType(b)) } else { Err(BadBlockTypeIndex(index.value)) }
   } else {
     Err(BadBlockType(b))
   }
@@ -1160,6 +1188,16 @@ pure section_rank(id: Int) -> Int {
   if id == 12 { 10 } else if id >= 10 { id + 1 } else { id }
 }
 
+# An instruction decoder does not know the module. An index it refused belongs to
+# an unsupported feature when the module defines what it names, and is an error otherwise.
+pure in_module(e: DecodeError, types: Int, memories: Int) -> DecodeError {
+  match e {
+    BadBlockTypeIndex(index) => if index < types { BlockTypeIndex(index) } else { e }
+    BadMemoryIndex(index) => if index < memories { MemoryIndexed(index) } else { e }
+    else => e
+  }
+}
+
 ## Decodes a complete module from `data`.
 export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
   guard data.len() >= 8 else { return Err(Truncated(0)) }
@@ -1230,7 +1268,10 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
     } else if sid == 9 {
       elements = decode_elements(data, start, end)?
     } else if sid == 10 {
-      bodies = decode_bodies(data, start, end)?
+      match decode_bodies(data, start, end) {
+        Ok(read) => bodies = read
+        Err(e) => return Err(in_module(e, types.len(), memories.len()))
+      }
     } else if sid == 11 {
       segments = decode_data(data, start, end)?
     } else {
@@ -1258,34 +1299,80 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
   )
 }
 
-# Names the feature an opcode without a decoder belongs to; null when no
-# specification version assigns the byte.
+# Names the feature an opcode without a decoder belongs to; null when the
+# specification assigns the byte to none.
 pure opcode_feature(op: Int) -> Str? {
   if op == 252 {
     "0xfc instructions (bulk memory, tables, saturating conversions)"
   } else if op == 253 {
     "vector instructions"
-  } else if op == 37 or op == 38 or op == 28 or (op >= 208 and op <= 212) {
+  } else if op == 37 or op == 38 or op == 28 or (op >= 208 and op <= 210) {
     "reference instructions"
+  } else if op == 20 or op == 21 or (op >= 212 and op <= 214) {
+    "typed function references"
+  } else if op == 18 or op == 19 {
+    "tail calls"
+  } else if (op >= 6 and op <= 10) or op == 24 or op == 25 or op == 31 {
+    "exception handling"
+  } else if op == 251 or op == 211 {
+    "garbage collection"
+  } else if op == 254 {
+    "threads"
   } else {
     null
   }
 }
 
+# Names the feature a one-byte value type or reference type prefix belongs to.
 pure type_feature(byte: Int) -> Str? {
-  if byte == 123 { "vector types" } else if byte == 112 or byte == 111 { "reference types" } else { null }
+  if byte == 123 {
+    "vector types"
+  } else if byte == 112 or byte == 111 {
+    "reference types"
+  } else if byte == 105 or byte == 116 {
+    "exception handling"
+  } else if byte == 99 or byte == 100 {
+    "typed function references"
+  } else if (byte >= 106 and byte <= 110) or (byte >= 113 and byte <= 115) {
+    "garbage collection"
+  } else {
+    null
+  }
+}
+
+# Flag 8, custom page sizes, is null: the official binary.wast calls it malformed.
+pure limits_feature(flags: Int) -> Str? {
+  if flags == 4 or flags == 5 {
+    "64-bit memories and tables"
+  } else if flags == 3 or flags == 7 {
+    "threads"
+  } else {
+    null
+  }
 }
 
 ## The unsupported feature behind a decode error, or null when the input is malformed.
+## Decoding stops at the first use of the feature, so the rest of the module is unchecked.
+## `TooManyLocals` also gives null: it is a size limit, not a feature.
 export pure unsupported(e: DecodeError) -> Str? {
   match e {
     UnsupportedSection(_) => "imports"
+    UnknownSection(id) => if id == 13 { "exception handling" } else { null }
+    BadTypeForm(form) => {
+      if form == 78 or form == 79 or form == 80 or form == 94 or form == 95 { "garbage collection" } else { null }
+    }
     BadOpcode(op) => opcode_feature(op)
-    BadMemoryIndex(_) => "multiple memories"
+    MemoryIndexed(_) => "multiple memories"
+    BlockTypeIndex(_) => "block types given by a type index"
     BadValType(byte) => type_feature(byte)
-    BadBlockType(byte) => if byte < 64 { "block types given by a type index" } else { type_feature(byte) }
-    BadLimits(flags) => if flags == 4 or flags == 5 { "64-bit memories and tables" } else { null }
+    BadBlockType(byte) => type_feature(byte)
+    BadTableType(byte) => {
+      if byte == 64 { "table initializers" } else if byte == 123 { null } else { type_feature(byte) }
+    }
+    BadLimits(flags) => limits_feature(flags)
+    BadTableLimits(flags) => if flags == 4 or flags == 5 { limits_feature(flags) } else { null }
     BadSegment(kind) => if kind <= 7 { "passive, declarative and expression segments" } else { null }
+    BadDataSegment(kind) => if kind == 1 { "passive, declarative and expression segments" } else { null }
     else => null
   }
 }
