@@ -7,31 +7,10 @@ use validate
 # Inclusive opcode ranges. Every one-byte opcode of the 1.0 core plus the five
 # sign extensions, 177 in all.
 const ASSIGNED = [[0, 5], [11, 17], [26, 27], [32, 36], [40, 196]]
-# The decoder rejects these 36: br_table, call_indirect, the float comparisons,
-# clz, ctz, popcnt, rotl, rotr, and the float operations without a variant.
-const UNDECODED = [
-  [14, 14],
-  [17, 17],
-  [91, 105],
-  [119, 123],
-  [137, 138],
-  [141, 145],
-  [152, 152],
-  [155, 159],
-  [166, 166],
-]
-# These 37 decode and then trap as unsupported: globals, memory.grow, float
-# arithmetic, and conversions between integers and floats or between floats.
-const NOT_EXECUTED = [
-  [35, 36],
-  [64, 64],
-  [139, 140],
-  [146, 151],
-  [153, 154],
-  [160, 165],
-  [168, 171],
-  [174, 187],
-]
+# These 58 decode and then trap as unsupported: float
+# comparisons and arithmetic, and conversions between integers and floats or
+# between float types.
+const NOT_EXECUTED = [[91, 102], [139, 166], [168, 171], [174, 187]]
 
 # Goldens are WABT output, regenerated and compared by reference/execution.sh.
 proc matches(root: Path, name: Str, count: Int) [fs, error] {
@@ -42,8 +21,10 @@ proc matches(root: Path, name: Str, count: Int) [fs, error] {
       var instance = started
       var n = 0
       for item in m.exports {
+        continue unless item.kind == .Func
+
         let result = interp.invoke(instance, item.index, [], 1000000)
-        instance = {...instance, memory: result.memory}
+        instance = interp.after(instance, result)
         assert report.line(item.name, result) == expected[n]
         n += 1
       }
@@ -59,9 +40,11 @@ proc matches(root: Path, name: Str, count: Int) [fs, error] {
 
 test calls_loops_and_traps_match_wabt { |ctx| matches(ctx.core_dir, "calls", 30) }
 
-test numeric_operations_match_wabt { |ctx| matches(ctx.core_dir, "numeric", 720) }
+test numeric_operations_match_wabt { |ctx| matches(ctx.core_dir, "numeric", 842) }
 
 test memory_operations_match_wabt { |ctx| matches(ctx.core_dir, "memory", 359) }
+
+test globals_tables_segments_and_start_match_wabt { |ctx| matches(ctx.core_dir, "state", 35) }
 
 pure with_body(
   memories: List[decode.Memory],
@@ -78,11 +61,11 @@ pure with_body(
       for code in bodies
     ],
   )
-  {module: m, memory: interp.empty_memory(1)}
+  interp.Instance(module: m, memory: interp.empty_memory(1))
 }
 
 test wabt_modules_encode_back_to_the_same_bytes { |ctx|
-  for name in ["calls", "numeric", "memory"] {
+  for name in ["calls", "numeric", "memory", "state"] {
     let raw = (ctx.core_dir / p"fixtures" / f"{name}.wasm").read_bytes()?
     if let Ok(m) = decode.decode(raw) {
       if let Ok(copy) = encode.encode(m) { assert copy == raw, name } else { test.fail(f"{name} did not encode") }
@@ -133,7 +116,7 @@ test page_cap_is_1024 {
       }
       Err(e) => {
         assert pages == 1025
-        assert e == .BadMemoryLimit
+        assert e == .Trapped(.MemoryTooLarge)
       }
     }
   }
@@ -163,11 +146,16 @@ test opcode_inventory_is_complete {
     let immediate = if op in [2, 3, 4] { 64 } else { 0 }
     let code = [op, immediate, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11]
     let module = bytes.concat([header, bytes.from_ints(code)?])
-    if ! in_ranges(op, ASSIGNED) or in_ranges(op, UNDECODED) {
+    if ! in_ranges(op, ASSIGNED) {
       assert decode.decode(module) == Err(decode.BadOpcode(op)), f"{op}"
     } else {
       if let Ok(m) = decode.decode(module) {
-        let instance = with_body([], [{params: [], results: []}], [[m.bodies[0].instrs[0], decode.End]])
+        let steps: List[decode.Instr] = [.I32Const(0), .I32Const(0), m.bodies[0].instrs[0], .End]
+        let instance = {
+          ...with_body([], [{params: [], results: []}], [steps]),
+          globals: [interp.I32(0)],
+          tables: [interp.Table(1, {})],
+        }
         let trap = interp.call(instance, "f", [], 10).trap
         let unsupported = trap == interp.Unsupported(op)
         assert unsupported == in_ranges(op, NOT_EXECUTED), f"{op}"
@@ -178,7 +166,7 @@ test opcode_inventory_is_complete {
     }
   }
 
-  assert supported == 104
+  assert supported == 119
 }
 
 test memory_size_and_grow_name_only_memory_zero {
@@ -187,4 +175,34 @@ test memory_size_and_grow_name_only_memory_zero {
     assert decode.decode(bytes.concat([start, bytes.from_ints([op, 0, 11])?])) is Ok(_)
     assert decode.decode(bytes.concat([start, bytes.from_ints([op, 1, 11])?])) == Err(decode.BadMemoryIndex(1))
   }
+}
+
+test a_trap_while_starting_is_reported {
+  let empty = with_body([{flags: 0, min: 1, max: -1}], [{params: [], results: []}], [[.Unreachable, .End]]).module
+  assert interp.instantiate({...empty, start: 0}) is Err(.Trapped(.Unreachable))
+  assert interp.instantiate({...empty, start: 0}, 0) is Err(.Trapped(.FuelExhausted))
+  for offset in [65535, 65536, -1] {
+    let data = [decode.Data(0, [.I32Const(offset)], b"a")]
+    let started = interp.instantiate({...empty, data: data})
+    if offset == 65535 { assert started is Ok(_) } else { assert started is Err(.Trapped(.OutOfBoundsMemoryAccess)) }
+  }
+
+  let tables = [decode.TableDef(flags: 0, min: 1, max: -1)]
+  for offset in [0, 1, -1] {
+    let elements = [decode.Element(table: 0, offset: [.I32Const(offset)], funcs: [0])]
+    let started = interp.instantiate({...empty, tables: tables, elements: elements})
+    if offset == 0 { assert started is Ok(_) } else { assert started is Err(.Trapped(.OutOfBoundsTableAccess)) }
+  }
+}
+
+test memory_growth_stops_at_the_page_cap {
+  # The module declares no maximum, so only the 1024-page cap applies.
+  let instance = with_body(
+    [{flags: 0, min: 1, max: -1}],
+    [{params: [.I32], results: [.I32]}],
+    [[.LocalGet(0), .MemoryGrow, .End]],
+  )
+  assert interp.call(instance, "f", [.I32(1023)], 10).values == [interp.I32(1)]
+  assert interp.call(instance, "f", [.I32(1023)], 10).memory.size == 67108864
+  assert interp.call(instance, "f", [.I32(1024)], 10).values == [interp.I32(-1)]
 }

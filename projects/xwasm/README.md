@@ -2,18 +2,18 @@
 
 WebAssembly binary decoder, validator, encoder and reference
 interpreter in native XSH. Scoped core only: integer arithmetic,
-control flow, linear memory, calls and traps — no SIMD, GC,
-multi-memory, tables, globals, WASI, or float arithmetic execution
-(see `PARITY.md` for the frozen denominator and exclusions).
+control flow, linear memory, globals, funcref tables, calls, segments, start
+functions and traps. No imports, SIMD, GC, multi-memory, bulk memory, WASI, or
+float arithmetic (see `PARITY.md` for the denominator and exclusions).
 
 ## Layout
 
 - `src/leb.xsh` — LEB128 unsigned/signed decode + encode.
-- `src/decode.xsh` — sections 1 (types), 3 (functions), 5 (memory),
-  7 (exports), 10 (code); all scoped opcodes.
+- `src/decode.xsh` — every section of the 1.0 format except imports, plus the
+  data count section; custom sections are checked and dropped.
 - `src/validate.xsh` — module indices + stack-type validator.
 - `src/interp.xsh` — fuel-bounded reference interpreter
-  (integer/memory/control/call/trap subset).
+  (integer, memory, control, global, table, call and trap subset).
 - `src/encode.xsh` — module re-encoder (decode→encode round-trip).
 - `src/main.xsh` — inspector CLI: decode + validate + summarize.
 - `src/run.xsh` — runs the exports that take no parameters and prints
@@ -24,6 +24,8 @@ multi-memory, tables, globals, WASI, or float arithmetic execution
 - `fixtures/` — five hand-assembled modules, modules and outputs from the pinned
   WABT, and the memory workload scripts. `reference.lock.json` says which is which.
 - `reference/malformed.txt` — raw module bytes with WABT's verdict on each.
+- `reference/spec.sh` — runs the official specification scripts in the pinned
+  archives through xwasm and WABT; `reference/spec.expected` is its ledger.
 
 ## Running
 
@@ -56,8 +58,9 @@ and expected results were computed by hand:
 
 ## Safety
 
-A call whose arguments differ from the function type in number or type traps
-before it runs. A function may declare 50,000 locals, as in WABT, and a module
+A call whose arguments differ from the function type in number or type, or hold
+an i32 outside -2^31 to 2^31 - 1 or an f32 pattern outside 32 bits, traps before
+it runs. A function may declare 50,000 locals, as in WABT, and a module
 1,000,000 in all.
 
 The interpreter never reads the host filesystem or network, takes no
@@ -67,14 +70,19 @@ executed by any test — only controlled fixtures and synthetic instructions.
 
 ## Status
 
-104 of 177 one-byte opcodes execute, and 1,109 results of
-multi-function calls, loops, numeric and memory operations and traps match
-the pinned WABT interpreter. The other 73 are refused explicitly. Store cost
-does not depend on memory size. `PARITY.md` has the cases, the list of refused
-opcodes and the measurements.
+119 of 177 one-byte opcodes execute, and 1,266 results of
+multi-function calls, loops, globals, tables, segments, a start function, numeric
+and memory operations and traps match the pinned WABT interpreter. The other 58
+are float instructions: they decode and validate, and trap as unsupported when
+executed. Store cost does not depend on memory size.
+
+Of 14,563 commands in the official scripts that the pinned archives contain, 690
+pass, 13,873 need an unsupported feature or the text format, and none fails. Most
+of those scripts test bulk memory and 64-bit memories. The rest of the official
+core suite is not in the archives. `PARITY.md` has the counts by reason.
 
 The two official memory-limit fixtures match the pinned WABT validator. So do
-the verdicts on 100 raw modules, 63 of them malformed, except for 10 that WABT
+the verdicts on 152 raw modules, except for 14 that WABT
 accepts and xwasm refuses on purpose (`PARITY.md`).
 Pinned WABT also agrees on store, local and alignment validation and both i64
 select outcomes. Structured block/loop/if/else typing, branch/return label
@@ -82,5 +90,5 @@ types and malformed control-flow cases are covered natively, and
 `tests/interp_test.xsh` executes if/else result arms, branches to the
 function label (including zero structured frames), stack-top branch results
 and zero-value loop backedges. `PARITY.md` records the bounded WAT
-differential set accepted and rejected by the pinned WABT build. Broader
-corpus coverage and wasm-tools checks remain open in `PARITY.md`.
+differential set accepted and rejected by the pinned WABT build. The remaining
+official scripts and wasm-tools checks remain open in `PARITY.md`.
