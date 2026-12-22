@@ -26,7 +26,7 @@ The rolling divisor removed 51,009 power calculations per corpus. On a busy M5 M
 
 `geo.great_circle_distance_rads`, `_km` and `_m` implement the haversine formula with the same clamping and WGS84 authalic Earth radius (`6371.007180918475` km) as H3. `cell.lat_lng_to_cell(g, resolution)` supports resolutions 0 through 15: it chooses the closest of the 20 icosahedron face centers, projects into face hex2d coordinates scaled by the square root of seven per resolution (rotated for odd resolutions), rounds to IJK, walks up the aperture-7 hierarchy to the base cell lattice, and looks up the base cell and its rotation. Pentagons use H3's rotation that skips the deleted subsequence and its clockwise-offset faces. `CellError.UnsupportedResolution` rejects resolutions below 0 or above 15; `CellError.InvalidLatLng` rejects nonfinite coordinates. `cell.cell_to_lat_lng` accepts a valid ID at any resolution: it walks the digits down from the base cell's home face and IJK position, corrects overage onto the adjacent face (with the pentagon leading-digit rules), and projects back to latitude and longitude. Invalid IDs return `CellError.Invalid`.
 
-Not implemented: vertex indexes, distances between cells, polygon coverage, and batch interfaces. A million-point geometry workload remains unmeasured.
+Not implemented: vertex and directed edge indexes and batch interfaces. A million-point geometry workload remains unmeasured.
 
 The geometry tables in `src/cell.xsh` are derived data from the pinned H3 source: face centers and class-II axis azimuths from `faceijk.c`, the face-IJK-to-base-cell table with its rotation counts from `baseCells.c`, the pentagon clockwise-offset faces and the base-cell home face-IJK positions (as encoded indices rather than expected coordinates) from `baseCells.c`, and the face-neighbor translations and rotations from `faceijk.c`. The table extraction is a one-time transcription checked by the corpus below; no generator ships. The algorithms follow `faceijk.c`, `h3Index.c`, `coordijk.h`, `vec3d.h`, `latLng.c` and `constants.h`, whose hashes are recorded in `reference.lock.json`. No H3 source or expected center table is in the production path.
 
@@ -138,6 +138,46 @@ The native side took 30 s of CPU and 54 MB peak RSS on a shared 4-core VM, about
 **Negative controls.** Each change below makes `cmp` fail: always turning counterclockwise out of the deleted direction (4,267 rows), ignoring the clockwise-offset faces (254), skipping the turn at a deleted base cell edge (536), and letting a resolution-0 pentagon step in its deleted direction (12). The last was a real defect in the first draft: `neighbors` listed one cell twice, and the comparison missed it until distance 1 went through `neighbors`.
 
 The native side took 28 s of CPU and 51 MB peak RSS on a shared 4-core VM. One disk at resolution 10 took 0.6 s for distance 60 (10,981 cells), 3.0 s for 120 (43,561) and 10.2 s for 240 (173,521 cells, 41 MB), single runs including startup. That is about 17,000 cells per second, so the largest distance, 576 (997,057 cells), takes about a minute: 56 s of CPU, 85 s elapsed on the busy machine and 122 MB in one run.
+
+## Distances and paths
+
+`src/distance.xsh` implements `gridDistance` and `gridPathCells`. `reference/topology.sh` compares it with `reference/distance.c`. Paths are compared in H3's order. On x86_64 Linux with `fefd5975` and a `musl-gcc` H3 all 113549 rows matched: 68878 distances (longest 3927521) and 44217 pairs without one, 54012 paths with 472345 cells, 18 paths H3 refuses, 0 over the native limit.
+
+The pairs are every pair of base cells, every pair within two steps of each pentagon at resolutions 1 through 15, seeded pairs in and around the pentagons' base cells, seeded pairs all over the globe at every resolution, and pairs at the poles and the antimeridian. Rejected input is a cell with a bit flipped, five fixed invalid patterns and cells of two resolutions.
+
+**Errors.** `Undefined` is H3's `E_FAILED`: the base cells are not adjacent, or a pentagon lies between the cells. An invalid cell is `Invalid`, which H3 does not check. H3 has one more error, `E_PENTAGON`, for a path through a pentagon's gap; the port maps it to `PentagonDistortion`. No pair here produces it. A random search with the C library over pairs near pentagons at resolutions 1 through 6 gave 1,332,999 paths and 49 refusals, all `E_FAILED`. Eight of the 49 are in the corpus. The 1,000,000 cell limit is native and no pair here reaches it.
+
+**Negative control.** Changing one 5 to 0 in the table of pentagon turns changes 46 of 6,666 rows.
+
+## Compaction and polygon coverage
+
+`src/compact.xsh` implements `compactCells` and `uncompactCells`, and `src/polygon.xsh` implements `polygonToCellsExperimental` in its default mode, cell centers in the polygon. `reference/topology.sh` compares both with `reference/coverage.c`. H3 does not specify an order for compacted cells or polygon cells, so those are sorted. Uncompacted cells keep H3's order. All 5322 rows matched: 1789 sets with 236902 cells compacted, 525 uncompacted to 1097956 cells, 48 unusable sets H3 accepts, 2447 polygons (1159 with holes, 184 without cells) covering 617312 cells, 2406 of them the same from polygonToCells and 9 where it fails, 106 over the limit, 55 refused.
+
+- **Sets.** Whole and incomplete families one to three levels below every pentagon and ten random cells at each resolution, in random order; disks around pentagons and random cells; the whole globe at resolutions 0 through 3; the compacted disks expanded again.
+- **Polygons.** At every resolution: star-shaped loops of 3 to 14 vertices, winding both ways, with and without two holes, around all 12 pentagons, 40 random points, points on the antimeridian and points near the poles; loops whose vertices are cell centers; a loop of 300 vertices; a hole larger than its polygon; loops with no vertex, one, two, or no area. Boxes up to 180 degrees wide at resolutions 0 through 4, and the San Francisco polygon from H3's tests at 5 through 10.
+
+**A second H3 algorithm.** `polygonToCells` traces the outline and fills it. It gave the same cells for 2,406 polygons. For 9 wide boxes it returned `E_FAILED`, and for the other 32 its size estimate rejects a loop without extent.
+
+**Errors.** H3 leaves some input unchecked. An invalid cell is `Invalid`, cells of several resolutions `ResolutionMismatch` and any repeated cell `DuplicateCell`; H3 returned success for 48 of these sets. H3 documents that it does not support a loop around a pole and returns cells anyway; the native function returns `InvalidPolygon`. It also returns `InvalidLatLng` for vertices off the sphere, and `TooMuchWork` when the cells examined times (vertices + 100) pass 20,000,000. The last limit is native and only a unit test covers it.
+
+**Negative controls.** On 510 of the rows, treating a pentagon as having seven children changes 148, not stretching a cell's box to hold its descendants changes 7, and not stepping off a vertex level with the tested point changes 6.
+
+## Aggregation example
+
+`examples/aggregate.xsh` reads points, counts them per cell and sums the counts per parent cell. `reference/aggregate.c` writes 20,000 synthetic points, in clusters that include both poles, the antimeridian and a pentagon, and computes the same rows with H3, taking the parents from the cells and not from the counts. The outputs were byte-identical at resolutions 9 and 5 (23,400 rows), 15 and 0 (20,122), 4 and 4 and 0 and 0 (244). At 9 and 5 the native run took 4.2 s of CPU.
+
+## Cost per item
+
+Guest instructions counted by callgrind with `bench/cost.xsh` at resolution 9, as the difference between two sizes. "Before" is the code at `41f4341`.
+
+| Work | Before | Now |
+|---|---:|---:|
+| Point to cell | 2,080,000 | 1,166,000 |
+| Cell to center | 1,296,000 | 684,000 |
+| Disk, distance 1 to 3, per cell | not measured | 313,000 |
+| Polygon, 96 to 1,071 cells, per cell | none | 773,000 |
+
+The gain comes from walking the digits on two axes instead of three, which needs no normalizing call at each resolution. A polygon costs less per cell as it grows, because whole coarse cells inside it need no test: 107,051 cells took 1.8 s of CPU.
 
 ## Runtime benchmark
 
