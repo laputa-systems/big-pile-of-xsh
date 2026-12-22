@@ -63,9 +63,11 @@ pure within_limits(flags: Int, min: Int, max: Int, cap: Int) -> Bool {
 
 # A constant expression is one `const` instruction. The specification also allows
 # `global.get` and integer arithmetic here; those are refused as unsupported.
+# Only the first `visible` globals may be named.
 pure check_constant(
   init: List[decode.Instr],
   globals: List[decode.GlobalDef],
+  visible: Int,
   want: decode.ValType,
 ) -> Result[Unit, ValidateError] {
   var refused = -1
@@ -77,7 +79,7 @@ pure check_constant(
       decode.F32Const(_) => last = .F32
       decode.F64Const(_) => last = .F64
       decode.GlobalGet(idx) => {
-        return Err(GlobalIndex(idx)) when idx >= globals.len()
+        return Err(GlobalIndex(idx)) when idx >= visible
         return Err(NotConstant) when globals[idx].mutable
         refused = 35
       }
@@ -100,12 +102,12 @@ pure check_constant(
 # Checks everything outside function bodies that refers to an index or a constant.
 pure validate_segments(m: decode.WasmModule) -> Result[Unit, ValidateError] {
   for i in range(m.globals.len()) {
-    check_constant(m.globals[i].init, m.globals[..i], m.globals[i].vt)
+    check_constant(m.globals[i].init, m.globals, i, m.globals[i].vt)
   }
 
   for element in m.elements {
     return Err(TableIndex(element.table)) when element.table >= m.tables.len()
-    check_constant(element.offset, m.globals, .I32)
+    check_constant(element.offset, m.globals, m.globals.len(), .I32)
     for func in element.funcs {
       return Err(CallIndex(func)) when func >= m.func_types.len()
     }
@@ -113,7 +115,7 @@ pure validate_segments(m: decode.WasmModule) -> Result[Unit, ValidateError] {
 
   for segment in m.data {
     return Err(MemoryIndex(segment.memory)) when segment.memory >= m.memories.len()
-    check_constant(segment.offset, m.globals, .I32)
+    check_constant(segment.offset, m.globals, m.globals.len(), .I32)
   }
 
   if let func = m.start {
