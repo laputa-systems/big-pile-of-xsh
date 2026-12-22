@@ -12,6 +12,7 @@ const path = require("node:path");
 Date.now = () => 1760000000000;
 
 const A = require("@automerge/automerge");
+const { plan } = require("./plan.cjs");
 const packagePath = path.resolve(path.dirname(require.resolve("@automerge/automerge")), "../..", "package.json");
 assert.equal(JSON.parse(fs.readFileSync(packagePath, "utf8")).version, "3.6.0");
 
@@ -150,6 +151,21 @@ assert.equal(textChanges.length, 1);
 assert.deepEqual(leftChanges[0], aChanges[0]);
 assert.deepEqual(rightChanges[0], bChanges[0]);
 
+// Whole documents: the plan of demo/offline.xsh, and one change with every kind
+// of value and object, whose nested objects Automerge numbers in its own order.
+const last = doc => Buffer.from(A.getLastLocalChange(doc));
+const { start, ana, ben, settled } = plan();
+const everything = A.change(A.init("c0000000000000000000000000000003"), { message: "every kind" }, doc => {
+  doc.scalars = [];
+  // Each replaces a string, since the library inserts some numbers as other types.
+  for (const [i, value] of [null, true, false, -5, new A.Uint(300), 1.5, Infinity, scalar("é"), new Uint8Array([0, 255]), new Date(-1500), new A.Counter(7)].entries()) {
+    doc.scalars.push(scalar(""));
+    doc.scalars[i] = value;
+  }
+  doc.nested = { list: [[1, [2]], { deep: { deeper: scalar("v") } }], empty: {} };
+  doc.text = "hé😀";
+});
+
 const fixtures = {
   "single_first.bin": aChanges[0],
   "single_second.bin": bChanges[0],
@@ -170,6 +186,11 @@ const fixtures = {
   "list_update.bin": lastBy(listUpdateDoc),
   "list_delete.bin": lastBy(listDeleteDoc),
   "list_mixed.bin": lastBy(listMixedDoc),
+  "plan_start.bin": last(start),
+  "plan_ana.bin": last(ana),
+  "plan_ben.bin": last(ben),
+  "plan_settled.bin": last(settled),
+  "everything.bin": last(everything),
 };
 
 const fixtureDir = path.join(__dirname, "..", "fixtures", "changes");

@@ -151,3 +151,5 @@ console.log(
 );
 
 require("./list_check.cjs");
+
+require("./replica_check.cjs");
