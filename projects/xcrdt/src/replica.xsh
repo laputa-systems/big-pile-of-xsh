@@ -994,9 +994,10 @@ export pure letters(text: Str) -> List[Action] {
 
 ## Make one change from edits that apply in order, each to the result of those
 ## before it. The change depends on the state's heads and takes the next
-## operation counters. As in Automerge, writing the value that a place without
-## conflicts already shows makes no operation, nor does deleting an absent
-## key; a change without operations is an error.
+## operation counters. As in Automerge, writing the value that a place already
+## shows only deletes the values in conflict with it. If there are none, it
+## makes no operation, nor does deleting an absent key. A change without
+## operations is an error.
 export pure edit(state: State, actor: Str, edits: List[Edit], time: Int, message = "") -> Result[LocalChange, Error] {
   let {highest, ..} = state
   let me = if actor in state.indexes { state.indexes[actor] } else { state.actors.len() }
@@ -1128,7 +1129,8 @@ export pure edit(state: State, actor: Str, edits: List[Edit], time: Int, message
     let id = counter * SPAN + me
     match action {
       Set(_) => {
-        if let [old] = predecessors {
+        if ! predecessors.is_empty() {
+          let old = predecessors[-1]
           let written = if old in made { made[old] } else { action_of(state, old) }
           var now = written
           if let .Set(.Counter(_)) = written {
@@ -1136,7 +1138,23 @@ export pure edit(state: State, actor: Str, edits: List[Edit], time: Int, message
             now = .Set(.Counter(state.totals[old])) when old not in totals and old in state.totals
           }
 
-          continue when now == action
+          if now == action {
+            # The value stays, and what conflicts with it goes.
+            continue when predecessors.len() == 1
+            operations += [
+              Operation(
+                object:,
+                key:,
+                element:,
+                insert: false,
+                action: .Delete,
+                predecessors: predecessors[..predecessors.len() - 1],
+              ),
+            ]
+            counter += 1
+            live[slot] = [old]
+            continue
+          }
         }
 
         made[id] = action

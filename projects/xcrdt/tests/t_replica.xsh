@@ -173,6 +173,29 @@ test counters_add_up_and_lose_to_what_replaces_them {
   assert replica.edit(raised, ONE, [.Put(key("count"), .Set(.Counter(51)))], 0) is Err(_)
 }
 
+# Automerge 3.6.0 made the bytes in the next two tests with the same edits.
+test writing_the_shown_value_deletes_what_conflicts_with_it {
+  let base = replica.edit(replica.empty(), "01", [.Put(key("k"), text("z"))], 0)?.state
+  let left = replica.edit(base, "02", [.Put(key("k"), text("x"))], 0)?
+  let right = replica.edit(base, "03", [.Put(key("k"), text("y"))], 0)?
+  let both = replica.deliver(base, [left.change, right.change])?.state
+  let {state, change} = replica.edit(both, "04", [.Put(key("k"), text("y"))], 0)?
+  assert change.hex() == "856f4a835bb36bf801670217b3ce97cf58aef8bede1418b79900255e0d793aa7e16abdb94920daa7980e5551fdf7af79785337c080cace69c3f6ff622ba267677284d9ec29014d4c15b9530104010300000101020715033401420256027002710273027f016b017f037f007f017f017f02"
+  assert replica.conflicts(state, key("k"))? == [replica.Entry("2@03", text("y"))]
+  assert replica.validate(state)? == state
+  # The value the loser holds is written, and an increment made elsewhere at the
+  # same time survives.
+  let loser = replica.decode(replica.edit(both, "04", [.Put(key("k"), text("x"))], 0)?.change)?
+  assert loser.operations[0].action == text("x") and loser.operations[0].predecessors.len() == 2
+  let one = replica.edit(base, "02", [.Put(key("k"), .Set(.Counter(1)))], 0)?
+  let two = replica.edit(base, "03", [.Put(key("k"), .Set(.Counter(2)))], 0)?
+  let counters = replica.deliver(base, [one.change, two.change])?.state
+  let settled = replica.edit(counters, "04", [.Put(key("k"), .Set(.Counter(2)))], 0)?
+  let raised = replica.edit(counters, "05", [.Put(key("k"), .Increment(10))], 0)?
+  let after = replica.deliver(settled.state, [raised.change])?.state
+  assert replica.conflicts(after, key("k"))? == [replica.Entry("2@03", .Set(.Counter(12)))]
+}
+
 test edits_check_their_arguments {
   let base = replica.edit(replica.empty(), ONE, plan(), 0)?.state
   let nan = "nan" as Float

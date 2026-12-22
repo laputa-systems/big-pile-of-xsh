@@ -555,6 +555,19 @@ test invalid_states_are_reported { |ctx|
   }
 }
 
+# Automerge 3.6.0 made these bytes with the same edits.
+test updating_to_the_shown_value_deletes_what_conflicts_with_it {
+  let created = change.create_list(change.empty(), 1, "l", 0)?
+  let base = change.insert_at(created.state, 1, "l", 0, ["z"], 0)?.state
+  let left = change.edit_list(base, 2, "l", [.Update(0, "x")], 0)?
+  let right = change.edit_list(base, 3, "l", [.Update(0, "y")], 0)?
+  let both = change.import_change(left.state, right.change)?
+  let {state, change: made} = change.edit_list(both, 4, "l", [.Update(0, "y")], 0)?
+  assert made.hex() == "856f4a83177f96310174021f792103bae03d20d16e85444e1eb968e0f33b5d780fea59859776236c53c01e26f41f46336607afbf251767ea5e1d7b88fc5dfcc066127b776af6035413487b01040104000002010101020a01020202110213023401420256027002710273027f017f017f017f02017f037f007f017f027f03"
+  assert change.list_values(state, "l") == ["y"]
+  assert change.edit_list(state, 4, "l", [.Update(0, "y")], 0) is Err(_)
+}
+
 test operation_counters_stop_at_the_reference_limit {
   let top = document.MAX_COUNTER
   let last = document.Write(actor: 1, counter: top, value: "v", predecessors: [])
