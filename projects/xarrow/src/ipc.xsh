@@ -537,18 +537,29 @@ export pure write_stream(fields: List[types.Field], batches: List[types.RecordBa
   Ok(bytes.concat(parts))
 }
 
-## Check a custom metadata field. Its keys and values are dropped, but a damaged one is an error.
-export pure check_custom_metadata(data: Bytes, table: Int, field_id: Int) -> Result[Unit, Error] {
-  let vector = fbmod.fb_uoffset_field(data, table, field_id)?
-  return Ok(()) when vector == null
+# How much a text counts against the size of its schema, where a field counts 1.
+pure text_cost(text: Str) -> Int {
+  text.byte_len() / 128
+}
 
+## Check a custom metadata field. Its keys and values are dropped, but a damaged one is an error.
+## Returns how much it counts against the size of the schema: entries can share their text.
+export pure check_custom_metadata(data: Bytes, table: Int, field_id: Int) -> Result[Int, Error] {
+  let vector = fbmod.fb_uoffset_field(data, table, field_id)?
+  return Ok(0) when vector == null
+
+  var cost = 0
   for i in range(fbmod.fb_vector_len(data, vector)?) {
+    return Err(error.failure("custom metadata is longer than its size allows")) when cost > data.len() / 8
+
     let entry = fbmod.fb_resolve(data, fbmod.fb_vector_elem(vector, i, 4))?
-    let _ = fbmod.fb_string_field(data, entry, 0)?
-    let _ = fbmod.fb_string_field(data, entry, 1)?
+    let key = fbmod.fb_string_field(data, entry, 0)?
+    let value = fbmod.fb_string_field(data, entry, 1)?
+    return Err(error.failure("custom metadata entry has no key or no value")) when key == null or value == null
+    cost += 1 + text_cost(key) + text_cost(value)
   }
 
-  Ok(())
+  Ok(cost)
 }
 
 # Check what every message starts with and return the position of its root table.
@@ -556,7 +567,7 @@ pure decode_message_root(data: Bytes) -> Result[Int, Error] {
   let root = fbmod.fb_root(data)?
   let version = fbmod.fb_i16_field(data, root, 0)?
   return Err(error.failure("unsupported metadata version")) when version != METADATA_VERSION
-  check_custom_metadata(data, root, 4)
+  let _ = check_custom_metadata(data, root, 4)?
   Ok(root)
 }
 
@@ -644,14 +655,16 @@ type DecodedField = {field: types.Field, count: Int}
 type DecodedFields = {fields: List[types.Field], count: Int}
 
 # Read one field and those inside it. BUDGET bounds how many fields the schema may still
-# hold: offsets can share a table, so a small buffer could describe endlessly many.
+# hold, and COUNT is what this one used: offsets can share a table or a text, so a small buffer
+# could describe endlessly many. Texts and custom metadata count too, one for each 128 bytes
+# or entry, which is less than what they take when they are not shared.
 pure decode_field(data: Bytes, field_pos: Int, depth: Int, budget: Int) -> Result[DecodedField, Error] {
   return Err(error.failure("fields are nested too deeply")) when depth >= types.MAX_DEPTH
-  return Err(error.failure("schema has more fields than its size allows")) when budget < 1
+  return Err(error.failure("schema has more fields or text than its size allows")) when budget < 1
 
-  let name = fbmod.fb_string_field(data, field_pos, 0)?
+  let name = fbmod.fb_string_field(data, field_pos, 0)? ?? ""
   let nullable = fbmod.fb_bool_field(data, field_pos, 1)?
-  check_custom_metadata(data, field_pos, 6)
+  let own = 1 + text_cost(name) + check_custom_metadata(data, field_pos, 6)?
   let encoding = fbmod.fb_uoffset_field(data, field_pos, 4)?
   let vector = fbmod.fb_uoffset_field(data, field_pos, 5)?
   let child_count = if vector == null { 0 } else { fbmod.fb_vector_len(data, vector)? }
@@ -666,15 +679,16 @@ pure decode_field(data: Bytes, field_pos: Int, depth: Int, budget: Int) -> Resul
     return Err(error.failure("list field needs exactly one child field")) when type_id == 12 and child_count != 1
     return Err(error.failure("struct without fields is unsupported")) when child_count == 0
 
-    let children = decode_fields(data, vector ?? 0, depth + 1, budget - 1)?
+    let children = decode_fields(data, vector ?? 0, depth + 1, budget - own)?
     let kind: types.TypeId = if type_id == 12 { .ListOf(children.fields[0]) } else { .StructOf(children.fields) }
-    return Ok(DecodedField(field: types.Field(name: name ?? "", kind:, nullable:), count: children.count + 1))
+    return Ok(DecodedField(field: types.Field(name:, kind:, nullable:), count: children.count + own))
   }
 
   let flat = decode_flat_type(data, type_id, table)?
   return Err(error.failure("a field of this type cannot have child fields")) when child_count != 0
   let kind = if encoding == null { flat } else { decode_dictionary_type(data, encoding, flat)? }
-  Ok(DecodedField(field: types.Field(name: name ?? "", kind:, nullable:), count: 1))
+  let zone = if let .Timestamp(_, text) = kind { text ?? "" } else { "" }
+  Ok(DecodedField(field: types.Field(name:, kind:, nullable:), count: own + text_cost(zone)))
 }
 
 pure decode_fields(data: Bytes, vector: Int, depth: Int, budget: Int) -> Result[DecodedFields, Error] {
@@ -706,7 +720,7 @@ export pure decode_schema_flatbuffer(data: Bytes) -> Result[List[types.Field], E
 export pure decode_schema_table(data: Bytes, schema: Int) -> Result[List[types.Field], Error] {
   return Err(error.failure("big-endian streams are unsupported")) when fbmod.fb_i16_field(data, schema, 0)? != 0
 
-  check_custom_metadata(data, schema, 2)
+  let _ = check_custom_metadata(data, schema, 2)?
   let vector = fbmod.fb_uoffset_field(data, schema, 1)?
   return Err(error.failure("schema fields vector is missing")) when vector == null
 
@@ -781,8 +795,11 @@ export pure read_framed_message(data: Bytes, offset: Int) -> Result[FramedMessag
     return Err(error.failure("IPC metadata length out of range"))
   }
 
-  let padded_meta_len = (meta_len + 7) / 8 * 8
-  let body_start = meta_start + padded_meta_len
+  # The length includes the padding. Some readers let the body follow another length directly,
+  # so guessing where it starts could give wrong values.
+  return Err(error.failure("IPC metadata length is not a multiple of 8")) when meta_len % 8 != 0
+
+  let body_start = meta_start + meta_len
   let root = fbmod.fb_root(data[meta_start..meta_start + meta_len])?
   let body_length = fbmod.fb_i64_field(data[meta_start..meta_start + meta_len], root, 3)?
   if body_length < 0 or body_length > data.len() - body_start {

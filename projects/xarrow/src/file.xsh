@@ -103,7 +103,7 @@ export pure read_file(data: Bytes) -> Result[ipc.DecodedStream, Error] {
   let table = fbmod.fb_root(footer)?
   return Err(error.failure("unsupported metadata version")) when fbmod.fb_i16_field(footer, table, 0)? != ipc.METADATA_VERSION
 
-  ipc.check_custom_metadata(footer, table, 4)
+  let _ = ipc.check_custom_metadata(footer, table, 4)?
   let schema = fbmod.fb_uoffset_field(footer, table, 1)?
   return Err(error.failure("schema table is missing")) when schema == null
   let fields = ipc.decode_schema_table(footer, schema)?

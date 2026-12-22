@@ -131,7 +131,39 @@ test shared_field_tables_are_bounded {
     Ok(_) => "accepted",
     Err(problem) => problem.message,
   }
-  assert message == "schema has more fields than its size allows"
+  assert message == "schema has more fields or text than its size allows"
+}
+
+# A schema of COUNT fields that all point to the name of the last one.
+pure one_name(count: Int, name: Str) -> Result[Bytes, Error] {
+  let fields = [types.Field(if i == count - 1 { name } else { "" }, .Int32, true) for i in range(count)]
+  let metadata = ipc.build_schema_flatbuffer(fields)?
+  let schema = fbmod.fb_uoffset_field(metadata, fbmod.fb_root(metadata)?, 2)? ?? 0
+  let vector = fbmod.fb_uoffset_field(metadata, schema, 1)? ?? 0
+  let last = fbmod.fb_resolve(metadata, vector + 4 * count)?
+  let target = fbmod.fb_uoffset_field(metadata, last, 0)? ?? 0
+  var data = [byte for byte in metadata]
+  for i in range(count) {
+    let slot = fbmod.fb_table_field(metadata, fbmod.fb_resolve(metadata, vector + 4 + 4 * i)?, 0)? ?? 0
+    let offset = bytes.pack_le(target - slot, 4)?
+    for j in range(4) { data[slot + j] = offset.byte_at(j) ?? 0 }
+  }
+
+  bytes.from_ints(data)
+}
+
+# Fields may share a name, but the copies may not grow far beyond the schema.
+test shared_names_are_bounded {
+  let name = "timestamp_of_the_last_change"
+  assert [field.name for field in ipc.decode_schema_flatbuffer(one_name(100, name)?)?] == [name for _ in range(100)]
+
+  let long = "n".repeat(4000)?
+  assert ipc.decode_schema_flatbuffer(one_name(1, long)?)?[0].name == long
+  let message = match ipc.decode_schema_flatbuffer(one_name(100, long)?) {
+    Ok(_) => "accepted",
+    Err(problem) => problem.message,
+  }
+  assert message == "schema has more fields or text than its size allows"
 }
 
 test slices_of_nested_columns {
@@ -196,6 +228,28 @@ test file_rejects_damage {
   assert file_error(with_word(data, blocks + 16, -8)?) == "file block size out of range"
   assert file_error(with_word(data, blocks + 16, 8)?) == "file block does not match its message"
   assert file_error(with_word(data, blocks + 16, 1000000)?) == "file blocks overlap"
+}
+
+test file_rejects_an_unpadded_metadata_length {
+  let fields = [types.Field("a", .Int64, true)]
+  let batch = types.RecordBatch(fields:, columns: [.I64Col([1, 2, 3, 4])], length: 4)
+  let data = file.write_file(fields, [batch])?
+  let start = 8 + ipc.write_schema_message(fields)?.len()
+  let size = bytes.unpack_le(data, 4, offset: start + 4)?
+  let body = start + 8 + size
+
+  # Four more bytes of metadata, with the block as long as the padded length says.
+  let longer = bytes.concat(
+    [
+      data[..start + 4],
+      bytes.pack_le(size + 4, 4)?,
+      data[start + 8..body],
+      bytes.zero(8)?,
+      data[body..],
+    ],
+  )
+  let block = longer.len() - 10 - 24
+  assert file_error(with_word(longer, block + 8, size + 16)?) == "IPC metadata length is not a multiple of 8"
 }
 
 test groups_by_a_string_column {
