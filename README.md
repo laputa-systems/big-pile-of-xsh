@@ -222,13 +222,13 @@ Foreign tools stay outside the production import path.
 
 | Lane | Native tests | Comparison |
 |---|---:|---|
-| [xnats](projects/xnats/PARITY.md) | 63 | Pinned nats-server and nats.go, including delivery limits, queues, request/reply, and healthy delivery while one subscriber stalls, resumes or is dropped |
-| [xarrow](projects/xarrow/PARITY.md) | 75 | Seven column types in both directions with PyArrow 26.0.1, including dates, timestamps, nullable sliced streams and a table of up to 100,000 rows, and 21 refused streams |
-| [xgrpc](projects/xgrpc/PARITY.md) | 67 | Typed messages from a protoc descriptor set against Go and pure-Python Protobuf: 89 named cases, 2,200 seeded messages and 600 damaged ones, plus the earlier wire cases. No RPC transport |
-| [xpg](projects/xpg/PARITY.md) | 31 | PostgreSQL 16.16 baseline and pinned 20devel. pgx and XSH run the same 105 steps of prepared statements, typed values, portals and errors with equal transcripts |
-| [xwasm](projects/xwasm/PARITY.md) | 156 | Pinned WABT: 1,109 execution results including 183 traps, 68 WAT validation cases, two official memory bounds, integer and word assertions and raw float constants |
-| [xcrdt](projects/xcrdt/PARITY.md) | 41 | Automerge 3.6.0 in both directions: scalar map changes, list creation, insertion, update and deletion. 742 exported changes from 40 seeded histories are byte-identical, and heads, order and conflict sets agree after every step |
-| [xical](projects/xical/PARITY.md) | 56 | Pinned libical: 1,011 fields of 14 calendars, parsed and emitted, 100 refused files, 30,757 time conversions in zones a calendar defines, content lines and 67 recurrence instants |
+| [xnats](projects/xnats/PARITY.md) | 82 | Pinned nats-server and nats.go: 65 raw protocol inputs answered alike, 14 more refused by xnats alone, and delivery limits, queues, request/reply, and healthy delivery while one subscriber stalls, resumes or is dropped |
+| [xarrow](projects/xarrow/PARITY.md) | 78 | Seven column types in both directions with PyArrow 26.0.1, including dates, timestamps, nullable sliced streams and a table of up to 100,000 rows, and 34 refused streams, 16 of which PyArrow refuses too |
+| [xgrpc](projects/xgrpc/PARITY.md) | 73 | Typed messages from a protoc descriptor set against Go and pure-Python Protobuf: 98 named cases, 2,200 seeded messages and 600 damaged ones, plus the earlier wire cases. No RPC transport |
+| [xpg](projects/xpg/PARITY.md) | 42 | PostgreSQL 16.16 baseline and pinned 20devel. pgx and XSH run the same 115 steps of prepared statements, typed values, portals and errors with equal transcripts |
+| [xwasm](projects/xwasm/PARITY.md) | 160 | Pinned WABT: 1,109 execution results including 183 traps, 68 WAT validation cases, 100 raw modules, two official memory bounds, integer and word assertions and raw float constants |
+| [xcrdt](projects/xcrdt/PARITY.md) | 44 | Automerge 3.6.0 in both directions: scalar map changes, list creation, insertion, update and deletion. 742 exported changes from 40 seeded histories are byte-identical, 4,500 damaged changes are refused or reload in Automerge, and heads, order and conflict sets agree after every step |
+| [xical](projects/xical/PARITY.md) | 60 | Pinned libical: 1,025 fields of 14 calendars, parsed and emitted, 103 refused files, 31,351 time conversions in zones a calendar defines, content lines and 67 recurrence instants |
 | [xgeo](projects/xgeo/PARITY.md) | 39 | H3 C: IDs, point-to-cell and cell centers at resolutions 0-15, 3,178,980 hierarchy rows, boundaries of 82,076 cells and 229,227 disk, ring and neighbor rows, all matching |
 
 See the [feedback index](docs/feedback-index.md) for reproductions and
