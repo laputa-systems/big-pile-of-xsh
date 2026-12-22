@@ -50,7 +50,8 @@
   {"op": "prepare", "name": "empty", "sql": ""},
   {"op": "execute", "name": "empty"},
 
-  {"op": "simple", "sql": "DROP TABLE IF EXISTS items"},
+  {"op": "simple", "sql": "DROP TABLE IF EXISTS items CASCADE"},
+  {"op": "simple", "sql": "DROP DOMAIN IF EXISTS positive_int"},
   {"op": "simple", "sql": "CREATE TABLE items (id int4 PRIMARY KEY, label varchar(5) NOT NULL, price numeric(8,2) CONSTRAINT positive CHECK (price > 0), data bytea)"},
   {"op": "prepare", "name": "insert", "sql": "INSERT INTO items VALUES ($1, $2, $3, $4)"},
   {"op": "execute", "name": "insert", "params": ["int4:1", "text:one", "numeric:19.999", "bytea:AP8="]},
@@ -111,5 +112,15 @@
   {"op": "open", "name": "divide", "portal": "d", "params": ["int4:1"]},
   {"op": "simple", "sql": "ROLLBACK"},
   {"op": "execute", "name": "divide", "params": ["int4:4"]},
-  {"op": "execute", "name": "divide", "params": ["int4:1"]}
+  {"op": "execute", "name": "divide", "params": ["int4:1"]},
+
+  {"op": "simple", "sql": "CREATE DOMAIN positive_int AS int4 CONSTRAINT above_zero CHECK (VALUE > 0)"},
+  {"op": "simple", "sql": "SELECT (-1)::positive_int"},
+  {"op": "prepare", "name": "domain", "sql": "SELECT ($1::int4)::positive_int::int4 AS n"},
+  {"op": "execute", "name": "domain", "params": ["int4:0"]},
+  {"op": "execute", "name": "domain", "params": ["int4:1"]},
+  {"op": "prepare", "name": "hint", "sql": "SELECT lable FROM items"},
+  {"op": "simple", "sql": "CREATE VIEW labels AS SELECT label FROM items"},
+  {"op": "simple", "sql": "DROP TABLE items"},
+  {"op": "simple", "sql": "DO $$ BEGIN RAISE EXCEPTION USING MESSAGE = 'all fields', ERRCODE = '22023', DETAIL = 'a detail', HINT = 'a hint', SCHEMA = 'a schema', TABLE = 'a table', COLUMN = 'a column', DATATYPE = 'a type', CONSTRAINT = 'a constraint'; END $$"}
 ]
