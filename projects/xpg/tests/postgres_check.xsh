@@ -1,5 +1,7 @@
 use src.pg
 
+use tests.typed_check
+
 proc main(...argv: List[Str]) {
   let port = argv[0] as Int
   let conn = pg.connect("127.0.0.1", port, "xpg", "postgres")?
@@ -96,4 +98,5 @@ proc main(...argv: List[Str]) {
   assert reused.result.rows[0][0] == "3"
   let _ = pg.close(reused.conn)?
   print "PostgreSQL batch, typed columns, UTF-8, NULL, bound parameters, bounded extended query, rollback and recovery passed"
+  typed_check.check(port)
 }

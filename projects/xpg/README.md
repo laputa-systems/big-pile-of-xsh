@@ -20,9 +20,12 @@ errors and connection reuse. See `PARITY.md`.
 | Path | Purpose |
 | --- | --- |
 | `src/pg.xsh` | Client library: wire codec, `connect`, `query`, `query_all`, `query_params`, `close`, typed text converters. |
+| `src/typed.xsh` | Named prepared statements, typed binary values and bounded portals, on top of `pg.xsh`. |
 | `src/mock_server.xsh` | Dev-only mock backend: canned synthetic replies, `AuthenticationOk` only, simple and bounded extended query, `SELECT auth_md5` sentinel that requests MD5. |
 | `tests/integration.xsh` | Native protocol and mock-backed tests. |
 | `tests/postgres_check.xsh` | Scoped real-server check against a disposable trust-authenticated server. |
+| `tests/typed_check.xsh` | Runs `reference/typed_steps.json` and compares the transcript with pgx. `postgres_check.xsh` calls it. |
+| `tests/typed_test.xsh` | Offline codec tests with byte values from the pinned server. |
 | `xsht-config.ini` | `module_path = .` so `use src.pg` resolves from the lane root. |
 
 ## Transaction status
@@ -77,6 +80,50 @@ print $bound.result.rows[0][0] ?? "null"
 let closed = pg.close(bound.conn)?
 ```
 
+## Prepared statements, typed values and portals
+
+```xsh
+use src.pg
+
+use src.typed
+
+proc main(...argv: List[Str]) {
+  let conn = pg.connect("127.0.0.1", 5432, "xpg", "postgres")?
+  let made = typed.prepare(conn, "half", "SELECT $1::numeric / 2 AS half, $2::text AS note")?
+  let done = typed.execute(made.conn, made.statement, [typed.Numeric("12.50"), typed.SqlNull], 10)?
+  for row in done.rows {
+    match row[0] {
+      typed.Numeric(text) => print $text
+      else => print "no number"
+    }
+  }
+  let closed = pg.close(done.conn)?
+}
+```
+
+- `PgValue` holds one value: `SqlNull`, `Boolean`, `Int2`, `Int4`, `Int8`,
+  `Float8`, `Text`, `Bytea` or `Numeric`. `SqlNull` and an empty `Text` or
+  `Bytea` are different values. Both directions use binary format.
+- `Numeric` holds exact decimal text and keeps the scale (`1.500` stays
+  `1.500`). It accepts digits with an optional sign and fraction, `NaN`,
+  `Infinity` and `-Infinity`. It has no exponent form.
+- A value must match the parameter type that the server reported. `Int4`
+  is not widened to int8. `Text` also fits varchar.
+- A statement with a column of another type, for example timestamptz, can
+  be prepared, but running it fails before anything is sent. A parameter of
+  another type takes only `SqlNull`.
+- `execute` returns at most `max_rows` rows (1 to 1024) and drops the rest.
+  `open_portal`, `fetch` and `close_portal` read a larger result in steps.
+  `suspended` is true when the limit ended the read, also if no row is left.
+- A portal needs an open transaction, since a portal ends with one.
+- After an error the connection is in step with the server. An error holds
+  no connection record, so call `refresh` to get the transaction status.
+  Rows that came before the error are dropped.
+- One operation keeps at most 64 MiB of replies. A single backend message
+  over 16 MiB leaves the connection unusable, so close it.
+- `PgError.Server` now also has the detail, hint, position, schema, table,
+  column, data type and constraint fields, each null when the server sent none.
+
 ## What works (L1 plus bounded extended slice)
 
 - Startup handshake with `user`/`database`, protocol 3.0.
@@ -98,8 +145,8 @@ let closed = pg.close(bound.conn)?
 
 ## Deliberately not implemented
 
-Named or prepared statements, portal close, resuming a suspended portal,
-binary parameter or result formats, COPY, transactions beyond observing
+COPY (refused, and the connection stays usable), array, date, time, UUID,
+JSON and float4 codecs, transactions beyond observing
 `ReadyForQuery` status, TLS, SCRAM/cleartext/MD5 authentication,
 connection pooling, cancellation. See `PARITY.md` for the frozen
 denominator and `FEEDBACK.md` for XSH deficiencies found while

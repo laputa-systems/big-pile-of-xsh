@@ -38,7 +38,8 @@ feedback index before filing.
 
 - **Expected:** SCRAM-SHA-256 needs PBKDF2-HMAC-SHA256 over a
   password; TLS needs a client handshake on `TcpConnection`.
-- **Observed:** `xsht api` has no pbkdf/scram item; `crypto`
+- **Observed:** `xsht api` has no pbkdf or scram item (checked again on
+  `fefd5975`, 2026-12-22); `crypto`
   exposes only HMAC-SHA256 (one-shot) and Ed25519 verify.
   `TcpConnection` has `tls_accept` (server side) but no
   `tls_connect` / client handshake. `net` is HTTP-only.
@@ -98,6 +99,34 @@ feedback index before filing.
   exist only to translate). A `map_err`-style combinator or
   error-family conversion would remove most of it.
 - **Severity:** medium for any protocol client.
+
+## 8. `range` counts down without saying so (docs, low)
+
+On `fefd5975`, `range(-1)` yields 0 and `range(2, 0)` yields 2 and 1.
+`xsht api language:stream.range` says "Start, end, and step define the
+half-open traversal" and SPEC.md does not mention a direction. The first
+`decode_numeric` built its integer part with `range(weight + 1)`, where the
+weight of 0.00001 is -2, and returned `1000.00001`. The comparison with pgx
+caught it. An explicit `weight < 0` branch fixed it. Proposed contract: state
+in both places that an end below the start counts down.
+
+```xsh
+print f"{[f"{i}" for i in range(-1)].join(" ")}"
+```
+
+## 9. No hint for `fail` or `return` in a bound `match` arm (diagnostics, low)
+
+`else => fail "x"` works when `match` is a statement. In
+`let n = match s { "a" => 1, else => fail "x" }` it needs braces. With `fail`
+the errors are "expected `,` or newline after match arm" and "`else` must be
+the last match arm". `guard ... else fail` already has a message of its own
+(`parse.guard-else-fail`). This extends entry 6.
+
+## 10. A stray unresolved name in a refused f-string (diagnostics, low)
+
+`print f"{[i for i in range(1)]} {[i for i in range(2)]}"` is refused because
+a list has no display text. It also reports the first `i` as an unresolved name.
+With one comprehension that extra error is absent.
 
 ## Not deficiencies (verified working)
 
