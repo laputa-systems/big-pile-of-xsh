@@ -25,9 +25,16 @@ export enum DecodeError {
     BadFuncIndex(Int),
     BadLocalIndex(Int),
     BadMemoryIndex(Int),
+    BadName(Int),
+    TooManyLocals(Int),
     SectionMismatch,
     TrailingBytes,
 }
+
+# WABT and V8 allow 50,000 declared locals in a function. The module total is
+# this lane's own bound: a seven-byte body can declare 50,000 locals.
+const MAX_FUNCTION_LOCALS = 50000
+const MAX_MODULE_LOCALS = 1000000
 
 ## Value types in the scoped core.
 export enum ValType {
@@ -35,9 +42,6 @@ export enum ValType {
     I64,
     F32,
     F64,
-    V128,
-    FuncRef,
-    ExternRef,
 }
 
 ## A function type: parameter and result value types.
@@ -256,7 +260,18 @@ pure byte_at(data: Bytes, pos: Int) -> Result[Int, DecodeError] {
   }
 }
 
+# Counts, sizes and indices are u32.
 pure read_u(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
+  match leb.decode_u32(data, pos) {
+    Ok(r) => Ok({value: r.value, next: r.next})
+    Err(.Truncated) => Err(Truncated(pos))
+    Err(.Overflow(s)) => Err(Overflow(s))
+    else => Err(Truncated(pos))
+  }
+}
+
+# WABT reads memory offsets and limits as 64-bit fields; the validator bounds them.
+pure read_u64(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
   match leb.decode_u(data, pos) {
     Ok(r) => Ok({value: r.value, next: r.next})
     Err(.Truncated) => Err(Truncated(pos))
@@ -265,6 +280,17 @@ pure read_u(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
   }
 }
 
+# The i32.const immediate.
+pure read_s32(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
+  match leb.decode_s32(data, pos) {
+    Ok(r) => Ok({value: r.value, next: r.next})
+    Err(.Truncated) => Err(Truncated(pos))
+    Err(.Overflow(s)) => Err(Overflow(s))
+    else => Err(Truncated(pos))
+  }
+}
+
+# The i64.const immediate.
 pure read_s(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
   match leb.decode_s(data, pos) {
     Ok(r) => Ok({value: r.value, next: r.next})
@@ -276,10 +302,14 @@ pure read_s(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
 
 pure read_name(data: Bytes, pos: Int) -> Result[NameRead, DecodeError] {
   let len = read_u(data, pos)?
-  return Err(Truncated(len.next)) when len.value < 0 or len.value > data.len() - len.next
+  return Err(Truncated(len.next)) when len.value > data.len() - len.next
 
   let slice = data.slice(len.next, len.value)
-  Ok({name: slice.decode_lossy(), next: len.next + len.value})
+  if let Ok(name) = slice.utf8() {
+    Ok({name: name, next: len.next + len.value})
+  } else {
+    Err(BadName(len.next))
+  }
 }
 
 pure val_type(data: Bytes, pos: Int) -> Result[ValRead, DecodeError] {
@@ -292,12 +322,6 @@ pure val_type(data: Bytes, pos: Int) -> Result[ValRead, DecodeError] {
     Ok({vt: F32, next: pos + 1})
   } else if b == 124 {
     Ok({vt: F64, next: pos + 1})
-  } else if b == 128 {
-    Ok({vt: V128, next: pos + 1})
-  } else if b == 129 {
-    Ok({vt: FuncRef, next: pos + 1})
-  } else if b == 130 {
-    Ok({vt: ExternRef, next: pos + 1})
   } else {
     Err(BadValType(b))
   }
@@ -357,15 +381,15 @@ pure decode_func_types(data: Bytes, start: Int, end: Int) -> Result[List[Int], D
 }
 
 pure decode_limits(data: Bytes, pos: Int) -> Result[LimitRead, DecodeError] {
-  let flags = read_u(data, pos)?
-  return Err(BadLimits(flags.value)) when flags.value != 0 and flags.value != 1
+  let flags = byte_at(data, pos)?
+  return Err(BadLimits(flags)) when flags != 0 and flags != 1
 
-  let min = read_u(data, flags.next)?
-  if flags.value == 1 {
-    let max = read_u(data, min.next)?
-    Ok({mem: {flags: flags.value, min: min.value, max: max.value}, next: max.next})
+  let min = read_u64(data, pos + 1)?
+  if flags == 1 {
+    let max = read_u64(data, min.next)?
+    Ok({mem: {flags: flags, min: min.value, max: max.value}, next: max.next})
   } else {
-    Ok({mem: {flags: flags.value, min: min.value, max: -1}, next: min.next})
+    Ok({mem: {flags: flags, min: min.value, max: -1}, next: min.next})
   }
 }
 
@@ -416,7 +440,7 @@ pure decode_exports(data: Bytes, start: Int, end: Int) -> Result[List[Export], D
 
 pure decode_memarg(data: Bytes, pos: Int) -> Result[MemArgRead, DecodeError] {
   let align = read_u(data, pos)?
-  let offset = read_u(data, align.next)?
+  let offset = read_u64(data, align.next)?
   Ok({arg: {align: align.value, offset: offset.value}, next: offset.next})
 }
 
@@ -540,7 +564,7 @@ pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
     let v = read_u(data, pos + 1)?
     Ok({instr: GlobalSet(v.value), next: v.next})
   } else if op == 65 {
-    let v = read_s(data, pos + 1)?
+    let v = read_s32(data, pos + 1)?
     Ok({instr: I32Const(v.value), next: v.next})
   } else if op == 66 {
     let v = read_s(data, pos + 1)?
@@ -796,24 +820,24 @@ pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
 
 pure decode_body(data: Bytes, start: Int, section_end: Int) -> Result[BodyRead, DecodeError] {
   let size = read_u(data, start)?
-  return Err(Truncated(start)) when size.value < 0 or size.next + size.value > section_end
+  return Err(Truncated(start)) when size.value > section_end - size.next
 
   let body_end = size.next + size.value
   let groups = read_u(data, size.next)?
-  var locals: List[ValType] = []
   var i: Int = groups.next
-  var g: Int = 0
-  while g < groups.value {
-    let cnt = read_u(data, i)?
-    let v = val_type(data, cnt.next)?
-    var j: Int = 0
-    while j < cnt.value {
-      locals = locals + [v.vt]
-      j = j + 1
-    }
+  var g = 0
+  var total = 0
+  let locals: List[ValType] = collect {
+    while g < groups.value {
+      let cnt = read_u(data, i)?
+      total = total + cnt.value
+      return Err(TooManyLocals(total)) when total > MAX_FUNCTION_LOCALS
+      let v = val_type(data, cnt.next)?
+      for _ in range(cnt.value) { yield v.vt }
 
-    i = v.next
-    g = g + 1
+      i = v.next
+      g = g + 1
+    }
   }
 
   var instrs: List[Instr] = []
@@ -856,7 +880,7 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
     let sid = byte_at(data, pos)?
     pos = pos + 1
     let sz = read_u(data, pos)?
-    return Err(Truncated(sz.next)) when sz.value < 0 or sz.next + sz.value > data.len()
+    return Err(Truncated(sz.next)) when sz.value > data.len() - sz.next
 
     let start = sz.next
     let end = start + sz.value
@@ -897,8 +921,11 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
       var i: Int = count.next
       var k: Int = 0
       var new_bodies: List[FuncBody] = []
+      var locals: Int = 0
       while k < count.value {
         let b = decode_body(data, i, end)?
+        locals = locals + b.body.locals.len()
+        return Err(TooManyLocals(locals)) when locals > MAX_MODULE_LOCALS
         new_bodies = new_bodies + [b.body]
         i = b.next
         k = k + 1

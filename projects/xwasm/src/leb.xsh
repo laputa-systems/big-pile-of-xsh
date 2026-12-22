@@ -47,6 +47,24 @@ export pure decode_u(data: Bytes, pos: Int) -> Result[LebRead, LebError] {
   Ok({value: result, next: i})
 }
 
+## Decodes an unsigned 32-bit integer starting at `pos`: at most five bytes,
+## value at most 2^32 - 1.
+export pure decode_u32(data: Bytes, pos: Int) -> Result[LebRead, LebError] {
+  let read = decode_u(data, pos)?
+  return Err(Overflow(32)) when read.next - pos > 5 or read.value > 4294967295
+
+  Ok(read)
+}
+
+## Decodes a signed 32-bit integer starting at `pos`: at most five bytes,
+## value from -2^31 to 2^31 - 1.
+export pure decode_s32(data: Bytes, pos: Int) -> Result[LebRead, LebError] {
+  let read = decode_s(data, pos)?
+  return Err(Overflow(32)) when read.next - pos > 5 or read.value < -2147483648 or read.value > 2147483647
+
+  Ok(read)
+}
+
 ## Decodes a signed LEB128 integer starting at `pos`.
 ## Sign-extends from the final byte's sign bit. Rejects truncated input
 ## and encodings that need more than 64 bits.

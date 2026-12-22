@@ -1,7 +1,8 @@
 #!/bin/sh
 # Compare the interpreter with WABT's wasm-interp on calls, loops, traps and
-# every supported numeric and memory operation. Run from projects/xwasm with
-# xsh, wat2wasm and wasm-interp on PATH. Usage: reference/execution.sh SCRATCH-DIRECTORY
+# every supported numeric and memory operation, then compare raw module bytes with
+# wasm-validate (malformed.sh). Run from projects/xwasm with
+# xsh, wat2wasm, wasm-interp and wasm-validate on PATH. Usage: reference/execution.sh SCRATCH-DIRECTORY
 set -eu
 out=$1
 mkdir -p "$out"
@@ -33,3 +34,4 @@ for shape in '1 4 8' '1 200 8' '16 200 8' '1024 200 8' '1024 200 16384'; do
     cmp "$out/work.expected" "$out/work.actual"
     echo "memory_work $shape: $(cat "$out/work.actual")"
 done
+reference/malformed.sh "$out"
