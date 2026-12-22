@@ -194,7 +194,6 @@ pure default_value(t: decode.ValType) -> Value {
     decode.I64 => I64(0)
     decode.F32 => F32(0)
     decode.F64 => F64(0)
-    else => I32(0)
   }
 }
 
@@ -1062,7 +1061,6 @@ pure stack_value(bits: Int, t: decode.ValType) -> Value {
     decode.I64 => I64(bits)
     decode.F32 => F32(u32(bits))
     decode.F64 => F64(bits)
-    else => I32(0)
   }
 }
 
