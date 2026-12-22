@@ -18,7 +18,7 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-2 | Integer pack rejects negatives. Unpack uses signed interpretation only at width 8 | xarrow, xgrpc, xpg, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | consumed in `867789772` |
 | FB-3 | No float pack / float→bits primitive (`unpack_float` only) | xarrow, xgrpc, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | consumed in `867789772` |
 | FB-4 | `UInt` exists. Full unsigned 64-bit wire range exceeds the `Int` result of `parse_uint` | xarrow, xgrpc, xwasm | semantic limitation | medium | — | recorded, unfiled |
-| FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | [XSH #944](https://github.com/laputa-systems/xsh/pull/944) | concat copies consumed in `763c36a8`, mutable storage still open |
+| FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | [XSH #944](https://github.com/laputa-systems/xsh/pull/944) | concat copies consumed in `763c36a8`, mutable storage still open. Slices share storage. xwasm now stores in constant time on a map of eight-byte cells; its [measurements](../projects/xwasm/FEEDBACK.md) say what a byte buffer would have to beat |
 | FB-6 | [Shared listeners work, but socket waits lack multiplexing and resumable writes](../projects/xnats/FEEDBACK.md) | xnats | missing primitive | high | — | recorded, unfiled |
 | FB-7 | [Internal HTTP/2 client negotiation lacks public streams, trailers and server support](../projects/xgrpc/FEEDBACK.md) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
 | FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
@@ -43,6 +43,13 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-27 | [Two record literal shapes lose the expected type](#record-literals-that-lose-the-expected-type): a nested list whose records differ in an optional field, and `{}` for a `Map` field in a spread. The first reports "expected List[Record], found List[Record]" | xcrdt | inference | low | — | open on `fefd5975` |
 | FB-28 | A failed `assert a == b` on two Results prints `left: Result`, `right: Result`. Records, lists and optionals print their content | xical | diagnostics | low | — | open on `fefd5975` |
 | FB-29 | `{name.upper(): 1 for name in names}` is answered with "write `set.from([])`". The fix is `[name.upper()]: 1` | xical | diagnostics | low | — | open on `fefd5975` |
+| FB-30 | [Passing a `Map` or `List` local to a function and then storing into it walks the whole collection on every store](#storing-after-a-call) | xwasm | performance | high | — | open on `fefd5975` |
+| FB-31 | A `match` on an enum value tests its arms in order, about 1,430 instructions for each arm passed over. An interpreter loop over 180 opcodes pays for it on every step | xwasm | performance | medium | — | open on `fefd5975` |
+| FB-32 | [Two list shapes pass type checking and fail in `compact.indexed-build`](#lists-the-verifier-refuses): a list literal returned as `Any`, and an empty list field inside a comprehension that a constructor takes | xwasm, XSH tests | bug | medium | — | open on `fefd5975` |
+| FB-33 | `bytes.unpack_signed` costs 15,838 instructions and 13 allocations per number, `Bytes.byte_at` 1,136 and none. A columnar decode spends about 40% of its instructions there. One call that converts a whole buffer would help more than mutable bytes | xarrow | performance | medium | — | open on `fefd5975` |
+| FB-34 | The same loop over a list costs about nine times as much when the function's parameter type is inferred: 17,500 against 1,900 instructions per item. No diagnostic says so | xarrow | performance | medium | — | open on `fefd5975` |
+| FB-35 | `range(end)` counts down when `end` is negative, so `range(-1)` yields `0`, and `range(2, 0)` yields `2, 1`. The formal cases define this, the API reference does not mention it. It caused a wrong numeric value in xpg | xpg | docs | medium | — | open on `fefd5975` |
+| FB-36 | Three diagnostics mislead: a bare `fail` arm in a bound `match` reports a missing `,` instead of asking for braces; a refused f-string over a comprehension also reports its loop name as unresolved; `lint.prefer-inferred-variant` asks for an edit that no longer parses when the variant starts a line | xpg, xgrpc | diagnostics | low | — | open on `fefd5975` |
 
 ## Release comparison on Linux arm64 musl
 
@@ -132,7 +139,7 @@ ZigZag values from the checked operations and matches all 4,096 Go
 `protowire` rows from `fixtures/words.xsh`. The two production files lost
 295 lines and gained 54. Neither change touches the range of `UInt` or
 decimal parsing. Public unsigned Protobuf values still use two words.
-Wasm memory still rebuilds an entire list on each store.
+The Wasm interpreter no longer rebuilds a list on each store. It keeps memory in 512-byte chunks and stores in constant time (one step fell from 1,050M to 5.8M instructions at one page).
 
 ## Measuring peak RSS
 
@@ -309,6 +316,50 @@ let map = [state, {...state, names: {}}]        # expected names: Map[Int], foun
 ```
 
 Annotating the binding accepts the last one.
+
+## Storing after a call
+
+An in-place store into a `Map` or `List` local takes constant time, and so does passing it to a pure function. Alternating the two makes each store take time proportional to the whole collection, without extra allocation: 724 us against 1 us for 1,000 entries of 64 numbers on `fefd5975`, x86_64.
+
+```xsh
+pure peek(m: Map[Int, List[Int]]) -> Int { m[0][0] }
+
+pure work(entries: Int, count: Int) -> Int {
+  let row = [0 for _ in range(64)]
+  var m: Map[Int, List[Int]] = {[i]: row for i in range(entries)}
+  var total = 0
+  for i in range(count) {
+    total += peek(m)
+    m[0][1] = i
+  }
+  total
+}
+print f"{work(1000, 100)}"
+```
+
+## Lists the verifier refuses
+
+```xsh
+type Item = {tags: List[Int], n: Int}
+type Box = {items: List[Item]}
+pure make(ns: List[Int]) -> Box { Box(items: [{tags: [], n: n} for n in ns]) }
+print make([1]).items.len()
+```
+
+`xsht check` reports `compact.indexed-build`: "ground match expression has no subject contract". `tags: [0]` or `Item(...)` in place of the literal passes. This one reports "ground list producer has no item contract":
+
+```xsh
+enum Side { Left, Right }
+pure side(value: Side, m: Map[Int]) -> Int {
+  match value {
+    Left => return m.len()
+    Right => return 0 - m.len()
+  }
+}
+proc main() -> Result[Any] {
+  [1, 2]
+}
+```
 
 ## Producer review order
 

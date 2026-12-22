@@ -271,6 +271,7 @@ xwasm)
     awk 'NF != 3 || $2 != "=>" || $3 != "i32:1" {exit 1} END {if (NR != 9) exit 1}' values
     wat2wasm "$project/reference/float_bits.wat" -o float_bits.wasm
     cmp float_bits.wasm "$project/fixtures/float_bits.wasm"
+    (cd "$project" && reference/execution.sh "$work/execution")
     (cd "$project" && xsht test tests/integers_test.xsh)
     ;;
 xpg)

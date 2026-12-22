@@ -208,10 +208,10 @@ Foreign tools stay outside the production import path.
 | Lane | Native tests | Comparison |
 |---|---:|---|
 | [xnats](projects/xnats/PARITY.md) | 54 | Pinned nats-server and nats.go, including delivery limits, queues, request/reply and a stalled subscriber |
-| [xarrow](projects/xarrow/PARITY.md) | 71 | Five primitive columns in both directions with PyArrow 26.0.1, including nullable sliced multi-batch streams |
-| [xgrpc](projects/xgrpc/PARITY.md) | 53 | Pinned Python Protobuf runtime and Go v1.36.12 wire cases including float boundaries and descriptor metadata, no RPC transport |
-| [xpg](projects/xpg/PARITY.md) | 25 | PostgreSQL 16.16 baseline and pinned 20devel, including pgx comparisons of nullable bound parameters, multiple results and error recovery on 20devel |
-| [xwasm](projects/xwasm/PARITY.md) | 146 | Two official memory bounds, 68 WAT validation cases, 17 integer assertions, nine word assertions and raw float constants with pinned WABT |
+| [xarrow](projects/xarrow/PARITY.md) | 75 | Seven column types in both directions with PyArrow 26.0.1, including dates, timestamps, nullable sliced streams and a table of up to 100,000 rows, and 21 refused streams |
+| [xgrpc](projects/xgrpc/PARITY.md) | 67 | Typed messages from a protoc descriptor set against Go and pure-Python Protobuf: 89 named cases, 2,200 seeded messages and 600 damaged ones, plus the earlier wire cases. No RPC transport |
+| [xpg](projects/xpg/PARITY.md) | 31 | PostgreSQL 16.16 baseline and pinned 20devel. pgx and XSH run the same 105 steps of prepared statements, typed values, portals and errors with equal transcripts |
+| [xwasm](projects/xwasm/PARITY.md) | 156 | Pinned WABT: 1,109 execution results including 183 traps, 68 WAT validation cases, two official memory bounds, integer and word assertions and raw float constants |
 | [xcrdt](projects/xcrdt/PARITY.md) | 41 | Automerge 3.6.0 in both directions: scalar map changes, list creation, insertion, update and deletion. 742 exported changes from 40 seeded histories are byte-identical, and heads, order and conflict sets agree after every step |
 | [xical](projects/xical/PARITY.md) | 56 | Pinned libical: 1,011 fields of 14 calendars, parsed and emitted, 100 refused files, 30,757 time conversions in zones a calendar defines, content lines and 67 recurrence instants |
 | [xgeo](projects/xgeo/PARITY.md) | 39 | H3 C: IDs, point-to-cell and cell centers at resolutions 0-15, 3,178,980 hierarchy rows, boundaries of 82,076 cells and 229,227 disk, ring and neighbor rows, all matching |
