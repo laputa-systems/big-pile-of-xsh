@@ -155,8 +155,7 @@ pure check_end(start: values.Time, end: End) -> Result[Unit, CalendarError] {
     }
     Lasting(span) => {
       return Err(InvalidEnd) when span.negative
-      let timed = span.hours != 0 or span.minutes != 0 or span.seconds != 0
-      return Err(InvalidEnd) when start.form is .DateOnly and timed
+      return Err(InvalidEnd) when start.form is .DateOnly and span.timed
     }
   }
 
@@ -185,6 +184,11 @@ export pure event(component: Component, method = false) -> Result[Event, Calenda
   if let line = finish {
     end = At(time_of("DTEND", line)?)
   } else if let line = lasting {
+    match values.check_duration_type(line) {
+      Ok(_) => ()
+      Err(error) => return Err(Value("DURATION", error))
+    }
+
     match values.parse_duration(line.value) {
       Ok(value) => end = Lasting(value)
       Err(error) => return Err(Value("DURATION", error))
@@ -253,8 +257,15 @@ export pure parse(input: Bytes) -> Result[Calendar, CalendarError] {
 }
 
 ## Validate a calendar and write it with RFC 5545 folding.
+## A result that `parse` would refuse for its size or line count is an error.
 export pure emit(calendar: Calendar) -> Result[Str, CalendarError] {
   let components = validate(calendar)?.components
+  var count = 0
+  for component in components {
+    count += component.properties.len() + 2
+  }
+
+  return Err(TooManyLines) when count > MAX_LINES
   var open = []
   let output: List[Str] = collect {
     for component in components {
@@ -280,7 +291,9 @@ export pure emit(calendar: Calendar) -> Result[Str, CalendarError] {
       open = open[0..open.len() - 1]
     }
   }
-  Ok(output.join(""))
+  let text = output.join("")
+  return Err(Line(.TooLarge)) when text.byte_len() > lines.MAX_OCTETS
+  Ok(text)
 }
 
 pure written(name: Str, value: values.Time) -> Result[content.ParameterizedLine, CalendarError] {

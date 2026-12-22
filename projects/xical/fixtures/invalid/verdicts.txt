@@ -9,9 +9,11 @@ blank_line invalid-line accepted 3.1
 byte_order_mark invalid-line accepted 3.1
 control_character invalid-line accepted 3.1
 date_stamp invalid-time:DTSTAMP flagged 3.8.7.2
+duration_as_text unsupported-value-type:DURATION flagged 3.8.2.5
 duration_bare_p invalid-duration:DURATION accepted 3.3.6
 duration_bare_t invalid-duration:DURATION accepted 3.3.6
 duration_day_week invalid-duration:DURATION flagged 3.3.6
+duration_days_and_zero_time_for_date invalid-end accepted 3.6.1
 duration_days_after_t invalid-duration:DURATION flagged 3.3.6
 duration_empty invalid-duration:DURATION flagged 3.3.6
 duration_fraction invalid-duration:DURATION flagged 3.3.6
@@ -31,6 +33,7 @@ duration_trailing_t invalid-duration:DURATION accepted 3.3.6
 duration_two_signs invalid-duration:DURATION flagged 3.3.6
 duration_week_day invalid-duration:DURATION accepted 3.3.6
 duration_year invalid-duration:DURATION flagged 3.3.6
+duration_zero_time_for_date invalid-end accepted 3.6.1
 empty invalid-line rejected 3.1
 empty_name invalid-line flagged 3.1
 end_and_duration conflicting-end flagged 3.6.1
