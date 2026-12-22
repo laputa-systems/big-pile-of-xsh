@@ -1,0 +1,175 @@
+##! Prints a WAT module with one parameterless export per case, for every
+##! numeric and memory operation the interpreter supports. It holds operands
+##! only; the expected results come from running the module in WABT.
+##! Usage: xsh reference/operations.xsh numeric|memory
+
+const PAIRS_32 = [
+  ["0", "0"],
+  ["1", "0"],
+  ["7", "-3"],
+  ["-7", "3"],
+  ["-1", "1"],
+  ["-1", "-1"],
+  ["2147483647", "1"],
+  ["-2147483648", "-1"],
+  ["-2147483648", "1"],
+  ["-2147483648", "2147483647"],
+  ["0x80000000", "31"],
+  ["0x12345678", "32"],
+  ["0x9abcdef0", "-31"],
+  ["0xffff0000", "0x0f0ff0f0"],
+]
+const PAIRS_64 = [
+  ["0", "0"],
+  ["1", "0"],
+  ["7", "-3"],
+  ["-7", "3"],
+  ["-1", "1"],
+  ["-1", "-1"],
+  ["9223372036854775807", "1"],
+  ["-9223372036854775808", "-1"],
+  ["-9223372036854775808", "1"],
+  ["-9223372036854775808", "9223372036854775807"],
+  ["0x8000000000000000", "63"],
+  ["0x0123456789abcdef", "64"],
+  ["0xfedcba9876543210", "-31"],
+  ["0xffffffff00000000", "0x0f0ff0f0f0f00f0f"],
+]
+const BINARY = "add sub mul div_s div_u rem_s rem_u and or xor shl shr_s shr_u eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u"
+const FIRST_COMPARISON = 13
+
+proc emit(name: Str, result_type: Str, body: Str) [error, io] {
+  let results = if result_type == "" { "" } else { f" (result {result_type})" }
+  print f"  (func (export \"{name}\"){results} {body})"
+}
+
+proc numeric() {
+  for kind in ["i32", "i64"] {
+    let pairs = if kind == "i32" { PAIRS_32 } else { PAIRS_64 }
+    let names = BINARY.split(" ")
+    for index in range(names.len()) {
+      let op = f"{kind}.{names[index]}"
+      let result_type = if index >= FIRST_COMPARISON { "i32" } else { kind }
+      for n in range(pairs.len()) {
+        emit(f"{op}/{n}", result_type, f"({op} ({kind}.const {pairs[n][0]}) ({kind}.const {pairs[n][1]}))")
+      }
+    }
+
+    for op in [f"{kind}.eqz", f"{kind}.extend8_s", f"{kind}.extend16_s"] {
+      let result_type = if op.ends_with("eqz") { "i32" } else { kind }
+      for value in ["0", "1", "0x7f", "0x80", "0x7fff", "0x8000", "-1"] {
+        emit(f"{op}/{value}", result_type, f"({op} ({kind}.const {value}))")
+      }
+    }
+  }
+
+  for value in ["0", "-1", "0x7fffffff", "0x80000000", "0xffffffff", "0x123456789", "-9223372036854775808"] {
+    emit(f"i64.extend32_s/{value}", "i64", f"(i64.extend32_s (i64.const {value}))")
+    emit(f"i32.wrap_i64/{value}", "i32", f"(i32.wrap_i64 (i64.const {value}))")
+  }
+
+  for value in ["0", "1", "0x7fffffff", "0x80000000", "-1"] {
+    emit(f"i64.extend_i32_s/{value}", "i64", f"(i64.extend_i32_s (i32.const {value}))")
+    emit(f"i64.extend_i32_u/{value}", "i64", f"(i64.extend_i32_u (i32.const {value}))")
+  }
+
+  # Bit patterns: -0, infinity, a quiet and a signaling NaN with payloads.
+  for value in ["0x80000000", "0x7f800000", "0x7fc12345", "0xffa00001"] {
+    emit(f"f32.reinterpret_i32/{value}", "i32", f"(i32.reinterpret_f32 (f32.reinterpret_i32 (i32.const {value})))")
+  }
+
+  for value in ["0x8000000000000000", "0x7ff0000000000000", "0x7ff8123456789abc", "0xfff4000000000001"] {
+    emit(f"f64.reinterpret_i64/{value}", "i64", f"(i64.reinterpret_f64 (f64.reinterpret_i64 (i64.const {value})))")
+  }
+
+  emit("f32.const", "i32", "(i32.reinterpret_f32 (f32.const -nan:0x212345))")
+  emit("f64.const", "i64", "(i64.reinterpret_f64 (f64.const -0x1.8p-1074))")
+}
+
+# Addresses for an access of `width` bytes in one page: inside a word, across
+# words, across 512-byte chunks, the last one that fits, then ones that trap.
+# An effective address is a 33-bit sum, so -4 plus 8 must trap, not wrap to 4.
+pure places(width: Int) -> List[List[Str]] {
+  [
+    ["0", "0"],
+    ["8", "1"],
+    ["13", "0"],
+    ["500", "11"],
+    ["1021", "0"],
+    ["0", f"{65536 - width}"],
+    [f"{65536 - width}", "0"],
+    [f"{65537 - width}", "0"],
+    ["65536", "0"],
+    ["0", "65536"],
+    ["-4", "8"],
+    ["-1", "0"],
+    ["0", "4294967295"],
+    ["-1", "4294967295"],
+  ]
+}
+
+pure width_of(op: Str) -> Int {
+  let access = op.split(".")[1]
+  if "8" in access { 1 } else if "16" in access { 2 } else if "32" in access { 4 } else if "64." in op { 8 } else { 4 }
+}
+
+pure as_bits(op: Str, load: Str) -> Str {
+  if op.starts_with("f32") {
+    f"(i32.reinterpret_f32 {load})"
+  } else if op.starts_with("f64") {
+    f"(i64.reinterpret_f64 {load})"
+  } else {
+    load
+  }
+}
+
+proc memory() {
+  # A repeating pattern whose bytes all differ and half of which are negative.
+  let pattern = "0xf1e2d3c4b5a69788"
+  print f"  (func (export \"seed\") (local i32) (loop \$l (i64.store (local.get 0) (i64.xor (i64.const {pattern}) (i64.extend_i32_u (local.get 0)))) (br_if \$l (i32.lt_u (local.tee 0 (i32.add (local.get 0) (i32.const 8))) (i32.const 1048)))) (i64.store (i32.const 65528) (i64.const {pattern})))"
+  let loads = "i32.load i32.load8_u i32.load8_s i32.load16_u i32.load16_s i64.load i64.load8_u i64.load8_s i64.load16_u i64.load16_s i64.load32_u i64.load32_s f32.load f64.load"
+  for op in loads.split(" ") {
+    let result_type = if "64." in op { "i64" } else { "i32" }
+    let spots = width_of(op) |> places(_)
+    for n in range(spots.len()) {
+      emit(f"{op}/{n}", result_type, as_bits(op, f"({op} offset={spots[n][1]} (i32.const {spots[n][0]}))"))
+    }
+  }
+
+  let stores = "i32.store i32.store8 i32.store16 i64.store i64.store8 i64.store16 i64.store32 f32.store f64.store"
+  for op in stores.split(" ") {
+    let kind = op.split(".")[0]
+    let value = if kind == "f32" {
+      "(f32.reinterpret_i32 (i32.const 0xffa1b2c3))"
+    } else if kind == "f64" {
+      "(f64.reinterpret_i64 (i64.const 0xfff4a1b2c3d4e5f6))"
+    } else {
+      f"({kind}.const -0x5a4b3c2e)"
+    }
+    let spots = width_of(op) |> places(_)
+    for n in range(spots.len()) {
+      emit(f"{op}/{n}", "", f"({op} offset={spots[n][1]} (i32.const {spots[n][0]}) {value})")
+    }
+
+    # Digest of every byte the stores above may have touched.
+    for region in ["0", "480", "1000", "65472"] {
+      emit(f"{op}/after-{region}", "i64", f"(call \$digest (i32.const {region}))")
+    }
+  }
+
+  print "  (func \$digest (param i32) (result i64) (local i32 i64) (loop \$l (local.set 2 (i64.add (i64.mul (local.get 2) (i64.const 31)) (i64.load (i32.add (local.get 0) (local.get 1))))) (br_if \$l (i32.lt_u (local.tee 1 (i32.add (local.get 1) (i32.const 8))) (i32.const 64)))) (local.get 2))"
+}
+
+cli main(part: Str) [error, io] {
+  print "(module"
+  match part {
+    "numeric" => numeric()
+    "memory" => {
+      print "  (memory 1)"
+      memory()
+    }
+    else => fail "expected numeric or memory"
+  }
+
+  print ")"
+}

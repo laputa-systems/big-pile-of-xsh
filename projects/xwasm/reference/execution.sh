@@ -1,0 +1,35 @@
+#!/bin/sh
+# Compare the interpreter with WABT's wasm-interp on calls, loops, traps and
+# every supported numeric and memory operation. Run from projects/xwasm with
+# xsh, wat2wasm and wasm-interp on PATH. Usage: reference/execution.sh SCRATCH-DIRECTORY
+set -eu
+out=$1
+mkdir -p "$out"
+# WABT appends the address and limit to a memory trap; the class is compared.
+interp() { wasm-interp "$1" --run-all-exports | sed 's/: access at .* >= max value [0-9]*$//'; }
+compare() {
+    interp "$out/$1.wasm" > "$out/$1.expected"
+    test "$(wc -l < "$out/$1.expected")" -eq "$2"
+    xsh src/run.xsh "$out/$1.wasm" > "$out/$1.actual"
+    cmp "$out/$1.expected" "$out/$1.actual"
+    cmp "$out/$1.wasm" "fixtures/$1.wasm"
+    cmp "$out/$1.expected" "fixtures/$1.expected"
+    echo "$1: $2 results match, $(grep -c 'error: ' "$out/$1.expected" || :) of them traps"
+}
+wat2wasm reference/calls.wat -o "$out/calls.wasm"
+compare calls 30
+for part in numeric memory; do
+    xsh reference/operations.xsh "$part" > "$out/$part.wat"
+    wat2wasm "$out/$part.wat" -o "$out/$part.wasm"
+done
+compare numeric 720
+compare memory 359
+# PAGES COUNT STRIDE; the same shapes fixtures/memory_work.sh measures.
+for shape in '1 4 8' '1 200 8' '16 200 8' '1024 200 8' '1024 200 16384'; do
+    set -- $shape
+    fixtures/memory_work.sh "$1" "$2" "$3" "$out/work.wasm"
+    interp "$out/work.wasm" > "$out/work.expected"
+    xsh src/run.xsh "$out/work.wasm" > "$out/work.actual"
+    cmp "$out/work.expected" "$out/work.actual"
+    echo "memory_work $shape: $(cat "$out/work.actual")"
+done

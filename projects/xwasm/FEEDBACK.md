@@ -58,7 +58,7 @@ all patterns on the wire while keeping XSH arithmetic checked.
 `bytes.from_ints` / `bytes.pack_le` / `bytes.unpack_le` /
 `bytes.unpack_float`. The current release adds `bytes.pack_float` but still has no way to
 write a single byte in place. The interpreter keeps memory as
-`List[Int]` and rebuilds it on store; the decoder reads bytes via
+eight-byte cells in lists (F14); the decoder reads bytes via
 `byte_at` + `?? -1`.
 
 ## F5 — No `f32` type; float arithmetic is host-`Float` only — feature
@@ -135,6 +135,103 @@ no signedness parameter; the contract says "the selected signedness
 is explicit" but the signature shown by `xsht api` does not expose
 one. The lane avoids these for signed i32 values and uses explicit
 LEB128 / manual byte assembly instead.
+
+## F11 — record literal with an empty list inside a constructor argument — bug
+
+Release `fefd5975`, Linux x86_64. `xsht check` stops with
+`compact.indexed-build`: "ground match expression has no subject contract …
+ExprListComp". There is no match in the program. Expected: accepted, prints 1.
+
+```xsh
+type Item = {tags: List[Int], n: Int}
+type Box = {items: List[Item]}
+pure make(ns: List[Int]) -> Box { Box(items: [{tags: [], n: n} for n in ns]) }
+print make([1]).items.len()
+```
+
+`tags: [0]`, `Item(tags: [], n: n)` and `{items: …}` in place of `Box(items: …)`
+each pass. The test helper `with_body` uses `decode.FuncBody(…)` for this reason.
+
+## F12 — an in-place store after passing the collection to a function walks all of it — performance
+
+Release `fefd5975`. `m[k][i] = v` on a local map of lists takes constant time.
+So does passing the map to a pure function. When a loop does both, each store
+takes time proportional to the whole collection, with no extra allocation.
+Execution CPU per iteration, 1,000 iterations, one process each:
+
+| Entries × cells | Store only | Call only | Call, then store |
+|---|---:|---:|---:|
+| 10 × 64 | | | 14 µs |
+| 100 × 64 | | | 62 µs |
+| 1,000 × 64 | 1.0 µs | 2.0 µs | 724 µs |
+
+A `List[List[Int]]` of 1,000 × 64 takes 1,068 µs. In the interpreter a helper
+that read memory made the 800-word sparse workload take 2.2 s instead of
+0.5 s. Loads are now written out inside the loop. Expected: after the call has
+returned and dropped its argument, the store is as cheap as without the call.
+
+```xsh
+pure peek(m: Map[Int, List[Int]]) -> Int { m[0][0] }
+pure work(entries: Int, count: Int) -> Int {
+  let row = [0 for _ in range(64)]
+  var m: Map[Int, List[Int]] = {[i]: row for i in range(entries)}
+  var total = 0
+  for i in range(count) {
+    total += peek(m)
+    m[0][1] = i
+  }
+  total
+}
+```
+
+## F13 — `match` on an enum tests arms in order — performance
+
+Release `fefd5975`, callgrind instructions per call of a function that matches
+one `Int` payload, 500 calls minus none:
+
+| Arms | Arm taken | Instructions |
+|---:|---:|---:|
+| 4 | 1 | 22,038 |
+| 4 | 4 | 26,377 |
+| 160 | 1 | 30,877 |
+| 160 | 80 | 144,958 |
+| 160 | 160 | 258,558 |
+
+Each arm passed over costs about 1,430 instructions. An instruction set is the
+natural use of a large enum, and `execute` has 141 arms. Expected: when all
+arms are plain variants of one enum, dispatch cost does not depend on position.
+
+## F14 — what a mutable byte buffer would have to beat (FB-5) — feature
+
+`fixtures/memory_cells.xsh` measures one eight-byte access without the
+interpreter around it. Callgrind instructions per access on `fefd5975`, with
+the empty loop (4,098) subtracted:
+
+| Access | Instructions |
+|---|---:|
+| one `word_xor` call, the floor for one method call | 3,631 |
+| store, aligned | 22,702 |
+| store, three bytes off alignment | 45,490 |
+| load, aligned | 15,515 |
+| load, three bytes off alignment | 28,889 |
+| aligned load from immutable `Bytes`, `slice` and `unpack_le` | 15,916 |
+
+These figures include a few string comparisons that select the mode. A buffer
+helps this lane only if it provides all of the following:
+
+- A bounds-checked little-endian load and store of 1, 2, 4 and 8 bytes at any
+  byte offset, each as one call of about 4,000 instructions. That would be 4 to
+  11 times cheaper than the table. A byte-only setter would need eight calls
+  for one word, about 29,000 instructions, and lose to the cells.
+- In-place mutation through a mutable local that stays constant-time after the
+  buffer has been passed to a function (F12), with value semantics for copies.
+- One byte per byte. Cells take 2.2 KB per 512 bytes, about 4.3 times.
+- Zero-filled creation without touching every byte, or sparse storage. 1,024
+  pages cost nothing here until written; a flat buffer would take 64 MB.
+
+The gain for the whole interpreter is limited. An `i64.store` costs about
+123,000 instructions there, of which about 23,000 are the memory update, so an
+ideal buffer saves at most about a fifth. F13 is the larger cost.
 
 ## Not deficiencies
 
