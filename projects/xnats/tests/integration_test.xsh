@@ -768,7 +768,7 @@ proc scripted(sent: Bytes) -> Result[Pair, Error] {
   let server = listener.accept(timeout: 3 * 1s)?
   let _ = server.send(sent, timeout: 3 * 1s)?
   let _ = listener.close()
-  Ok({client: {conn: conn, buf: b"", next_sid: 1, inbox_n: 1}, server: server})
+  Ok({client: client.Client(conn:, buf: b"", next_sid: 1, inbox_n: 1), server: server})
 }
 
 test ping_keeps_messages_that_arrive_before_pong {

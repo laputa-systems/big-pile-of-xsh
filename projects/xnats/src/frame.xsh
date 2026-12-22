@@ -209,3 +209,8 @@ export pure encode_no_responders(reply_to: Str, sid: Str, subject: Str) -> Bytes
   let header = f"NATS/1.0 503\r\nNats-Subject: {subject}\r\n\r\n"
   bytes.from_text(f"HMSG {reply_to} {sid} {header.byte_len()} {header.byte_len()}\r\n{header}\r\n")
 }
+
+## Whether a message is the server's answer to a request that nobody hears.
+export pure no_responders(header: Bytes, payload: Bytes) -> Bool {
+  payload.is_empty() and header.len() >= 12 and header[..12] == b"NATS/1.0 503"
+}
