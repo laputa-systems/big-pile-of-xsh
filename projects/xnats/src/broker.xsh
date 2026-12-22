@@ -7,14 +7,20 @@
 # the broker process, so no shared mutable state or threads are needed.
 # The loop runs until the deadline passes or the listener closes.
 
-## Maximum bytes buffered for one connection before a frame completes.
-export const MAX_BUFFER = 1114112
+use options
 
 ## Idle sleep between poll rounds when nothing changed.
 export const POLL_IDLE_MS = 2
 
-## One live connection: owned socket plus its partial-frame buffer.
-export type ConnState = {id: Int, conn: TcpConnection, buf: Bytes, connected: Bool}
+## One live connection: owned socket, the start of a frame that is not complete
+## yet, whether it has sent CONNECT, and what that asked for.
+export type ConnState = {
+  id: Int,
+  conn: TcpConnection,
+  buf: Bytes,
+  connected: Bool,
+  options: options.Options,
+}
 
 ## One subscription record. `delivered` counts deliveries so far and
 ## `max_msgs` is an absolute delivery limit (0 means unlimited).
@@ -41,6 +47,33 @@ export type BrokerState = {
 ## Creates the empty broker state.
 export pure broker_init() -> BrokerState {
   {next_conn_id: 1, subs: [], conns: [], published: 0, delivered: 0, pinged: 0, queue_cursors: {}}
+}
+
+pure has_empty_token(subject: Str) -> Bool {
+  subject.is_empty() or subject.starts_with(".") or subject.ends_with(".") or ".." in subject
+}
+
+## Whether SUB may use this subject: no empty token, and `>` only at the end.
+export pure valid_filter(subject: Str) -> Bool {
+  return false when has_empty_token(subject)
+  return true unless ">" in subject
+  let tokens = subject.split(".")
+  for item in tokens |> enumerate() {
+    return false when item.value == ">" and item.index < tokens.len() - 1
+  }
+
+  true
+}
+
+## Whether a subject names one destination: no empty token and no wildcard.
+export pure literal_subject(subject: Str) -> Bool {
+  return false when has_empty_token(subject)
+  return true unless "*" in subject or ">" in subject
+  for token in subject.split(".") {
+    return false when token == "*" or token == ">"
+  }
+
+  true
 }
 
 ## Subject matching with `*` (one token) and `>` (rest) wildcards.
@@ -103,6 +136,15 @@ export pure drop_sub(state: BrokerState, conn_id: Int, sid: Int) -> BrokerState 
     pinged: state.pinged,
     queue_cursors: prune_cursors(subs, state.queue_cursors),
   }
+}
+
+## Whether a connection has a subscription with this sid.
+export pure has_sub(state: BrokerState, conn_id: Int, sid: Int) -> Bool {
+  for sub in state.subs {
+    return true when sub.conn_id == conn_id and sub.sid == sid
+  }
+
+  false
 }
 
 ## Adds a subscription; returns the new state and the assigned sid.
@@ -194,11 +236,16 @@ export type RouteResult = {state: BrokerState, targets: List[Sub]}
 ## Ties follow subscription order. Plain subscribers receive every match.
 ## Every selected subscription counts one delivery; a subscription that
 ## reaches its absolute limit is still included in this route and then removed.
-export pure select_deliveries(state: BrokerState, subject: Str) -> RouteResult {
+## A subject with an empty token reaches nobody. Subscriptions of connection
+## `except` are passed over; that is a publisher that asked for no echo.
+export pure select_deliveries(state: BrokerState, subject: Str, except = 0) -> RouteResult {
   var targets: List[Sub] = []
   var slots: Map[Int] = {}
   var cursors = state.queue_cursors
+  let nowhere = has_empty_token(subject)
   for sub in state.subs {
+    break when nowhere
+    continue when sub.conn_id == except
     continue when sub.max_msgs > 0 and sub.delivered >= sub.max_msgs
     guard subject_matches(sub.subject, subject) else { continue }
     if sub.queue != null {

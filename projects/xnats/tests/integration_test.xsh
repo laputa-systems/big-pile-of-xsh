@@ -511,3 +511,344 @@ test limits_out_of_range_are_refused { |ctx|
     let _ = broker.cancel()
   }
 }
+
+pure shown(data: Bytes) -> Str {
+  data[..300].utf8() ?? data[..300].hex()
+}
+
+type Reply = {data: Bytes, closed: Bool}
+
+## Sends raw bytes on a new connection and reads what comes back until the
+## broker closes, or until `length` bytes have come and no more follow.
+proc exchange(port: Int, sent: Bytes, length: Int) -> Result[Reply, Error] {
+  let conn = net.connect("127.0.0.1", port, timeout: 3 * 1s)?
+  var data = b""
+  while data.find(b"\r\n") == null {
+    data = bytes.concat([data, conn.recv(65536, timeout: 3 * 1s)?])
+  }
+
+  data = b""
+  let _ = conn.send(sent, timeout: 3 * 1s)?
+  var closed = false
+  loop {
+    let patience = if data.len() < length { 3000 } else { 60 }
+    match conn.recv(65536, timeout: time.millis(patience)) {
+      Ok(more) => {
+        if more.is_empty() {
+          closed = true
+          break
+        }
+
+        data = bytes.concat([data, more])
+      }
+      Err(.Timeout) => break
+      else => {
+        closed = true
+        break
+      }
+    }
+  }
+
+  let _ = conn.close()
+  Ok({data: data, closed: closed})
+}
+
+test bad_input_closes_only_its_own_connection { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  var other = connect_sub(srv.port, "still.here", null)?.client
+  for line in [
+    b"CONNECT",
+    b"CONNECT ",
+    b"CONNECT []",
+    b"CONNECT 5",
+    b"CONNECT \"x\"",
+    b"CONNECT {",
+    b"CONNECT {} x",
+    b"CONNECT {\"verbose\":1}",
+    b"CONNECT {\"name\":5}",
+    b"CONNECT {\"protocol\":1.5}",
+    b"CONNECT {\"protocol\":2}",
+    b"CONNECT {\"account\":\"x\"}",
+    b"CONNECT {\"new_account\":true}",
+    b"CONNECT {\"no_responders\":true}",
+    b"CONNECT {\"import\":5}",
+    bytes.concat([b"CONNECT ", b"[".repeat(60000)?]),
+    b"",
+    b" ",
+    b"\t",
+    b"SUB",
+    b"SUB a",
+    b"SUB a b c 1",
+    b"UNSUB",
+    b"UNSUB 1 2 3",
+    b"PUB",
+    b"PUB 1",
+    b"PUB a",
+    b"PUB a -1",
+    b"PUB a +1",
+    b"PUB a 0000000001",
+    b"PUB a 99999999999999999999",
+    b"PUB a 1048577",
+    b"PUB a r s t 1",
+    b"MSG",
+    b"MSG a 1 1\r\nx",
+    b"HPUB",
+    b"HMSG a 1 1\r\nx",
+    b"QUIT",
+    b"BOGUS",
+    b"\xff\xfe",
+    b"\0",
+    b"A".repeat(65600)?,
+  ] {
+    # The PUB would come back if the broker went on after the bad line.
+    let sent = bytes.concat([b"SUB a 1\r\n", line, b"\r\nPUB a 1\r\nz\r\nPING\r\n"])
+    let got = exchange(srv.port, sent, 65536)?
+    assert got.closed, shown(line)
+    assert got.data.find(b"MSG") == null and got.data.find(b"PONG") == null, shown(line)
+    other = client.ping(other)?
+  }
+
+  let _ = client.close(other)?
+  let _ = srv.handle.cancel()
+}
+
+# The expected bytes are what the pinned nats-server sends for the same input.
+# `TestSameBytes` in oracle/protocol_test.go compares these and more.
+test options_and_subjects_answer_as_nats_server_does { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let echo = b"SUB a 1\r\nPUB a 1\r\nx\r\nPING\r\n"
+  let cases = [
+    {
+      sent: echo,
+      want: b"+OK\r\n+OK\r\nMSG a 1 1\r\nx\r\nPONG\r\n",
+    },
+    {
+      sent: bytes.concat([b"CONNECT {\"verbose\": false, \"name\": \"a b c d e f g h i j\"}\r\n", echo]),
+      want: b"MSG a 1 1\r\nx\r\nPONG\r\n",
+    },
+    {
+      sent: bytes.concat([b"CONNECT {\"verbose\":true}\r\n", echo]),
+      want: b"+OK\r\n+OK\r\n+OK\r\nMSG a 1 1\r\nx\r\nPONG\r\n",
+    },
+    {
+      sent: bytes.concat([b"CONNECT null\r\n", echo]),
+      want: b"+OK\r\n+OK\r\n+OK\r\nMSG a 1 1\r\nx\r\nPONG\r\n",
+    },
+    {
+      sent: bytes.concat([b"CONNECT {\"verbose\":false,\"echo\":false}\r\n", echo]),
+      want: b"PONG\r\n",
+    },
+    {
+      sent: b"connect {\"VERBOSE\":false}\r\nsub a 1\r\nPub\ta\t001\r\nx\r\nPONG\r\nping\r\n",
+      want: b"MSG a 1 1\r\nx\r\nPONG\r\n",
+    },
+    {
+      sent: b"CONNECT {\"verbose\":false}\r\nSUB a 1\r\nCONNECT {\"echo\":false}\r\nPUB a 1\r\nx\r\nSUB a 1\r\nPUB a 1\r\nx\r\nPING\r\n",
+      want: b"PONG\r\n",
+    },
+    {
+      sent: b"CONNECT {\"verbose\":false}\r\nSUB a..b 1\r\nSUB >.a 1\r\nSUB . 1\r\nSUB a.>b 1\r\nSUB > 2\r\nPUB a..b 1\r\nx\r\nPUB a.* 1\r\ny\r\nPING\r\n",
+      want: b"-ERR 'Invalid Subject'\r\n-ERR 'Invalid Subject'\r\n-ERR 'Invalid Subject'\r\n-ERR 'Invalid Publish Subject'\r\n-ERR 'Invalid Publish Subject'\r\nMSG a.* 2 1\r\ny\r\nPONG\r\n",
+    },
+    {
+      sent: b"CONNECT {\"verbose\":false,\"pedantic\":false}\r\nSUB > 1\r\nPUB a..b 1\r\nx\r\nPUB a.* 1\r\ny\r\nPING\r\n",
+      want: b"MSG a.* 1 1\r\ny\r\nPONG\r\n",
+    },
+  ]
+  for item in cases {
+    let got = exchange(srv.port, item.sent, item.want.len())?
+    assert got.data == item.want, f"{shown(item.sent)} gave {shown(got.data)}"
+    assert ! got.closed, shown(item.sent)
+  }
+
+  let _ = srv.handle.cancel()
+}
+
+test a_queue_group_passes_over_a_publisher_without_echo { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let other = connect_sub(srv.port, "jobs", "workers")?
+  let quiet = client.connect("127.0.0.1", srv.port)?
+  let _ = quiet.conn.send(b"CONNECT {\"echo\":false}\r\nSUB jobs workers 1\r\n", timeout: 3 * 1s)?
+  let ready = client.ping(quiet)?
+  let _ = publish_many(ready, "jobs", 3)?
+  let got = read_messages(other.client, 3)?
+  assert got.payloads == [b"m0", b"m1", b"m2"]
+  let _ = expect_quiet(client.ping(ready)?)?
+  let _ = client.close(ready)?
+  let _ = client.close(got.client)?
+  let _ = srv.handle.cancel()
+}
+
+test full_payloads_may_be_pipelined { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let sub = connect_sub(srv.port, "a", null)?
+  let publisher = client.connect("127.0.0.1", srv.port)?
+  let payload = b"z".repeat(frame.MAX_PAYLOAD)?
+  let one = frame.encode_pub("a", null, payload)
+  # All but the end of a frame first, so that the next read holds that end and
+  # the start of another frame.
+  let cut = one.len() - 7
+  let _ = publisher.conn.send(one[..cut], timeout: 5 * 1s)?
+  let _ = time.sleep(200 * 1ms)
+  let _ = publisher.conn.send(bytes.concat([one[cut..], one]), timeout: 5 * 1s)?
+  let got = read_messages(sub.client, 2)?
+  assert got.payloads == [payload, payload]
+  let _ = client.close(client.ping(publisher)?)?
+  let _ = client.close(got.client)?
+  let _ = srv.handle.cancel()
+}
+
+## Drops one slow consumer of a broker whose stderr is as `redirect` says.
+proc drop_with_stderr(root: Path, redirect: Str) {
+  let sh = process.which("sh")?
+  let xsh = process.which("xsh")?
+  let script = f"exec \"$@\" {redirect}"
+  let cmd = process.command_argv(
+    sh,
+    ["sh", "-c", script, "sh", f"{xsh}", f"{root / p"src/server.xsh"}", "serve", "127.0.0.1", "0", "--max-pending=1048576"],
+  )
+  let handle = process.spawn_duplex(cmd, lifetime: 60 * 1s)?
+  let line = handle.read_stdout_line(256, timeout: 5 * 1s)?
+  if line == null { fail "broker did not print READY" }
+  let port = (line as Str).split(" ")[1].parse_int_decimal()?
+  let stalled = connect_sub(port, "large", null)?
+  var pub = client.connect("127.0.0.1", port)?
+  let payload = b"z".repeat(1048576)?
+  for _ in range(16) {
+    pub = client.ping(client.publish(pub, "large", null, payload)?)?
+  }
+
+  # The stalled peer was dropped, so its stream ends early.
+  var cur = stalled.client
+  var count = 0
+  loop {
+    guard let got = client.next_msg(cur) else { break }
+    cur = got.client
+    count += 1
+  }
+
+  if count >= 16 { fail "no peer was dropped" }
+  let _ = client.close(client.ping(pub)?)?
+  let _ = handle.cancel()
+  Ok(())
+}
+
+test dropping_a_peer_needs_no_stderr { |ctx|
+  let _ = drop_with_stderr(ctx.core_dir, "2>&-")?
+  if p"/dev/full".exists() { let _ = drop_with_stderr(ctx.core_dir, "2>/dev/full")? }
+}
+
+type Pair = {client: client.Client, server: TcpConnection}
+
+## A client whose server is this test, so that the test decides what arrives together.
+proc scripted(sent: Bytes) -> Result[Pair, Error] {
+  let listener = net.listen("127.0.0.1", 0)?
+  let conn = net.connect("127.0.0.1", listener.port, timeout: 3 * 1s)?
+  let server = listener.accept(timeout: 3 * 1s)?
+  let _ = server.send(sent, timeout: 3 * 1s)?
+  let _ = listener.close()
+  Ok({client: {conn: conn, buf: b"", next_sid: 1, inbox_n: 1}, server: server})
+}
+
+test ping_keeps_messages_that_arrive_before_pong {
+  let pair = scripted(
+    b"+OK\r\nMSG a 1 1\r\nx\r\nINFO {\"a\": 1, \"b\": 2}\r\nMSG a 1 r 1\r\ny\r\nPONG\r\nMSG a 1 1\r\nz\r\n",
+  )?
+  let ready = client.ping(pair.client)?
+  let got = read_messages(ready, 3)?
+  assert got.payloads == [b"x", b"y", b"z"]
+  let _ = expect_quiet(got.client)?
+  let _ = client.close(got.client)
+  let _ = pair.server.close()
+}
+
+test next_msg_passes_over_a_buffered_pong {
+  let pair = scripted(b"MSG a 1 1\r\nx\r\nPONG\r\nPONG\r\nPING\r\nMSG a 1 1\r\ny\r\n")?
+  let got = read_messages(pair.client, 2)?
+  assert got.payloads == [b"x", b"y"]
+  assert pair.server.recv(64, timeout: 3 * 1s)? == b"PONG\r\n"
+  let _ = client.close(got.client)
+  let _ = pair.server.close()
+}
+
+test client_reports_a_server_error {
+  let pair = scripted(b"-ERR 'Permissions Violation for Publish with Reply of \"_R_.b\" and more words'\r\nPONG\r\n")?
+  match client.ping(pair.client) {
+    Ok(_) => test.fail("the server error was passed over")
+    Err(failure) => assert failure.message.starts_with("server error: 'Permissions Violation")
+  }
+
+  let _ = client.close(pair.client)
+  let _ = pair.server.close()
+}
+
+test ping_keeps_a_bounded_amount { |ctx|
+  let srv = start_broker(ctx.core_dir)?
+  let sub = connect_sub(srv.port, "a", null)?
+  let payload = b"z".repeat(1048576)?
+  for _ in range(8) {
+    let _ = client.publish(sub.client, "a", null, payload)?
+  }
+
+  match client.ping(sub.client) {
+    Ok(_) => test.fail("more than the limit was kept")
+    Err(failure) => assert failure.message == "too many messages before PONG"
+  }
+
+  let _ = client.close(sub.client)
+  let _ = srv.handle.cancel()
+}
+
+# The runtime tells how much of a send went out only in words. This broker is
+# given other words to look for, as after a release that changes them.
+test a_send_count_that_cannot_be_read_closes_the_peer { |ctx|
+  let source = ctx.temp_root / p"src"
+  source.mkdir()
+  for name in ["broker", "frame", "options", "outbox", "server"] {
+    let text = (ctx.core_dir / p"src" / f"{name}.xsh").read_text()?
+    let changed = if name == "outbox" {
+      text.replace("words[0] != \"send:\"", with: "words[0] != \"other:\"")
+    } else {
+      text
+    }
+    assert name != "outbox" or changed != text
+    (source / f"{name}.xsh").write(changed)
+  }
+
+  let srv = start_broker(ctx.temp_root)?
+  let stalled = connect_sub(srv.port, "large", null)?
+  let healthy = connect_sub(srv.port, "small", null)?
+  var pub = client.connect("127.0.0.1", srv.port)?
+  let filler = b"z".repeat(1048572)?
+  # Far below the default limit of 64 MiB, so nothing else ends this peer.
+  for i in range(24) {
+    pub = client.publish(pub, "large", null, bytes.concat([bytes.pack_le(i, 4)?, filler]))?
+    pub = client.ping(pub)?
+  }
+
+  # Whole messages in order, then the cut one, then the end of the stream.
+  var cur = stalled.client
+  var count = 0
+  var ended = ""
+  while ended.is_empty() {
+    match client.next_msg(cur) {
+      Ok(got) => {
+        assert got.frame.payload[..4] == bytes.pack_le(count, 4)?
+        assert got.frame.payload[4..] == filler
+        count += 1
+        cur = got.client
+      }
+      Err(failure) => ended = failure.message
+    }
+  }
+
+  assert count < 22
+  assert ended == "connection closed by server", ended
+  let _ = client.publish(pub, "small", null, b"on")?
+  let got = client.next_msg(healthy.client)?
+  assert got.frame.payload == b"on"
+  let _ = client.close(cur)
+  let _ = client.close(got.client)?
+  let _ = client.close(pub)?
+  let _ = srv.handle.cancel()
+}
