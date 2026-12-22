@@ -30,14 +30,14 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-14 | Only `recv` lacks explicit timeout-0 poll wording. `accept` and EOF are documented | xnats | docs | medium | — | recorded, unfiled |
 | FB-16 | `proc main()` without parameters, given script arguments, reports `runtime.compact-unsupported-main` instead of an arity error. Repro: `xsh r.xsh -- x` exits 3 | xmcp | diagnostics | low | — | recorded, unfiled |
 | FB-17 | Concatenating a list of records that hold a `proc` field passes `xsht check` but fails at run time with `compact.indexed-build` (`ExprBinary`, `List[Record]`). The [repro](https://github.com/laputa-systems/xmcp/pull/8) has five lines on `763c36a8` | xmcp | bug | medium | XSH-551 | fixed in XSH #958, released in `6c3cd5e9` |
-| FB-18 | `xsht runtime-stats` reports `execution.live_bytes` that grow about 7.7 KB per item for a queue-fed `par-map`, while RssAnon stays flat. It reached 511 MB at 65,536 items with 2.6 MB RSS. A list-fed `par-map` and a plain loop report 0. Repro: [queue-fed par-map](#runtime-stats-live-bytes) | xmcp | tooling | medium | XSH-552 | filed in XSH TODO |
+| FB-18 | `xsht runtime-stats` reports `execution.live_bytes` that grow about 7.7 KB per item for a queue-fed `par-map`, while RssAnon stays flat. It reached 511 MB at 65,536 items with 2.6 MB RSS. A list-fed `par-map` and a plain loop report 0. Repro: [queue-fed par-map](#runtime-stats-live-bytes) | xmcp | tooling | medium | XSH-552 | open: `fefd5975` still reports 65 MB at 65,536 items with a flat 20 MB peak RSS |
 | FB-19 | [`Float` has no `acos`, `asin` or `atan`; the `atan2` identity differed from libm `acos` by one ulp and flipped one H3 resolution-0 cell](../projects/xgeo/FEEDBACK.md#f-01--float-has-no-acos-missing-primitive-low) | xgeo | missing primitive | low | [XSH #968](https://github.com/laputa-systems/xsh/pull/968), [#969](https://github.com/laputa-systems/xsh/pull/969) | closed: fixed in XSH #968 (`e1b8d686`) and #969, released in `79e4386f`; xgeo calls `acos` and `atan`, no excused row, 27,152 of 27,152 match |
 | FB-15 | [Apparent 2 MiB startup RSS rise from `867789772` to `763c36a8`](#measuring-peak-rss) | all | measurement | closed | — | withdrawn: page-cache artifact |
-| FB-20 | [A call that misses the scalar call plan costs 10,000 to 17,000 instructions; a scalar-plan call costs 400](#call-and-construction-cost) | xmcp | performance | high | XSH-558 | filed in XSH TODO |
-| FB-21 | [Constructing a record costs 12,000 instructions for three fields, 19,000 for five, and 29,000 when two of the five take defaults](#call-and-construction-cost) | xmcp | performance | medium | XSH-558 | filed in XSH TODO |
-| FB-22 | [A `proc` called through a record field costs 1.9 times the same call by name](#call-and-construction-cost) | xmcp | performance | medium | XSH-558 | filed in XSH TODO |
-| FB-23 | [`if let w = a.b.c { return f(a, w) }` with an optional `proc` field `c` fails at run time with `compact.indexed-build` after `xsht check` passes](#optional-proc-field-in-a-nested-if-let) | xmcp | bug | medium | XSH-559 | filed in XSH TODO |
-| FB-24 | [`xsht profile` records nothing for code that a queue-fed `par-map` runs](#profiling-a-queue-fed-par-map) | xmcp | tooling | medium | XSH-560 | filed in XSH TODO |
+| FB-20 | [A call that misses the scalar call plan costs 10,000 to 17,000 instructions; a scalar-plan call costs 400](#call-and-construction-cost) | xmcp | performance | high | XSH-558, [XSH #982](https://github.com/laputa-systems/xsh/pull/982) | reduced in `fefd5975`, the 3× target is unmet |
+| FB-21 | [Constructing a record costs 12,000 instructions for three fields, 19,000 for five, and 29,000 when two of the five take defaults](#call-and-construction-cost) | xmcp | performance | medium | XSH-558, [XSH #982](https://github.com/laputa-systems/xsh/pull/982) | reduced in `fefd5975`, the 3× target is unmet |
+| FB-22 | [A `proc` called through a record field costs 1.9 times the same call by name](#call-and-construction-cost) | xmcp | performance | medium | XSH-558, [XSH #982](https://github.com/laputa-systems/xsh/pull/982) | reduced in `fefd5975`, the 3× target is unmet |
+| FB-23 | [`if let w = a.b.c { return f(a, w) }` with an optional `proc` field `c` fails at run time with `compact.indexed-build` after `xsht check` passes](#optional-proc-field-in-a-nested-if-let) | xmcp | bug | medium | XSH-559 | open, still fails on `fefd5975` |
+| FB-24 | [`xsht profile` records nothing for code that a queue-fed `par-map` runs](#profiling-a-queue-fed-par-map) | xmcp | tooling | medium | XSH-560 | consumed in `fefd5975`: the XMCP server profile now lists `perform` and what it calls |
 
 ## Release comparison on Linux arm64 musl
 
@@ -174,7 +174,23 @@ XMCP's stdio server spends about 1.7 million user instructions per `tools/call`,
 | `callable-cost.xsh named` | 15,859 | 18,303 |
 | `callable-cost.xsh field`: `let handler = tool.handler` then `handler(call)` | 29,730 | 37,090 |
 
-Any signature outside the scalar plan costs ten times the scalar call. A perf profile of the `mapped` loop shows memcpy, `FullFunctionView::header`, `LoweredValue` drop and clone, `resolve_active_call` and `finish_call_with_cleanup_contexts` as the largest self-time symbols. XMCP cut 24% of its per-call instructions (1,715,500 to 1,304,300) by calling fewer functions on the request path, not by doing less work. Proposed contract: a call and a record construction whose arguments are shared containers should cost within a small factor of a scalar call.
+On `fefd5975` ([XSH #982](https://github.com/laputa-systems/xsh/pull/982)) the same script, counted by Valgrind's callgrind on a VM without hardware counters, 20,000 calls minus none:
+
+| Mode | 915295bf | fefd5975 | Scalar calls |
+|------|---------:|---------:|-------------:|
+| `scalar` | 1,312 | 1,300 | 1.0 |
+| `mapped` | 10,310 | 7,272 | 5.6 |
+| `fallible` | 13,510 | 11,681 | 9.0 |
+| `held` | 17,815 | 14,943 | 11.5 |
+| `record` | 12,640 | 6,235 | 4.8 |
+| `five` | 19,078 | 8,331 | 6.4 |
+| `five_defaulted` | 34,166 | 12,722 | 9.8 |
+| `callable-cost.xsh named` | 16,467 | 15,227 | 11.7 |
+| `callable-cost.xsh field` | 30,930 | 21,086 | 16.2 |
+
+Callgrind agrees with the `perf` column above to 0.1% for `scalar` and within 5% for most modes. Compare its counts only with each other.
+
+On the older releases any signature outside the scalar plan costs ten times the scalar call. A perf profile of the `mapped` loop shows memcpy, `FullFunctionView::header`, `LoweredValue` drop and clone, `resolve_active_call` and `finish_call_with_cleanup_contexts` as the largest self-time symbols. XMCP cut 24% of its per-call instructions (1,715,500 to 1,304,300) by calling fewer functions on the request path, not by doing less work. Proposed contract: a call and a record construction whose arguments are shared containers should cost within a small factor of a scalar call.
 
 ```xsh
 ## Cost of one call, by kind. Usage: call-cost.xsh MODE COUNT
@@ -302,3 +318,4 @@ proc main() [error] {
 | 2026-12-21 | [`6c3cd5e9`](https://github.com/laputa-systems/xsh/releases/tag/release-6c3cd5e98272001908f5612e24573e5320658af4) | FB-17 | Carries XSH #958 (FB-17, XSH-551) and #959 (par-map workers stay between stages). On Threadripper Alpine x86_64 all 435 tests and 12 native checks passed. |
 | 2026-12-21 | [`79e4386f`](https://github.com/laputa-systems/xsh/releases/tag/release-79e4386f9036c3417292ff7bb6c1468a4959b654) | FB-19 | Carries XSH #968 (`Float.acos`, `asin`, `atan`) and #969 (one ulp of native inverse trigonometric rounding allowed). xgeo replaced the `atan2` identity with `acos` and `atan` and dropped the excused row: on Threadripper Alpine x86_64 the H3 comparison matches 27,152 of 27,152 at resolutions 0-15, with all 435 tests and 12 native checks passing. |
 | 2026-12-21 | [`915295bf`](https://github.com/laputa-systems/xsh/releases/tag/release-915295bfe7c75b60eeab35b65f396ce2c59b8791) | none | Carries XSH #970 (the `par-map` environment snapshot is shared between items), the stdio call-cost work behind FB-20 to FB-22, which stay open. [XMCP #13](https://github.com/laputa-systems/xmcp/pull/13) counted 7.4% fewer user instructions per stdio `tools/call` against `6c3cd5e9`, 1,303,700 to 1,207,700. All 435 tests and 12 native checks passed on Threadripper Alpine x86_64 and hosted macOS arm64, Linux x86_64 and Linux arm64. All eight external comparisons passed on Linux x86_64. |
+| 2026-12-22 | [`fefd5975`](https://github.com/laputa-systems/xsh/releases/tag/release-fefd597571d17aa6b399dda961c5e9b18d4ad4ab) | FB-20, FB-21, FB-22, FB-24 | Carries XSH #982 and the queue-fed `par-map` profiler fix. All 435 tests, 12 native checks and 17 qualification checks passed on Linux x86_64. Instructions fell 5 to 15% on the codec workloads and 14.4% per XMCP stdio call ([XMCP #14](https://github.com/laputa-systems/xmcp/pull/14)), on unchanged sources ([paired comparison](../README.md#effect-of-xsh-982)). |

@@ -121,6 +121,30 @@ Between sizes, one in-process call costs about 1.03 million instructions and
 The earlier pair, `86778977` against `763c36a8` at XMCP `4ecb45c8`, differed
 by under 0.2% in instructions, so #944 and #945 do not move these XMCP paths.
 
+### Effect of XSH #982
+
+Release `fefd5975` prepares call targets, arguments, defaults and type contracts
+once per call site and builds records in place
+([XSH #982](https://github.com/laputa-systems/xsh/pull/982)). The same sources ran
+on `915295bf` and `fefd5975` on a 4-core x86_64 cloud VM with nothing else running,
+and every output matched. The VM has no hardware counters, so instructions come from
+Valgrind's callgrind. CPU is the median ratio of five alternating pairs, with its
+range. Allocations come from `xsht runtime-stats`.
+
+| Workload | Instructions, M | CPU pair ratio | Execution allocations | Allocated MB |
+|---|---:|---:|---:|---:|
+| Arrow, 8,192 pairs | 450.3 → 428.4 (-5%) | 0.83 (0.80 to 1.00) | 352,796 → 352,802 | 26.3 → 26.3 |
+| Protobuf, 8,192 pairs | 3,327.9 → 2,831.4 (-15%) | 0.82 (0.71 to 0.93) | 1,417,827 → 1,335,923 | 295.9 → 277.1 |
+| PostgreSQL, 8,192 rows | 1,194.8 → 1,133.5 (-5%) | 0.75 (0.65 to 1.09) | 636,548 → 636,557 | 140.5 → 140.5 |
+| Wasm, 128 modules | 4,472.5 → 3,902.3 (-13%) | 0.85 (0.79 to 1.23) | 1,365,863 → 1,305,809 | 393.2 → 371.3 |
+| H3, 3,968 IDs | 639.9 → 564.1 (-12%) | 0.67 (0.60 to 1.14) | 157,660 → 131,222 | 23.7 → 19.9 |
+| H3, 103,168 IDs | not counted | 0.65 (0.48 to 0.84) | not counted | not counted |
+| XMCP dispatch, 512 calls | 1,085.7 → 991.6 (-9%) | 0.83 (0.66 to 0.92) | not counted | not counted |
+| XMCP stdio, 512 calls | not counted | 0.93 (0.89 to 1.01) | not counted | not counted |
+
+The instruction counts decide the result. Several CPU ranges cross 1.00, and short
+runs are near the 10 ms timer step, so the larger CPU drops are not claimed.
+
 ### Effect of XSH #932
 
 The [qualified release](https://github.com/laputa-systems/xsh/releases/tag/release-86778977246051d75c35a54dab6cb31d05d2d0c3)
