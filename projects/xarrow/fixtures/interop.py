@@ -114,3 +114,192 @@ print(
     f"PyArrow {pa.__version__} verified {len(nullable_ranges)} XSH nullable sliced batches "
     f"and {len(nullable_xsh)} reference bytes"
 )
+
+# Temporal columns: every unit, with and without a zone, over the same slice shapes.
+# table.xsh copy decodes the PyArrow stream and writes it again with the XSH writer.
+from base64 import b64encode
+from struct import pack_into, unpack_from
+import subprocess
+from tempfile import TemporaryDirectory
+
+import pyarrow.compute as pc
+
+
+def write_stream(batches, options=None):
+    sink = pa.BufferOutputStream()
+    with pa.ipc.new_stream(sink, batches[0].schema, options=options) as writer:
+        for item in batches:
+            writer.write_batch(item)
+    return sink.getvalue().to_pybytes()
+
+
+def read_stream(data):
+    with pa.ipc.open_stream(data) as reader:
+        batches = list(reader)
+    for item in batches:
+        item.validate(full=True)
+    return batches
+
+
+def table(*arguments):
+    return subprocess.run(["xsh", "fixtures/table.xsh", *map(str, arguments)],
+                          capture_output=True, text=True, cwd=fixtures.parent)
+
+
+def assert_same(actual, expected):
+    assert len(actual) == len(expected)
+    for left, right in zip(actual, expected, strict=True):
+        assert left.schema.equals(right.schema, check_metadata=True)
+        assert left.equals(right)
+
+
+days = [0, None, -1, 19000, -(2**31), 2**31 - 1, None, None, None, 1, 2, None]
+ticks = [0, -1, None, 2**63 - 1, -(2**63), 1700000000123456789, None, None, None, 5, None, 7]
+units = [("s", None), ("ms", "UTC"), ("us", "America/New_York"), ("ns", "+05:30"), ("ns", None)]
+temporal = pa.record_batch(
+    [pa.array(days, pa.date32())] + [pa.array(ticks, pa.timestamp(*unit)) for unit in units],
+    names=["day", "s", "ms_utc", "us_named", "ns_offset", "ns"])
+parts = [temporal.slice(offset, length) for offset, length in
+         ((0, 12), (0, 0), (1, 10), (6, 3), (9, 3), (11, 1))]
+reference = write_stream(parts)
+fixture = fixtures / "pyarrow-temporal.stream"
+if write:
+    fixture.write_bytes(reference)
+else:
+    assert fixture.read_bytes() == reference
+
+
+def field(data, table_at, number):
+    """Absolute position of a FlatBuffers table field and of its vtable entry."""
+    vtable = table_at - unpack_from("<i", data, table_at)[0]
+    entry = vtable + 4 + 2 * number
+    return table_at + unpack_from("<H", data, entry)[0], entry
+
+
+def follow(data, position):
+    return position + unpack_from("<I", data, position)[0]
+
+
+def edited(array, form, value, locate):
+    """The stream of one column with one metadata value changed, 8 bytes into the message."""
+    data = bytearray(write_stream([pa.record_batch([array], names=["a"])]))
+    pack_into(form, data, locate(data), value)
+    return bytes(data)
+
+
+def column(data):
+    schema_at = follow(data, field(data, follow(data, 8), 2)[0])
+    return follow(data, follow(data, field(data, schema_at, 1)[0]) + 4)
+
+
+def kind(data):
+    return follow(data, field(data, column(data), 3)[0])
+
+
+def zone(data):
+    return follow(data, field(data, kind(data), 1)[0])
+
+
+def batch_table(data):
+    start = 8 + unpack_from("<I", data, 4)[0] + 8
+    return follow(data, field(data, follow(data, start), 2)[0])
+
+
+stamp = pa.array([1, None, 3], pa.timestamp("ms", "UTC"))
+day = pa.array([1, None, 3], pa.date32())
+values_length = lambda data: follow(data, field(data, batch_table(data), 2)[0]) + 4 + 16 + 8
+null_count = lambda data: follow(data, field(data, batch_table(data), 1)[0]) + 4 + 8
+one = lambda array, options=None: write_stream([pa.record_batch([array], names=["a"])], options)
+cases = {
+    "timestamp unit 4": edited(stamp, "<h", 4, lambda d: field(d, kind(d), 0)[0]),
+    "timestamp unit -1": edited(stamp, "<h", -1, lambda d: field(d, kind(d), 0)[0]),
+    "timestamp unit outside its table": edited(stamp, "<H", 400, lambda d: field(d, kind(d), 0)[1]),
+    "timestamp type table absent": edited(stamp, "<H", 0, lambda d: field(d, column(d), 3)[1]),
+    "zone longer than the metadata": edited(stamp, "<I", 1 << 30, zone),
+    "zone is not UTF-8": edited(stamp, "<B", 255, lambda d: zone(d) + 4),
+    "timestamp values one byte short": edited(stamp, "<q", 23, values_length),
+    "timestamp null count 0": edited(stamp, "<q", 0, null_count),
+    "date unit 2": edited(day, "<h", 2, lambda d: field(d, kind(d), 0)[0]),
+    "date unit -1": edited(day, "<h", -1, lambda d: field(d, kind(d), 0)[0]),
+    "date values one byte short": edited(day, "<q", 11, values_length),
+    "date64": one(pa.array([86400000], pa.date64())),
+    "time32": one(pa.array([1], pa.time32("s"))),
+    "duration": one(pa.array([1], pa.duration("s"))),
+    "uint32": one(pa.array([4000000000], pa.uint32())),
+    "uint64": one(pa.array([2**64 - 1], pa.uint64())),
+    "float32": one(pa.array([1.0], pa.float32())),
+    "empty float32": one(pa.array([], pa.float32())),
+    "list": one(pa.array([[1]], pa.list_(pa.int32()))),
+    "dictionary": one(pa.array(["a", "b"]).dictionary_encode()),
+    "lz4 body": one(pa.array([7] * 100, pa.int64()), pa.ipc.IpcWriteOptions(compression="lz4")),
+}
+
+
+def verdict(data):
+    try:
+        read_stream(data)
+    except (pa.ArrowException, OSError, UnicodeDecodeError):
+        return "rejects"
+    return "accepts"
+
+
+lines = "".join(f"{name}\t{verdict(data)}\t{b64encode(data).decode()}\n" for name, data in cases.items())
+fixture = fixtures / "rejected.tsv"
+if write:
+    fixture.write_text(lines)
+else:
+    assert fixture.read_text() == lines
+
+
+def workload(rows):
+    """The table that table.xsh builds, from the same formulas."""
+    index = range(rows)
+    return pa.record_batch([
+        pa.array([None if i % 7 == 3 else i * 31 - 1000000 for i in index], pa.int32()),
+        pa.array([None if i % 11 == 5 else (i * 1000003 % 2000003 - 1000001) * 1000003 for i in index], pa.int64()),
+        pa.array([None if i % 13 == 0 else (i % 1000) / 8.0 - 50.0 for i in index], pa.float64()),
+        pa.array([None if i % 17 == 1 else i % 3 == 0 for i in index], pa.bool_()),
+        pa.array([None if i % 5 == 4 else f"row-{i % 1000}-é" for i in index], pa.string()),
+        pa.array([None if i % 19 == 2 else i % 40000 - 10000 for i in index], pa.date32()),
+        pa.array([None if i % 23 == 3 else 1700000000000000 + i * 1000001 for i in index], pa.timestamp("us", "UTC")),
+    ], names=["id", "big", "price", "flag", "name", "day", "at"])
+
+
+def totals(item):
+    return " ".join(f"{pc.sum(values).as_py()} {len(values) - values.null_count}"
+                    for values in (item.column(0), item.column(1))) + "\n"
+
+
+with TemporaryDirectory() as directory:
+    source, output = Path(directory, "in"), Path(directory, "out")
+
+    def rewritten(data):
+        source.write_bytes(data)
+        done = table("copy", source, output)
+        assert done.returncode == 0, done.stderr
+        return read_stream(output.read_bytes())
+
+    assert_same(rewritten(reference), parts)
+    print(f"PyArrow {pa.__version__} verified {len(parts)} temporal batches read and rewritten by XSH")
+
+    for name, data in cases.items():
+        source.write_bytes(data)
+        done = table("copy", source, output)
+        assert done.returncode == 3 and "err: " in done.stderr, (name, done)
+    print(f"XSH rejected {len(cases)} malformed or unsupported streams; "
+          f"PyArrow rejects {lines.count(chr(9) + 'rejects' + chr(9))} of them")
+
+    for rows in (0, 1, 1000, 10000, 100000):
+        expected = workload(rows)
+        done = table("encode", rows, output)
+        assert done.returncode == 0, done.stderr
+        assert_same(read_stream(output.read_bytes()), [expected])
+        data = write_stream([expected])
+        assert_same(rewritten(data), [expected])
+        if rows > 1:
+            offset, length = rows // 3 + 1, rows // 2
+            assert table("total", source).stdout == totals(expected)
+            piece = expected.slice(offset, length)
+            assert table("slice", source, offset, length, output).stdout == totals(piece)
+            assert_same(read_stream(output.read_bytes()), [piece])
+        print(f"PyArrow {pa.__version__} matched the {rows}-row table: encode, decode, sums and slice")

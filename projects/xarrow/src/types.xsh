@@ -1,11 +1,17 @@
 ##! xarrow columnar data model: primitive array types, validity, schema and record batches.
-## The primitive array kinds supported by the L1 slice.
+## The resolution of a timestamp column.
+export enum TimeUnit { Second, Millisecond, Microsecond, Nanosecond }
+
+## The array kinds this library reads and writes. A timestamp names its unit and time
+## zone; a zone of null means wall-clock time without a zone.
 export enum TypeId {
     Int32,
     Int64,
     Float64,
     BoolT,
     Utf8,
+    Date32,
+    Timestamp(TimeUnit, Str?),
 }
 
 ## One schema field: a named, typed, nullable-or-not column.
@@ -14,13 +20,16 @@ export type Field = {name: Str, kind: TypeId, nullable: Bool}
 ## A schema: an ordered list of fields.
 export type Schema = {fields: List[Field]}
 
-## A materialized column. Values are nullable lists; null is `null`.
+## A materialized column. Values are nullable lists; null is `null`. Date32 counts days
+## and Timestamp counts units of the field's resolution, both since 1970-01-01.
 export enum Column {
     I32Col(List[Int?]),
     I64Col(List[Int?]),
     F64Col(List[Float?]),
     BoolCol(List[Bool?]),
     Utf8Col(List[Str?]),
+    Date32Col(List[Int?]),
+    TimestampCol(List[Int?]),
 }
 
 ## A record batch: a schema plus one column per field, all of the same length.
@@ -39,56 +48,32 @@ export pure make_field(name: Str, kind: TypeId, nullable: Bool) -> Field {
 ## The length of a column, or null when the column is empty in a typed sense.
 export pure column_length(col: Column) -> Int {
   match col {
-    I32Col(values) => values.len()
-    I64Col(values) => values.len()
+    I32Col(values) | I64Col(values) | Date32Col(values) | TimestampCol(values) => values.len()
     F64Col(values) => values.len()
     BoolCol(values) => values.len()
     Utf8Col(values) => values.len()
   }
 }
 
-## Count nulls in a column.
-export pure column_null_count(col: Column) -> Int {
+pure count_nulls(values) {
   var count = 0
-  match col {
-    I32Col(values) => {
-      for v in values {
-        if v == null {
-          count = count + 1
-        }
-      }
-    }
-    I64Col(values) => {
-      for v in values {
-        if v == null {
-          count = count + 1
-        }
-      }
-    }
-    F64Col(values) => {
-      for v in values {
-        if v == null {
-          count = count + 1
-        }
-      }
-    }
-    BoolCol(values) => {
-      for v in values {
-        if v == null {
-          count = count + 1
-        }
-      }
-    }
-    Utf8Col(values) => {
-      for v in values {
-        if v == null {
-          count = count + 1
-        }
-      }
+  for v in values {
+    if v == null {
+      count += 1
     }
   }
 
   count
+}
+
+## Count nulls in a column.
+export pure column_null_count(col: Column) -> Int {
+  match col {
+    I32Col(values) | I64Col(values) | Date32Col(values) | TimestampCol(values) => count_nulls(values)
+    F64Col(values) => count_nulls(values)
+    BoolCol(values) => count_nulls(values)
+    Utf8Col(values) => count_nulls(values)
+  }
 }
 
 ## Whether a column kind matches a field kind.
@@ -99,6 +84,8 @@ export pure column_matches_field(col: Column, kind: TypeId) -> Bool {
     F64Col(_) => kind == Float64
     BoolCol(_) => kind == BoolT
     Utf8Col(_) => kind == Utf8
+    Date32Col(_) => kind == Date32
+    TimestampCol(_) => kind is Timestamp(_, _)
   }
 }
 
@@ -142,6 +129,8 @@ export pure slice_column(col: Column, offset: Int, count: Int) -> Result[Column,
     F64Col(values) => Ok(F64Col(values[offset..offset + count]))
     BoolCol(values) => Ok(BoolCol(values[offset..offset + count]))
     Utf8Col(values) => Ok(Utf8Col(values[offset..offset + count]))
+    Date32Col(values) => Ok(Date32Col(values[offset..offset + count]))
+    TimestampCol(values) => Ok(TimestampCol(values[offset..offset + count]))
   }
 }
 
