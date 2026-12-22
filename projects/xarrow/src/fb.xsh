@@ -206,6 +206,9 @@ export pure fb_resolve(data: Bytes, pos: Int) -> Result[Int, Error] {
   let delta = fb_read_u32(data, pos)?
   return Err(error.failure("flatbuffer offset points into itself")) when delta < 4
 
+  # Every table, vector and string starts with a 32-bit word.
+  return Err(error.failure("flatbuffer offset is not aligned")) when (pos + delta) % 4 != 0
+
   Ok(pos + delta)
 }
 
@@ -232,6 +235,10 @@ pure fb_table_field_with_width(data: Bytes, table_pos: Int, field_id: Int, field
     return Err(error.failure("invalid flatbuffer vtable size"))
   }
 
+  if table_pos % 4 != 0 or vtable_pos % 2 != 0 {
+    return Err(error.failure("flatbuffer table is not aligned"))
+  }
+
   if object_size < 4 or table_pos < 0 or table_pos + object_size > data.len() {
     return Err(error.failure("flatbuffer table out of range"))
   }
@@ -244,7 +251,9 @@ pure fb_table_field_with_width(data: Bytes, table_pos: Int, field_id: Int, field
     return Err(error.failure("flatbuffer field offset out of table"))
   }
 
-  Ok(table_pos + offset)
+  let slot = table_pos + offset
+  return Err(error.failure("flatbuffer field is not aligned")) when slot % field_width != 0
+  Ok(slot)
 }
 
 ## Read a table field: returns Ok(null) when absent, Ok(some slot) when present.

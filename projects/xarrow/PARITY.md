@@ -4,7 +4,7 @@ Pins and hashes: `reference.lock.json`. Toolchain from the [root lock](../../sou
 
 ## Denominator (frozen at L1)
 
-In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmaps; schema + record batches; Arrow IPC **stream** writer and reader; slicing; null handling; sum/count. `date32` and `timestamp` joined on 2026-12-22 as the first L2 type family. Excluded: Parquet, dense/sparse unions, compression (LZ4/ZSTD), dictionary encoding, nested types (List/Struct), `date64`, time, duration, interval and decimal types, Arrow **file** format, chunked-file footer, extension types, `Utf8View`/`BinaryView`, large-string (`LargeUtf8`) offsets, zero-copy/mmap.
+In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmaps; schema + record batches; Arrow IPC **stream** writer and reader; slicing; null handling; sum/count. `date32` and `timestamp` joined on 2026-12-22 as the first L2 type family, and the types and the file format of rows 21 to 25 later that day. Excluded: Parquet, dense/sparse unions, compression (LZ4/ZSTD), interval, decimal, `null` and `float16` types, maps, fixed-size lists, run-end encoding, extension types, `Utf8View`/`BinaryView`, large-string (`LargeUtf8`) offsets, zero-copy/mmap.
 
 | # | Feature | Required? | Status | Evidence |
 |---|---------|-----------|--------|----------|
@@ -25,13 +25,18 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 | 15 | Invalid input rejection (bad continuation, truncation, node/buffer mismatch, inconsistent node lengths/null counts/buffer extents, out-of-table metadata field offsets) | yes | done | `read_stream_rejects_*`, `decode_record_batch_rejects_*`, `fb_rejects_*`, `write_rejects_invalid_batch` |
 | 16 | Cross-language stream | yes | partial | PyArrow 26.0.1 reads and validates the XSH streams, including nullable sliced multi-batch primitive streams with empty/all-null batches, multibyte UTF-8 and negative int64. XSH reads both PyArrow fixtures. Tip and arrow-rs unverified. |
 | 17 | arrow-testing corpus | L2 | deferred | Pin recorded; corpus not vendored (needs offline fetch/build decision). |
-| 18 | Parquet, unions, compression, dictionaries, nested types, other temporal types | no | excluded | Recorded as L2+ scope, not claimed. |
+| 18 | Parquet, unions, compression, intervals, decimals, maps, large and view types | no | excluded | Recorded as L2+ scope, not claimed. |
 | 19 | `date32`; `timestamp` in s, ms, us and ns, with and without a zone | L2 | done | `tests/t_temporal.xsh`, [temporal comparison](#date32-and-timestamp) |
 | 20 | Explicit errors for types and field parameters outside the scope | yes | done | `fixtures/rejected.tsv`, `rejects_malformed_and_unsupported_streams` |
+| 21 | int8, int16, uint8 to uint64, float32, date64, time32, time64, duration | L2 | done | `tests/t_values.xsh`, [comparison](#other-types-and-the-file-format) |
+| 22 | binary, fixed-size binary | L2 | done | same |
+| 23 | list and struct, nested to 32 levels, sliced, with nulls and unused child values | L2 | done | same |
+| 24 | dictionary-encoded utf8: any index type, deltas, replacement | L2 | read only | same; a write is refused, `types.plain_batch` turns it into strings |
+| 25 | IPC file format | L2 | done | same; the writer names no dictionaries, because it writes none |
 
 ## Verification summary
 
-- `xsht check` on the lane is clean (12 files) and all 78 tests pass.
+- `xsht check` on the lane is clean (18 files) and all 87 tests pass.
 - Native tests include five primitive types and nullable fields in the same reference batch.
 - Independent oracle: `fixtures/verify.py` (Python stdlib only, written from the pinned `.fbs`/spec text, not from XSH code) decodes `fixtures/expected_stream.hex` and asserts schema fields, node/buffer metadata, and every body buffer byte (validity bits, int/float encodings, Utf8 offsets/data, bool/int64 extremes). `tests/t_golden.xsh` regenerates the stream with the XSH writer and compares its hex to the checked-in fixture byte-for-byte.
 - `fixtures/interop.py` checks schema and every value, then independently builds a matching batch. The 800-byte reference stream uses an EOS marker and omitted validity buffers. The native golden test compares both schema and values. This exposed an extra union table, incorrect field and alignment offsets, missing empty type vtables, unpadded metadata length and byte-wide boolean storage.
@@ -50,7 +55,7 @@ The [original findings](FEEDBACK.md) led to signed field and float conversions. 
 
 A value is the raw count since 1970-01-01. The zone is text that is carried unchanged; xarrow does not look it up or convert civil time. An empty zone reads as no zone, as in PyArrow, and is refused on write.
 
-`fixtures/rejected.tsv` holds 34 streams from PyArrow, 21 of them with one metadata value changed, and records whether PyArrow rejects each. XSH rejects all 34 and the native test checks each message. PyArrow accepts five of the 21 changed ones: a timestamp unit of 4 or −1, a zone that is not UTF-8, a null count that contradicts the bitmap, and a schema marked with another byte order. The other 13 are valid Arrow that xarrow does not support. Three of them concern framing and versions, not types:
+`fixtures/rejected.tsv` holds 77 streams from PyArrow, most with one value changed, and records whether PyArrow's full validation rejects each. XSH rejects all of them and the native test checks each message. PyArrow rejects 45. The others are valid Arrow that xarrow does not support, or damage that PyArrow lets through: a timestamp or duration unit of 4, a zone that is not UTF-8, a null count that contradicts the bitmap, a schema marked with another byte order, and child fields under an integer. Nine streams that this list held while their types were unsupported (date64, time32, duration, unsigned integers, float32, list, dictionary) are now read and compared below. Of the unsupported ones, three concern framing and versions, not types:
 
 - V4 metadata, written before Arrow 1.0. Only V5 is read, in the schema and in every batch.
 - Legacy framing without the `0xFFFFFFFF` continuation marker, written before Arrow 0.15.
@@ -62,6 +67,47 @@ A FlatBuffers offset below 4 and a string without its zero byte are damage. The 
 
 That list exposed two defects in the earlier reader. It ignored `Int.is_signed`, so a uint32 value of 4000000000 was returned as a negative number, and it ignored `FloatingPoint.precision`, so an empty float32 column was read as float64. It also failed on dictionary, float32 and compressed streams only by accident, with misleading messages. Custom metadata, extension type names included, is still dropped without an error.
 
+## Other types and the file format
+
+`fixtures/interop.py` makes 83 tables with a fixed seed: three with every flat type and its extreme values, and 80 with random types, up to four levels of lists and structs, no, some or only nulls, unused values before, after and under null lists, and slices at offsets that are not multiples of eight. Each goes through the stream and the file format. Six more inputs hold dictionary deltas, replaced dictionaries, a null inside a dictionary, two dictionaries and 31 nested lists.
+
+- Read: `fixtures/show.xsh` prints every value XSH decoded, and the script prints the same text from PyArrow. This compares values, not rewritten bytes, so a uint32 read as an int32 would show. 11,892 values from 172 streams and files.
+- Write: XSH writes each input again as a stream and as a file. PyArrow validates it fully and compares schema and values: 344 streams and files.
+- Damage: 4,000 copies of small streams and files with one to three bytes changed, some cut short. PyArrow refuses 3,224 and XSH refuses all of these. PyArrow accepts 776. XSH reads 534 of them, always with the same values, and refuses 242. The printed list gives its reasons; most are buffer extents outside the body or overlapping ones, which PyArrow does not check for buffers it does not use. While writing this, three further seeds of 6,000 copies each gave no input that PyArrow refuses and XSH accepts.
+
+This comparison found four defects while the reader was being extended, all fixed. The reader did not check the alignment of FlatBuffers offsets, the type tables of types without parameters, or damaged custom metadata, and it refused an empty slice of a list column whose only offset lies past its empty child, which PyArrow writes.
+
+What the reader refuses and why:
+
+- Offsets that decrease, start below 0 or pass the end of the data or child, and buffers too short for the length, as PyArrow does.
+- A time outside a day and a date64 that is not a whole number of days, as PyArrow's full validation does. The writer refuses them too.
+- A null count that differs from the bitmap. PyArrow accepts it.
+- A struct child with another length than the struct. PyArrow accepts a longer one.
+- More than 32 levels of lists and structs. PyArrow reads the 60 levels of the test stream.
+- A schema with more fields than one for each eight bytes of metadata. FlatBuffers tables can be shared, so 24 small tables can describe 2^24 fields.
+- File blocks that together are longer than the file, for the same reason.
+- A dictionary index outside the dictionary, a delta without a dictionary, and in a file a dictionary given twice.
+
+The writer refuses values outside the integer type and finite values too large for float32; other floats are rounded to the nearest float32. NaN is written with one bit pattern.
+
+## Group-by demo
+
+`demo/group.xsh` reads a stream and prints rows, nulls, sum and mean of an integer column for each string of a key column, which may be dictionary-encoded or hold nulls. `fixtures/interop.py` compares it with PyArrow's `group_by` on 42 generated two-batch tables of 0 to 100,000 rows with int8, uint32, int64 and uint64 values: 14,502 groups, every number equal, the mean to the last bit. A sum that overflows is an error where PyArrow wraps around, and so is a uint64 value from 2^63 on.
+
+Measured on 2026-12-22 on the shared four-core Linux x86_64 VM with `fefd5975` and the prepared cache off, with other work running, so the times are indicative only. Instructions come from callgrind and include start-up: 312 M for decoding the seven-column table with no rows and 296 M for the demo on an empty stream. Peak RSS comes from `/usr/bin/time`; an empty run needs 38 MB. The table is the one described below. The demo reads a string key with 1,000 groups and an int64 value.
+
+| | Instructions, 10,000 rows | 100,000 rows | Per row, both sizes | Peak RSS, 100,000 | User time, 100,000 |
+|---|---:|---:|---:|---:|---:|
+| decode the table (7 cells a row) | 2,361 M | 20,774 M | 205,000 | 69 MB | 2.3 s |
+| encode it, building included | 3,085 M | 27,927 M | | 84 MB | 2.7 s |
+| build it | 845 M | 6,483 M | | 60 MB | 1.3 s |
+| encode without building | | | 213,000 to 214,000 | | |
+| demo: decode two columns and group | 1,326 M | 10,024 M | 97,000 to 103,000 | 47 MB | 1.1 s |
+| of which decode | 991 M | 7,274 M | | 46 MB | 0.8 s |
+| demo less decode | 335 M | 2,751 M | 28,000 to 34,000 | | |
+
+One column of 10,000 values, one in seven null, start-up included: int16 478 M, uint64 564 M, float32 569 M, binary 693 M, dictionary strings 744 M, a list of 0 to 3 int32 1,040 M, a struct of int32 and utf8 1,129 M.
+
 ## Table workload
 
 `fixtures/table.xsh` builds a table of seven nullable columns (int32, int64, float64, bool, utf8, date32, timestamp) from formulas that `fixtures/interop.py` repeats. For 0, 1, 1,000, 10,000 and 100,000 rows PyArrow compares every value of the stream XSH writes and of its own stream after XSH decodes and rewrites it. From 1,000 rows it also compares the sum and non-null count of both integer columns, for the whole table and for a slice of half of it, and every value of that slice written by XSH.
@@ -69,6 +115,8 @@ That list exposed two defects in the earlier reader. It ignored `Int.is_signed`,
 `sum_int64` fails on signed overflow. PyArrow's `sum` wraps. The workload stays below the limit.
 
 Measured on 2026-12-22 on a shared four-core Linux x86_64 VM with `fefd5975` and the prepared cache off. Instructions come from callgrind and include 122 million of startup. Allocation is the traffic `xsht runtime-stats` reports for `execution`, not live memory. RSS and user time come from `/usr/bin/time`; the machine was busy, so the times are indicative only. `encode` includes building the table and `decode` includes reading the file, which the `build` and `load` rows show alone. The 100,000-row stream is 4.5 MB.
+
+The figures below are from before the other types were added; the first table above has newer ones for the same workload.
 
 | `fixtures/table.xsh` | Instructions, 10,000 rows | Allocated, 10,000 | Allocated, 100,000 | Peak RSS, 100,000 | User time, 100,000 |
 |---|---:|---:|---:|---:|---:|
