@@ -8,7 +8,7 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 | Feature | Required at L1 | Status | Evidence |
 |---|---|---|---|
 | INFO on connect | yes | done | `integration_test::handshake_and_ping`; Python raw-socket INFO capture |
-| CONNECT handshake (JSON, malformed → close) | yes | done | `integration_test::malformed_input_closes_connection`; Python client |
+| CONNECT options (`echo`, `verbose`, `pedantic`; malformed → close) | yes | done, with the refusals in [Protocol answers](#protocol-answers) | `options_test`; `integration_test::bad_input_closes_only_its_own_connection`, `options_and_subjects_answer_as_nats_server_does`; oracle `TestSameBytes`, `TestBothRefuse` |
 | PING / PONG | yes | done | `handshake_and_ping`; `frame_test::ping_frame` |
 | PUB / SUB / MSG delivery | yes | done | `pub_sub_delivery`; Python cross-connection test |
 | Request/reply via `_INBOX` | yes | done | `request_reply` (responder + reply) |
@@ -16,11 +16,11 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 | Wildcards `*` / `>` | yes | done | `wildcard_delivery`; Python `bar.*` + `>` test |
 | Queue groups (one delivery per group) | yes | done | Least recently selected matching member per group (`broker_test::queue_group_round_robin_fairness`, `queue_groups_and_plain_subscribers_fanout`, `queue_group_shares_matching_wildcard_filters`); wire-level fairness, fanout and multiple groups (`integration_test::queue_group_rotates_fairly`, `queue_groups_fanout_to_competing_subscribers`); member removal (`broker_test::unsub_removes_member_and_preserves_rotation`, `connection_removal_only_drops_its_subscriptions`; `integration_test::queue_group_unsub_removes_member`, `queue_group_disconnect_removes_member`); one delivery on a single publication also covered by `TestOfficialClient` in [interop_test.go](oracle/interop_test.go). |
 | Binary payloads | yes | done | `binary_payload`; `frame_test::binary_payload_preserved` |
-| Incremental bounded parsing (split frames) | yes | done | `frame_test::incomplete_*`, `two_frames_in_one_buffer` |
-| Malformed input handling (bad size, oversized, missing CRLF) | yes | done | `frame_test::bad_size_*`, `oversized_*`, `payload_without_crlf_*`; integration test |
+| Incremental bounded parsing (split frames) | yes | done | `frame_test::incomplete_*`, `two_frames_in_one_buffer`, `an_incomplete_frame_has_a_bounded_length`; `integration_test::full_payloads_may_be_pipelined` |
+| Malformed input handling (bad size, oversized, missing CRLF) | yes | done | `frame_test::bad_size_*`, `oversized_*`, `payload_without_crlf_*`; 42 bad lines in `integration_test::bad_input_closes_only_its_own_connection`, each followed by a check that another client is still served |
 | Owned connection lifecycle (EOF → drop subs) | yes | done | poll loop `remove_conn`; `drop_subs_for` |
 | Slow-consumer isolation, bounded queue per peer | no (L2) | done, with one undocumented dependency | [Slow consumers](#slow-consumers); `oracle/slow_consumer_test.go` on nats-server and xnats; `outbox_test`; `integration_test::message_limit_drops_only_the_peer_that_stops_reading` |
-| Headers (HPUB/HMSG) | no (L2) | excluded | parser rejects by kind fallthrough? No: HPUB/HMSG parsed but not dispatched (documented in FEEDBACK) |
+| Headers (HPUB/HMSG) | no (L2) | excluded | the broker answers HPUB with an error and closes; oracle `TestBothRefuse` |
 | Auth / TLS | no (L2) | excluded | INFO advertises `auth_required:false` |
 | Reconnect / backoff | no (L2) | excluded | client is single-shot |
 | JetStream | no | excluded (N4) | — |
@@ -73,9 +73,43 @@ Notes:
   next MSG on that connection; a responder on another connection is required
   for a full request/reply cycle (covered by the integration test, which
   drives both sides explicitly).
-- HPUB/HMSG frames parse as frames but `handle_client_frame` returns
-  `-ERR unknown protocol op` and closes the connection. That is an explicit
-  diagnostic, not a silent success.
+- `client.ping` keeps messages that arrive before the PONG, up to 8 MiB, and
+  `client.next_msg` returns them in order. Both answer the server's PING and
+  fail with its text on `-ERR`. Before this they parsed the same bytes again
+  after a PONG or lost the message, which no test had tried
+  (`ping_keeps_messages_that_arrive_before_pong`,
+  `next_msg_passes_over_a_buffered_pong`, `client_reports_a_server_error`).
+- HPUB/HMSG frames parse as frames, but the broker answers
+  `-ERR 'Unknown Protocol Operation'` and closes the connection.
+
+## Protocol answers
+
+`oracle/protocol_test.go` sends the same bytes to the pinned nats-server and to
+xnats. `TestSameBytes` has 41 inputs for which both must send the same bytes and
+keep or close the connection alike. They cover the defaults (`verbose`,
+`pedantic` and `echo` are on until a CONNECT turns them off), a second CONNECT,
+invalid subjects, operations in lower case, tabs, sizes, and two full payloads
+in a row. `TestBothRefuse` has 24 inputs that make both close; xnats gives a
+reason where nats-server often gives none. The broker before these fixes fails
+both, and stops at a bare `CONNECT`.
+
+nats-server goes on in these cases and xnats closes the connection
+(`TestOnlyXnatsRefuses`):
+
+- a sid that is not a positive decimal number without leading zeros
+- `+OK` or `INFO` from a client, text joined to PING (`PINGX`), and a line that
+  ends with LF alone
+- a header line or CONNECT that is not valid UTF-8, and an unpaired surrogate
+  escape in CONNECT
+- a CONNECT field given twice, and `import` or `export`, which are for servers
+- `no_responders`, also together with `headers`: xnats has no headers. A
+  nats-server without headers refuses it with the same words
+
+Three differences without a refusal: a header line may have 64 KiB instead of
+4 KiB, a size sent with leading zeros is passed on without them, and a client
+with `protocol` 1 gets no second INFO after its first PONG. nats-server also
+reserves some names for its own use, such as subjects under `_GR_.` and replies
+under `_R_.`; xnats treats them like any other.
 
 ## Slow consumers
 
@@ -91,7 +125,7 @@ of at most 256 KiB for one peer.
 | Pending messages | no limit | `--max-pending-messages`, 524,288 by default. A block of up to 4 MiB counts all its messages until it is out |
 | Queued bytes at the drop | discarded | discarded |
 | Publisher faster than its subscribers | delayed at 75% of the limit | not delayed |
-| Report | log line | one line on stderr |
+| Report | log line | one line on stderr; a closed or full stderr does not stop the broker |
 
 A message queued for a peer that is then dropped is lost, also for a queue
 group member. Both servers deliver at most once.
@@ -120,9 +154,11 @@ Latency in ms on a shared 4-core x86_64 VM, one run, so only indicative:
 | xnats before the queues, one stalled peer | 1,231 | 1,984 | 2,002 |
 
 Two controls fail as they should. The broker at `44b6098`, run with
-`XNATS_SOURCE=<its server.xsh> XNATS_NO_LIMITS=1`, fails the first two checks.
-A broker changed to treat a partial send as nothing sent delivers wrong bytes
-and fails the same two.
+`XNATS_SOURCE=<its server.xsh> XNATS_NO_LIMITS=1`, fails all three checks.
+A broker changed to treat a partial send as nothing sent delivers wrong bytes.
+It fails `TestStalledPeerThatReadsAgain` and `TestWriteDeadline` each time, and
+`TestHealthyPeersWhileOneIsStalled` in one of two runs, because there the peer
+is closed before or after the first repeated bytes.
 
 `go test -run '^$' -bench StalledPeer -benchtime=1x` publishes 16,384 messages
 of 1 KiB. With a stalled peer the xnats rate went from 3,165 to 3,048 messages
@@ -136,7 +172,10 @@ promises. `outbox.sent_prefix` accepts that exact wording and the exact length.
 For anything else the broker closes the connection, so a release that changes
 the text would make xnats drop peers early, not send wrong bytes.
 `outbox_test::a_timed_out_send_reports_exactly_what_the_peer_gets` would fail
-on such a release. See XNATS-7 in `FEEDBACK.md`.
+on such a release. `integration_test::a_send_count_that_cannot_be_read_closes_the_peer`
+runs a broker that looks for other words: it closes the stalled peer after an
+exact prefix and serves the rest. A broker changed to go on instead fails it.
+See XNATS-7 in `FEEDBACK.md`.
 
 Not covered: TLS connections, more than one stalled peer at a time, and
 fairness among many busy publishers.
