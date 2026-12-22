@@ -205,6 +205,14 @@ def batch_table(data):
     return follow(data, field(data, follow(data, start), 2)[0])
 
 
+def name(data):
+    return follow(data, field(data, column(data), 0)[0])
+
+
+def batch_message(data):
+    return follow(data, 8 + unpack_from("<I", data, 4)[0] + 8)
+
+
 stamp = pa.array([1, None, 3], pa.timestamp("ms", "UTC"))
 day = pa.array([1, None, 3], pa.date32())
 values_length = lambda data: follow(data, field(data, batch_table(data), 2)[0]) + 4 + 16 + 8
@@ -217,11 +225,22 @@ cases = {
     "timestamp type table absent": edited(stamp, "<H", 0, lambda d: field(d, column(d), 3)[1]),
     "zone longer than the metadata": edited(stamp, "<I", 1 << 30, zone),
     "zone is not UTF-8": edited(stamp, "<B", 255, lambda d: zone(d) + 4),
+    "zone offset 0": edited(stamp, "<I", 0, lambda d: field(d, kind(d), 1)[0]),
+    "zone without its zero byte": edited(stamp, "<I", 2, zone),
+    "field name offset 0": edited(stamp, "<I", 0, lambda d: field(d, column(d), 0)[0]),
+    "field name without its zero byte": edited(stamp, "<I", 0, name),
+    "fields offset 0": edited(stamp, "<I", 0, lambda d: field(d, follow(d, field(d, follow(d, 8), 2)[0]), 1)[0]),
+    "big-endian schema": edited(stamp, "<H", 4, lambda d: field(d, follow(d, field(d, follow(d, 8), 2)[0]), 0)[1]),
     "timestamp values one byte short": edited(stamp, "<q", 23, values_length),
     "timestamp null count 0": edited(stamp, "<q", 0, null_count),
     "date unit 2": edited(day, "<h", 2, lambda d: field(d, kind(d), 0)[0]),
     "date unit -1": edited(day, "<h", -1, lambda d: field(d, kind(d), 0)[0]),
     "date values one byte short": edited(day, "<q", 11, values_length),
+    **{f"batch metadata version {version}": edited(
+        day, "<h", version, lambda d: field(d, batch_message(d), 0)[0]) for version in (0, 2, 5, 99)},
+    "V4 metadata": one(day, pa.ipc.IpcWriteOptions(metadata_version=pa.ipc.MetadataVersion.V4)),
+    "legacy framing": one(day, pa.ipc.IpcWriteOptions(use_legacy_format=True)),
+    "legacy end marker": one(day)[:-8] + bytes(4),
     "date64": one(pa.array([86400000], pa.date64())),
     "time32": one(pa.array([1], pa.time32("s"))),
     "duration": one(pa.array([1], pa.duration("s"))),
@@ -281,6 +300,13 @@ with TemporaryDirectory() as directory:
 
     assert_same(rewritten(reference), parts)
     print(f"PyArrow {pa.__version__} verified {len(parts)} temporal batches read and rewritten by XSH")
+
+    # Bytes after the end marker are not part of the stream, and an empty string column may
+    # omit its only offset.
+    bare = pa.record_batch([pa.StringArray.from_buffers(0, pa.py_buffer(b""), pa.py_buffer(b""))], names=["a"])
+    for data in (reference + b"junkjunk", reference + reference[-8:], reference + b"\0", write_stream([bare])):
+        assert_same(rewritten(data), read_stream(data))
+    print("XSH and PyArrow read bytes after the end marker and an empty column without offsets alike")
 
     for name, data in cases.items():
         source.write_bytes(data)

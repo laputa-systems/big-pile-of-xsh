@@ -389,3 +389,24 @@ test read_stream_rejects_record_batch_buffer_extent_mismatch {
   let corrupted = bytes.concat([stream_value[0..batch_start + 8], mutated, stream_value[batch_start + 8 + meta_len..]])
   assert ipc.read_stream(corrupted) is Err(_)
 }
+
+test decode_empty_utf8_without_offsets {
+  let none = bytes.from_ints([])?
+  assert ipc.decode_utf8_column(none, none, none, 0)? == []
+  assert ipc.decode_utf8_column(none, bytes.from_ints([0, 0, 0])?, none, 0) is Err(_)
+  assert ipc.decode_utf8_column(bytes.from_ints([1])?, none, none, 1) is Err(_)
+}
+
+test read_stream_ignores_bytes_after_the_end_marker { |ctx|
+  let data = (ctx.core_dir / p"fixtures/pyarrow.stream").read_bytes()?
+  let expected = ipc.read_stream(data)?
+  let end = data[data.len() - 8..]
+  for tail in [bytes.from_ints([0])?, bytes.from_text("junkjunk"), end] {
+    assert ipc.read_stream(bytes.concat([data, tail]))? == expected
+  }
+
+  # Without the marker the same bytes are a damaged message.
+  let open = data[..data.len() - 8]
+  assert ipc.read_stream(open)? == expected
+  assert ipc.read_stream(bytes.concat([open, bytes.from_text("junkjunk")])) is Err(_)
+}
