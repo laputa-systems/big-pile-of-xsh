@@ -1,4 +1,5 @@
 #include "calendar.c"
+#include "zones.c"
 
 int main(void) {
     const char *cases[] = {
@@ -50,5 +51,6 @@ int main(void) {
         *slash = 0;
     }
     compare_calendars(project);
+    compare_zones(project);
     return 0;
 }

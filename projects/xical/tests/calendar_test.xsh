@@ -52,7 +52,7 @@ test every_valid_fixture_is_written_back_line_for_line { |ctx|
     files += 1
   }
 
-  assert files == 13
+  assert files == 14
 }
 
 test every_invalid_fixture_has_its_recorded_error { |ctx|

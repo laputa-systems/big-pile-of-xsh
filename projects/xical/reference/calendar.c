@@ -1,6 +1,6 @@
 /* Compare the native calendar modules with libical on the files in fixtures/.
  *
- * reference/calendar.xsh prints the fields it read from each file and writes two
+ * reference/read_calendars.xsh prints the fields it read from each file and writes two
  * copies: one that keeps every line and one whose VEVENTs were rebuilt from typed
  * values. This program prints the same fields from libical's own parse and
  * requires equal output, then requires libical to read both copies as it reads
@@ -23,6 +23,10 @@ static void fail(const char *format, ...) {
     exit(1);
 }
 
+static struct icaltimetype utc_time(long long seconds) {
+    return icaltime_from_timet_with_zone((icaltime_t)seconds, 0, icaltimezone_get_utc_timezone());
+}
+
 static char *read_file(const char *path) {
     FILE *file = fopen(path, "rb");
     if (!file) fail("cannot open %s", path);
@@ -40,9 +44,7 @@ static char *read_file(const char *path) {
     return data;
 }
 
-static void print_time(FILE *out, const char *label, icalproperty *prop) {
-    struct icaltimetype time = icalvalue_get_datetime(icalproperty_get_value(prop));
-    const char *tzid = icalproperty_get_parameter_as_string(prop, "TZID");
+static void print_civil(FILE *out, const char *label, struct icaltimetype time, const char *tzid) {
     fprintf(out, "%s ", label);
     if (icaltime_is_date(time)) {
         fprintf(out, "date");
@@ -55,6 +57,19 @@ static void print_time(FILE *out, const char *label, icalproperty *prop) {
     }
     fprintf(out, " %04d-%02d-%02d %02d:%02d:%02d\n", time.year, time.month, time.day, time.hour,
             time.minute, time.second);
+}
+
+static void print_time(FILE *out, const char *label, icalproperty *prop) {
+    print_civil(out, label, icalvalue_get_datetime(icalproperty_get_value(prop)),
+                icalproperty_get_parameter_as_string(prop, "TZID"));
+}
+
+/* Events whose end libical cannot place, because it keeps only the local time and
+ * that time occurs twice when the clock goes back. */
+static size_t repeated_ends;
+
+static long long instant_of(struct icaltimetype time) {
+    return (long long)icaltime_as_timet_with_zone(time, time.zone);
 }
 
 static void print_text(FILE *out, const char *label, const char *text) {
@@ -135,6 +150,39 @@ static void print_event(FILE *out, icalcomponent *event) {
                 d.hours, d.minutes, d.seconds);
     } else {
         fprintf(out, "end none\n");
+    }
+    if (!start) {
+        fprintf(out, "ends none\n");
+        return;
+    }
+    struct icaltimetype first = icalcomponent_get_dtstart(event), last = icalcomponent_get_dtend(event);
+    long long ends = last.zone ? instant_of(last) : 0;
+    if (duration && last.zone && !icaltime_is_date(last)) {
+        /* RFC 5545 section 3.3.6 makes hours, minutes and seconds exact, so the end is
+         * that long after the instant the weeks and days lead to. */
+        struct icaldurationtype d = icalproperty_get_duration(duration), whole = d;
+        whole.hours = whole.minutes = whole.seconds = 0;
+        long long exact = instant_of(icalduration_extend(first, whole)) + d.hours * 3600LL +
+                          d.minutes * 60LL + d.seconds;
+        if (d.hours || d.minutes || d.seconds) {
+            /* libical also writes an end inside a gap as a time the zone skips. */
+            icaltimezone *zone = (icaltimezone *)last.zone;
+            last = icaltime_convert_to_zone(last, icaltimezone_get_utc_timezone());
+            last = icaltime_convert_to_zone(last, zone);
+        }
+        if (exact != ends) {
+            struct icaltimetype again = icaltime_convert_to_zone(utc_time(exact), (icaltimezone *)last.zone);
+            if (icaltime_compare_date_only(again, last) || again.hour != last.hour || again.minute != last.minute)
+                fail("libical ends %s at another local time", icalcomponent_get_uid(event));
+            ends = exact;
+            ++repeated_ends;
+        }
+    }
+    print_civil(out, "ends", last, icalproperty_get_parameter_as_string(end ? end : start, "TZID"));
+    if (first.zone && !icaltime_is_date(first)) {
+        fprintf(out, "instants %lld %lld\n", instant_of(first), ends);
+    } else {
+        fprintf(out, "instants none\n");
     }
 }
 
@@ -256,7 +304,7 @@ static void compare_text(const char *what, const char *expected, const char *act
 static char *run_native(const char *project, const char *group) {
     char command[4096], *work = realpath(".", NULL);
     int length = snprintf(command, sizeof(command),
-                          "cd '%s' && xsh reference/calendar.xsh -- '%s/%s' fixtures/%s/*.ics > '%s/%s.txt'",
+                          "cd '%s' && xsh reference/read_calendars.xsh -- '%s/%s' fixtures/%s/*.ics > '%s/%s.txt'",
                           project, work, group, group, work, group);
     if (length < 0 || (size_t)length >= sizeof(command)) fail("paths are too long");
     if (mkdir(group, 0777) || system(command)) fail("the native reader failed on %s", group);
@@ -339,7 +387,8 @@ static void compare_calendars(const char *project) {
     if (!files) fail("no valid files");
     free(native);
     free(expected);
-    printf("libical matched %zu calendars in %zu parsed fields and both emitted copies\n", files,
-           fields - files);
+    printf("libical matched %zu calendars in %zu parsed fields and both emitted copies; "
+           "%zu more ends differ as documented\n",
+           files, fields - files - repeated_ends, repeated_ends);
     compare_invalid(project);
 }

@@ -236,3 +236,17 @@ export pure describe(error: ValueError) -> Str {
     InvalidText => "invalid-text"
   }
 }
+
+## Parse a UTC-OFFSET value such as `-0500` into seconds east of UTC.
+export pure parse_offset(text: Str) -> Result[Int, ValueError] {
+  let sign = text.byte_at(0) ?? 0
+  return Err(InvalidOffset) when sign not in [43, 45] or text.byte_len() not in [5, 7]
+  let hours = digits(text, 1, 2) ?? 24
+  let minutes = digits(text, 3, 2) ?? 60
+  let seconds = if text.byte_len() == 7 { digits(text, 5, 2) ?? 60 } else { 0 }
+  return Err(InvalidOffset) when hours > 23 or minutes > 59 or seconds > 59
+  let offset = hours * 3600 + minutes * 60 + seconds
+  # RFC 5545 section 3.3.14 forbids a negative zero.
+  return Err(InvalidOffset) when sign == 45 and offset == 0
+  Ok(if sign == 45 { -offset } else { offset })
+}

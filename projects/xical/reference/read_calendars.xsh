@@ -4,6 +4,7 @@
 use calendar
 use content
 use values
+use zones
 
 # Compared as decoded text, since libical may write another escape for the same text.
 const TEXT = ["SUMMARY", "DESCRIPTION", "LOCATION", "COMMENT", "UID"]
@@ -56,16 +57,29 @@ pure property_fields(line: content.ParameterizedLine) -> Result[List[Str], calen
   )
 }
 
-pure event_fields(event: calendar.Event) -> Result[List[Str], calendar.CalendarError] {
+# The end the event lasts until, and the UTC instants of both ends where they have one.
+pure resolved_end(source: calendar.Calendar, event: calendar.Event) -> Result[List[Str], zones.ZoneError] {
+  return Ok(["ends none"]) when event.start == null
+  let finish = zones.event_end(source, event)?
+  if let instants = zones.event_instants(source, event)? {
+    return Ok([f"ends {shown(finish)}", f"instants {instants.start} {instants.end}"])
+  }
+
+  Ok([f"ends {shown(finish)}", "instants none"])
+}
+
+pure event_fields(source: calendar.Calendar, event: calendar.Event) -> List[Str] {
   let start = event.start
-  Ok(
-    collect {
-      yield f"uid {event.uid}"
-      yield f"stamp {shown(event.stamp)}"
-      yield if start != null { f"start {shown(start)}" } else { "start none" }
-      yield end_text(event.end)
-    },
-  )
+  let resolved = resolved_end(source, event) ?? { |error|
+    [f"zone error {zones.describe(error)}"]
+  }
+  [
+    f"uid {event.uid}",
+    f"stamp {shown(event.stamp)}",
+    if start != null { f"start {shown(start)}" } else { "start none" },
+    end_text(event.end),
+    @resolved,
+  ]
 }
 
 pure report(input: Bytes) -> Result[Report, calendar.CalendarError] {
@@ -81,7 +95,7 @@ pure report(input: Bytes) -> Result[Report, calendar.CalendarError] {
 
     if component.name.upper() == "VEVENT" {
       let event = calendar.event(component, method:)?
-      fields += event_fields(event)?
+      fields += event_fields(parsed, event)
       rebuilt += [calendar.event_component(event)?]
     } else {
       rebuilt += [component]
