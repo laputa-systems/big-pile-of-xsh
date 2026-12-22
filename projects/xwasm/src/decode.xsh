@@ -24,6 +24,7 @@ export enum DecodeError {
     BadBlockType(Int),
     BadFuncIndex(Int),
     BadLocalIndex(Int),
+    BadMemoryIndex(Int),
     SectionMismatch,
     TrailingBytes,
 }
@@ -481,6 +482,14 @@ pure mem_instr(data: Bytes, pos: Int, kind: Instr) -> Result[InstrRead, DecodeEr
   Ok({instr: make_mem_instr(kind, m.arg), next: m.next})
 }
 
+# memory.size and memory.grow name a memory; only memory 0 exists here.
+pure memory_index(data: Bytes, pos: Int) -> Result[Int, DecodeError] {
+  let index = read_u(data, pos)?
+  return Err(BadMemoryIndex(index.value)) when index.value != 0
+
+  Ok(index.next)
+}
+
 pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
   let op = byte_at(data, pos)?
   if op == 0 {
@@ -696,9 +705,9 @@ pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
     Ok({instr: F32Min, next: pos + 1})
   } else if op == 151 {
     Ok({instr: F32Max, next: pos + 1})
-  } else if op == 142 {
+  } else if op == 139 {
     Ok({instr: F32Abs, next: pos + 1})
-  } else if op == 143 {
+  } else if op == 140 {
     Ok({instr: F32Neg, next: pos + 1})
   } else if op == 160 {
     Ok({instr: F64Add, next: pos + 1})
@@ -712,9 +721,9 @@ pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
     Ok({instr: F64Min, next: pos + 1})
   } else if op == 165 {
     Ok({instr: F64Max, next: pos + 1})
-  } else if op == 166 {
+  } else if op == 153 {
     Ok({instr: F64Abs, next: pos + 1})
-  } else if op == 167 {
+  } else if op == 154 {
     Ok({instr: F64Neg, next: pos + 1})
   } else if op == 167 {
     Ok({instr: I32WrapI64, next: pos + 1})
@@ -746,23 +755,23 @@ pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
     Ok({instr: F32ConvertI64S, next: pos + 1})
   } else if op == 181 {
     Ok({instr: F32ConvertI64U, next: pos + 1})
-  } else if op == 182 {
-    Ok({instr: F64ConvertI32S, next: pos + 1})
   } else if op == 183 {
-    Ok({instr: F64ConvertI32U, next: pos + 1})
+    Ok({instr: F64ConvertI32S, next: pos + 1})
   } else if op == 184 {
-    Ok({instr: F64ConvertI64S, next: pos + 1})
+    Ok({instr: F64ConvertI32U, next: pos + 1})
   } else if op == 185 {
-    Ok({instr: F64ConvertI64U, next: pos + 1})
+    Ok({instr: F64ConvertI64S, next: pos + 1})
   } else if op == 186 {
+    Ok({instr: F64ConvertI64U, next: pos + 1})
+  } else if op == 182 {
     Ok({instr: F32DemoteF64, next: pos + 1})
   } else if op == 187 {
     Ok({instr: F64PromoteF32, next: pos + 1})
   } else if op == 188 {
     Ok({instr: I32ReinterpretF32, next: pos + 1})
-  } else if op == 189 {
-    Ok({instr: F32ReinterpretI32, next: pos + 1})
   } else if op == 190 {
+    Ok({instr: F32ReinterpretI32, next: pos + 1})
+  } else if op == 189 {
     Ok({instr: I64ReinterpretF64, next: pos + 1})
   } else if op == 191 {
     Ok({instr: F64ReinterpretI64, next: pos + 1})
@@ -777,9 +786,9 @@ pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
   } else if op == 196 {
     Ok({instr: I64Extend32S, next: pos + 1})
   } else if op == 63 {
-    Ok({instr: MemorySize, next: pos + 1})
+    Ok({instr: MemorySize, next: memory_index(data, pos + 1)?})
   } else if op == 64 {
-    Ok({instr: MemoryGrow, next: pos + 1})
+    Ok({instr: MemoryGrow, next: memory_index(data, pos + 1)?})
   } else {
     Err(BadOpcode(op))
   }

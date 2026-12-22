@@ -294,11 +294,11 @@ pure instantiate_bytes(data: Bytes) -> interp.Instance {
       inst
     } else {
       assert false
-      {module: m, memory: []}
+      {module: m, memory: interp.empty_memory(0)}
     }
   } else {
     assert false
-    {module: {types: [], func_types: [], memories: [], exports: [], bodies: []}, memory: []}
+    {module: {types: [], func_types: [], memories: [], exports: [], bodies: []}, memory: interp.empty_memory(0)}
   }
 }
 
@@ -503,7 +503,7 @@ pure control_instance(
     inst
   } else {
     assert false
-    {module: m, memory: []}
+    {module: m, memory: interp.empty_memory(0)}
   }
 }
 
@@ -517,7 +517,7 @@ test direct_call_checks_index_before_type_lookup {
       bodies: [{locals: [], instrs: [.Call(index), .End]}],
     )
     assert validate.validate_module(m) == Err(validate.CallIndex(index))
-    let unchecked = interp.Instance(m, [])
+    let unchecked = interp.Instance(module: m, memory: interp.empty_memory(0))
     let result = interp.call(unchecked, "run", [], 10)
     assert result.trap == interp.BadFuncIndex(index)
     assert result.values.is_empty()

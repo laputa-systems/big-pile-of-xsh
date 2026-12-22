@@ -35,13 +35,33 @@ export enum Value {
     F64(Int),
 }
 
-# A call result: values, or a trap (null trap means success).
-## A call result: values, or a trap (null trap means success).
-export type CallResult = {values: List[Value], trap: Trap?}
+# Linear memory is sparse. A cell holds eight bytes as one little-endian
+# word, a chunk holds 64 cells, and a chunk that was never written is
+# absent and reads as zero. Only `execute` writes chunks, through one
+# mutable local, so a store updates a single cell in place.
+## Linear memory: its size in bytes and the 512-byte chunks written so far.
+export type Memory = {size: Int, chunks: Map[Int, List[Int]]}
+
+# A call result: values, or a trap (null trap means success), with the
+# memory the call left behind and its unspent fuel. Writes made before a
+# trap stay visible.
+## A call result: values or a trap (null means success), the resulting memory and unspent fuel.
+export type CallResult = {values: List[Value], trap: Trap?, memory: Memory, fuel: Int}
 
 # Instance state: the decoded module plus one linear memory.
 ## Instance state: the decoded module plus one linear memory.
-export type Instance = {module: decode.WasmModule, memory: List[Int]}
+export type Instance = {module: decode.WasmModule, memory: Memory}
+
+# A caller waiting for the current function to return.
+type Caller = {
+  func: Int,
+  locals: List[Value],
+  stack: List[Value],
+  frames: List[Frame],
+  ends: List[Int],
+  elses: List[Int],
+  pc: Int,
+}
 
 # Pop result: remaining stack and the popped bit pattern.
 ## Pop result: remaining stack and the popped bit pattern.
@@ -227,25 +247,22 @@ pure push_val(st: List[Value], v: Value) -> List[Value] {
   st + [v]
 }
 
+## Zero-filled memory of `pages` 64 KiB pages.
+export pure empty_memory(pages: Int) -> Memory {
+  {size: pages * 65536, chunks: {}}
+}
+
 # Instantiates a validated module. Memory starts zero-filled at the
 # declared minimum, capped at 1024 pages to bound host allocation.
 ## Instantiates a validated module; memory is zero-filled at the declared minimum, capped at 1024 pages.
 export pure instantiate(m: decode.WasmModule) -> Result[Instance, validate.ValidateError] {
   validate.validate_module(m)
-  let memory = collect {
-    if ! m.memories.is_empty() {
-      let min_pages = m.memories[0].min
-      fail .BadMemoryLimit when min_pages > 1024
+  return Ok({module: m, memory: empty_memory(0)}) when m.memories.is_empty()
 
-      var i: Int = 0
-      while i < min_pages * 65536 {
-        yield 0
-        i = i + 1
-      }
-    }
-  }
+  let min_pages = m.memories[0].min
+  fail .BadMemoryLimit when min_pages > 1024
 
-  Ok({module: m, memory: memory})
+  Ok({module: m, memory: empty_memory(min_pages)})
 }
 
 pure find_export(m: decode.WasmModule, name: Str) -> Result[Int, Trap] {
@@ -265,17 +282,38 @@ pure find_export(m: decode.WasmModule, name: Str) -> Result[Int, Trap] {
 ## Calls an exported function with `args`. Returns a CallResult.
 export pure call(inst: Instance, name: Str, args: List[Value], fuel: Int) -> CallResult {
   match find_export(inst.module, name) {
-    Ok(idx) => execute(inst, idx, args, fuel, 0)
-    Err(t) => trap_result(t)
+    Ok(idx) => execute(inst, idx, args, fuel)
+    Err(t) => halt(t, inst.memory.chunks, inst.memory.size, fuel)
   }
 }
 
-pure trap_result(t: Trap) -> CallResult {
-  {values: [], trap: t}
+## Calls function `func` of the module by index.
+export pure invoke(inst: Instance, func: Int, args: List[Value], fuel: Int) -> CallResult {
+  if func < 0 or func >= inst.module.bodies.len() {
+    return halt(BadFuncIndex(func), inst.memory.chunks, inst.memory.size, fuel)
+  }
+
+  execute(inst, func, args, fuel)
 }
 
-pure ok_result(values: List[Value]) -> CallResult {
-  {values: values, trap: null}
+pure halt(t: Trap, chunks: Map[Int, List[Int]], size: Int, fuel: Int) -> CallResult {
+  {values: [], trap: t, memory: {size: size, chunks: chunks}, fuel: fuel}
+}
+
+# Arguments, then zero values for missing parameters and declared locals.
+pure entry_locals(ft: decode.FuncType, body: decode.FuncBody, args: List[Value]) -> List[Value] {
+  var locals = args
+  var i = args.len()
+  while i < ft.params.len() {
+    locals = locals + [default_value(ft.params[i])]
+    i = i + 1
+  }
+
+  for t in body.locals {
+    locals = locals + [default_value(t)]
+  }
+
+  locals
 }
 
 # Precomputes, for each instruction index, the index of the matching
@@ -361,46 +399,35 @@ pure block_results(bt: decode.BlockType) -> List[decode.ValType] {
   }
 }
 
-pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int) -> CallResult {
-  return trap_result(StackOverflow) when depth > 64
-
-  let body = inst.module.bodies[func]
-  let ft = inst.module.types[inst.module.func_types[func]]
-  var locals: List[Value] = []
-  for a in args {
-    locals = locals + [a]
-  }
-
-  var pi: Int = 0
-  while pi < ft.params.len() and pi < args.len() {
-    pi = pi + 1
-  }
-
-  while pi < ft.params.len() {
-    locals = locals + [default_value(ft.params[pi])]
-    pi = pi + 1
-  }
-
-  for t in body.locals {
-    locals = locals + [default_value(t)]
-  }
-
-  let ends = compute_ends(body)
-  let elses = compute_else(body)
-  var memory: List[Int] = inst.memory
+pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallResult {
+  let zero = [0 for _ in range(64)]
+  let size = inst.memory.size
+  var chunks = inst.memory.chunks
+  var func = entry
+  var body = inst.module.bodies[func]
+  var ft = inst.module.types[inst.module.func_types[func]]
+  var locals = entry_locals(ft, body, args)
+  var ends = compute_ends(body)
+  var elses = compute_else(body)
   var stack: List[Value] = []
   var frames: List[Frame] = []
+  var callers: List[Caller] = []
   var pc: Int = 0
   var remaining: Int = fuel
+  # Set by an instruction arm and carried out after the match.
+  var returning = false
+  var load = -1
+  var store_width = 0
+  var offset = 0
   while pc < body.instrs.len() {
     guard remaining > 0 else {
-      return trap_result(FuelExhausted)
+      return halt(FuelExhausted, chunks, size, remaining)
     }
 
     remaining = remaining - 1
     let ins = body.instrs[pc]
     match ins {
-      decode.Unreachable => return trap_result(Unreachable)
+      decode.Unreachable => return halt(Unreachable, chunks, size, remaining)
       decode.Nop => {}
       decode.Block(bt) => frames = frames + [
         {
@@ -467,40 +494,14 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
           frames = drop_last_frames(frames)
           stack = keep_results(stack, f.height, f.results)
         } else {
-          var results: List[Value] = []
-          var r: Int = ft.results.len() - 1
-          while r >= 0 {
-            let popped = pop_val(stack)
-            results = [stack_value(popped.value, ft.results[r])] + results
-            stack = popped.stack
-            r = r - 1
-          }
-
-          return ok_result(results)
+          returning = true
         }
       }
       decode.Br(d) => {
-        return trap_result(BadLocalIndex(d)) when d < 0 or d > frames.len()
-        return ok_result(pop_typed_values(stack, ft.results)) when d == frames.len()
-
-        let f: Frame = frames[frames.len() - 1 - d]
-        if f.kind == 1 {
-          pc = f.entry - 1
-          stack = truncate_to(stack, f.height)
-          frames = frames_up_to(frames, frames.len() - 2 - d)
+        return halt(BadLocalIndex(d), chunks, size, remaining) when d < 0 or d > frames.len()
+        if d == frames.len() {
+          returning = true
         } else {
-          pc = f.end_pc - 1
-          stack = keep_results(stack, f.height, f.results)
-          frames = frames_up_to(frames, frames.len() - 1 - d)
-        }
-      }
-      decode.BrIf(d) => {
-        let popped = pop_val(stack)
-        stack = popped.stack
-        return trap_result(BadLocalIndex(d)) when d < 0 or d > frames.len()
-        if popped.value != 0 {
-          return ok_result(pop_typed_values(stack, ft.results)) when d == frames.len()
-
           let f: Frame = frames[frames.len() - 1 - d]
           if f.kind == 1 {
             pc = f.entry - 1
@@ -513,206 +514,168 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
           }
         }
       }
-      decode.Return => {
-        var results: List[Value] = []
-        var r: Int = ft.results.len() - 1
-        while r >= 0 {
-          let popped = pop_val(stack)
-          results = [stack_value(popped.value, ft.results[r])] + results
-          stack = popped.stack
-          r = r - 1
-        }
-
-        return ok_result(results)
-      }
-      decode.Call(idx) => {
-        return trap_result(BadFuncIndex(idx)) when idx < 0 or idx >= inst.module.bodies.len()
-        let cft = inst.module.types[inst.module.func_types[idx]]
-        var cargs: List[Value] = []
-        var a: Int = cft.params.len() - 1
-        while a >= 0 {
-          let popped = pop_val(stack)
-          cargs = [stack_value(popped.value, cft.params[a])] + cargs
-          stack = popped.stack
-          a = a - 1
-        }
-
-        let sub = execute(inst, idx, cargs, remaining, depth + 1)
-        match sub.trap {
-          null => {
-            for v in sub.values { stack = push_val(stack, v) }
-            remaining = remaining - 1
+      decode.BrIf(d) => {
+        let popped = pop_val(stack)
+        stack = popped.stack
+        return halt(BadLocalIndex(d), chunks, size, remaining) when d < 0 or d > frames.len()
+        if popped.value != 0 {
+          if d == frames.len() {
+            returning = true
+          } else {
+            let f: Frame = frames[frames.len() - 1 - d]
+            if f.kind == 1 {
+              pc = f.entry - 1
+              stack = truncate_to(stack, f.height)
+              frames = frames_up_to(frames, frames.len() - 2 - d)
+            } else {
+              pc = f.end_pc - 1
+              stack = keep_results(stack, f.height, f.results)
+              frames = frames_up_to(frames, frames.len() - 1 - d)
+            }
           }
-          else => return sub
         }
+      }
+      decode.Return => returning = true
+      decode.Call(idx) => {
+        return halt(BadFuncIndex(idx), chunks, size, remaining) when idx < 0 or idx >= inst.module.bodies.len()
+        let cft = inst.module.types[inst.module.func_types[idx]]
+        let cargs = pop_typed_values(stack, cft.params)
+        stack = truncate_to(stack, stack.len() - cft.params.len())
+        return halt(StackOverflow, chunks, size, remaining) when callers.len() >= 64
+        callers = callers + [
+          {func: func, locals: locals, stack: stack, frames: frames, ends: ends, elses: elses, pc: pc},
+        ]
+        func = idx
+        body = inst.module.bodies[func]
+        ft = cft
+        locals = entry_locals(ft, body, cargs)
+        ends = compute_ends(body)
+        elses = compute_else(body)
+        stack = []
+        frames = []
+        pc = -1
       }
       decode.Drop => stack = pop_val(stack).stack
       decode.Select => {
-        return trap_result(Unreachable) when stack.len() < 3
+        return halt(Unreachable, chunks, size, remaining) when stack.len() < 3
         let chosen = if bits_of(stack[-1]) != 0 { stack[-3] } else { stack[-2] }
         stack = stack[..stack.len() - 3] + [chosen]
       }
       decode.LocalGet(idx) => {
         let local_idx = idx
-        if local_idx < 0 or local_idx >= locals.len() { return trap_result(BadLocalIndex(local_idx)) }
+        if local_idx < 0 or local_idx >= locals.len() { return halt(BadLocalIndex(local_idx), chunks, size, remaining) }
         stack = push_val(stack, locals[local_idx])
       }
       decode.LocalSet(idx) => {
         let local_idx = idx
-        if local_idx < 0 or local_idx >= locals.len() { return trap_result(BadLocalIndex(local_idx)) }
-        return trap_result(Unreachable) when stack.is_empty()
+        if local_idx < 0 or local_idx >= locals.len() { return halt(BadLocalIndex(local_idx), chunks, size, remaining) }
+        return halt(Unreachable, chunks, size, remaining) when stack.is_empty()
         locals[local_idx] = stack[-1]
         stack = stack[..stack.len() - 1]
       }
       decode.LocalTee(idx) => {
         let local_idx = idx
-        if local_idx < 0 or local_idx >= locals.len() { return trap_result(BadLocalIndex(local_idx)) }
-        return trap_result(Unreachable) when stack.is_empty()
+        if local_idx < 0 or local_idx >= locals.len() { return halt(BadLocalIndex(local_idx), chunks, size, remaining) }
+        return halt(Unreachable, chunks, size, remaining) when stack.is_empty()
         locals[local_idx] = stack[-1]
       }
-      decode.GlobalGet(_) => return trap_result(Unsupported(35))
-      decode.GlobalSet(_) => return trap_result(Unsupported(36))
+      decode.GlobalGet(_) => return halt(Unsupported(35), chunks, size, remaining)
+      decode.GlobalSet(_) => return halt(Unsupported(36), chunks, size, remaining)
       decode.I32Const(v) => stack = push_val(stack, I32(v))
       decode.I64Const(v) => stack = push_val(stack, I64(v))
       decode.F32Const(v) => stack = push_val(stack, F32(v))
       decode.F64Const(v) => stack = push_val(stack, F64(v))
       decode.I32Load(arg) => {
-        let r = mem_load(memory, stack, arg, 0)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 0
       }
       decode.I32Load8U(arg) => {
-        let r = mem_load(memory, stack, arg, 1)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 1
       }
       decode.I32Load8S(arg) => {
-        let r = mem_load(memory, stack, arg, 2)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 2
       }
       decode.I32Load16U(arg) => {
-        let r = mem_load(memory, stack, arg, 3)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 3
       }
       decode.I32Load16S(arg) => {
-        let r = mem_load(memory, stack, arg, 4)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 4
       }
       decode.I64Load(arg) => {
-        let r = mem_load(memory, stack, arg, 5)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 5
       }
       decode.I64Load8U(arg) => {
-        let r = mem_load(memory, stack, arg, 6)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 6
       }
       decode.I64Load8S(arg) => {
-        let r = mem_load(memory, stack, arg, 7)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 7
       }
       decode.I64Load16U(arg) => {
-        let r = mem_load(memory, stack, arg, 8)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 8
       }
       decode.I64Load16S(arg) => {
-        let r = mem_load(memory, stack, arg, 9)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 9
       }
       decode.I64Load32U(arg) => {
-        let r = mem_load(memory, stack, arg, 10)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 10
       }
       decode.I64Load32S(arg) => {
-        let r = mem_load(memory, stack, arg, 11)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 11
       }
       decode.F32Load(arg) => {
-        let r = mem_load(memory, stack, arg, 12)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 12
       }
       decode.F64Load(arg) => {
-        let r = mem_load(memory, stack, arg, 13)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        load = 13
       }
       decode.I32Store(arg) => {
-        let r = mem_store(memory, stack, arg, 0)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        store_width = 4
       }
       decode.I32Store8(arg) => {
-        let r = mem_store(memory, stack, arg, 1)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        store_width = 1
       }
       decode.I32Store16(arg) => {
-        let r = mem_store(memory, stack, arg, 2)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        store_width = 2
       }
       decode.I64Store(arg) => {
-        let r = mem_store(memory, stack, arg, 3)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        store_width = 8
       }
       decode.I64Store8(arg) => {
-        let r = mem_store(memory, stack, arg, 4)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        store_width = 1
       }
       decode.I64Store16(arg) => {
-        let r = mem_store(memory, stack, arg, 5)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        store_width = 2
       }
       decode.I64Store32(arg) => {
-        let r = mem_store(memory, stack, arg, 6)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        store_width = 4
       }
       decode.F32Store(arg) => {
-        let r = mem_store(memory, stack, arg, 7)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        store_width = 4
       }
       decode.F64Store(arg) => {
-        let r = mem_store(memory, stack, arg, 8)
-        memory = r.memory
-        stack = r.stack
-        return trap_result(r.trap ?? Unreachable) when r.trap != null
+        offset = arg.offset
+        store_width = 8
       }
       decode.I32Add => {
         let p = pop2(stack)
@@ -730,28 +693,28 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
         let p = pop2(stack)
         match div_s32(p.a, p.b) {
           Ok(v) => stack = push_val(p.stack, I32(v))
-          Err(t) => return trap_result(t)
+          Err(t) => return halt(t, chunks, size, remaining)
         }
       }
       decode.I32DivU => {
         let p = pop2(stack)
         match div_u32(p.a, p.b) {
           Ok(v) => stack = push_val(p.stack, I32(v))
-          Err(t) => return trap_result(t)
+          Err(t) => return halt(t, chunks, size, remaining)
         }
       }
       decode.I32RemS => {
         let p = pop2(stack)
         match rem_s32(p.a, p.b) {
           Ok(v) => stack = push_val(p.stack, I32(v))
-          Err(t) => return trap_result(t)
+          Err(t) => return halt(t, chunks, size, remaining)
         }
       }
       decode.I32RemU => {
         let p = pop2(stack)
         match rem_u32(p.a, p.b) {
           Ok(v) => stack = push_val(p.stack, I32(v))
-          Err(t) => return trap_result(t)
+          Err(t) => return halt(t, chunks, size, remaining)
         }
       }
       decode.I32And => {
@@ -842,28 +805,28 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
         let p = pop2(stack)
         match div_s64(p.a, p.b) {
           Ok(v) => stack = push_val(p.stack, I64(v))
-          Err(t) => return trap_result(t)
+          Err(t) => return halt(t, chunks, size, remaining)
         }
       }
       decode.I64DivU => {
         let p = pop2(stack)
         match divide_unsigned(p.a, p.b) {
           Ok(v) => stack = push_val(p.stack, I64(v.quotient))
-          Err(t) => return trap_result(t)
+          Err(t) => return halt(t, chunks, size, remaining)
         }
       }
       decode.I64RemS => {
         let p = pop2(stack)
         match rem_s64(p.a, p.b) {
           Ok(v) => stack = push_val(p.stack, I64(v))
-          Err(t) => return trap_result(t)
+          Err(t) => return halt(t, chunks, size, remaining)
         }
       }
       decode.I64RemU => {
         let p = pop2(stack)
         match divide_unsigned(p.a, p.b) {
           Ok(v) => stack = push_val(p.stack, I64(v.remainder))
-          Err(t) => return trap_result(t)
+          Err(t) => return halt(t, chunks, size, remaining)
         }
       }
       decode.I64And => {
@@ -934,30 +897,30 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
         let p = pop_val(stack)
         stack = push_val(p.stack, I32(if p.value == 0 { 1 } else { 0 }))
       }
-      decode.F32Add => return trap_result(Unsupported(146))
-      decode.F32Sub => return trap_result(Unsupported(147))
-      decode.F32Mul => return trap_result(Unsupported(148))
-      decode.F32Div => return trap_result(Unsupported(149))
-      decode.F32Min => return trap_result(Unsupported(150))
-      decode.F32Max => return trap_result(Unsupported(151))
-      decode.F32Abs => return trap_result(Unsupported(142))
-      decode.F32Neg => return trap_result(Unsupported(143))
-      decode.F64Add => return trap_result(Unsupported(160))
-      decode.F64Sub => return trap_result(Unsupported(161))
-      decode.F64Mul => return trap_result(Unsupported(162))
-      decode.F64Div => return trap_result(Unsupported(163))
-      decode.F64Min => return trap_result(Unsupported(164))
-      decode.F64Max => return trap_result(Unsupported(165))
-      decode.F64Abs => return trap_result(Unsupported(166))
-      decode.F64Neg => return trap_result(Unsupported(167))
+      decode.F32Add => return halt(Unsupported(146), chunks, size, remaining)
+      decode.F32Sub => return halt(Unsupported(147), chunks, size, remaining)
+      decode.F32Mul => return halt(Unsupported(148), chunks, size, remaining)
+      decode.F32Div => return halt(Unsupported(149), chunks, size, remaining)
+      decode.F32Min => return halt(Unsupported(150), chunks, size, remaining)
+      decode.F32Max => return halt(Unsupported(151), chunks, size, remaining)
+      decode.F32Abs => return halt(Unsupported(139), chunks, size, remaining)
+      decode.F32Neg => return halt(Unsupported(140), chunks, size, remaining)
+      decode.F64Add => return halt(Unsupported(160), chunks, size, remaining)
+      decode.F64Sub => return halt(Unsupported(161), chunks, size, remaining)
+      decode.F64Mul => return halt(Unsupported(162), chunks, size, remaining)
+      decode.F64Div => return halt(Unsupported(163), chunks, size, remaining)
+      decode.F64Min => return halt(Unsupported(164), chunks, size, remaining)
+      decode.F64Max => return halt(Unsupported(165), chunks, size, remaining)
+      decode.F64Abs => return halt(Unsupported(153), chunks, size, remaining)
+      decode.F64Neg => return halt(Unsupported(154), chunks, size, remaining)
       decode.I32WrapI64 => {
         let p = pop_val(stack)
         stack = push_val(p.stack, I32(s32(p.value)))
       }
-      decode.I32TruncF32S => return trap_result(Unsupported(168))
-      decode.I32TruncF32U => return trap_result(Unsupported(169))
-      decode.I32TruncF64S => return trap_result(Unsupported(170))
-      decode.I32TruncF64U => return trap_result(Unsupported(171))
+      decode.I32TruncF32S => return halt(Unsupported(168), chunks, size, remaining)
+      decode.I32TruncF32U => return halt(Unsupported(169), chunks, size, remaining)
+      decode.I32TruncF64S => return halt(Unsupported(170), chunks, size, remaining)
+      decode.I32TruncF64U => return halt(Unsupported(171), chunks, size, remaining)
       decode.I64ExtendI32S => {
         let p = pop_val(stack)
         stack = push_val(p.stack, I64(p.value))
@@ -966,20 +929,20 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
         let p = pop_val(stack)
         stack = push_val(p.stack, I64(u32(p.value)))
       }
-      decode.I64TruncF32S => return trap_result(Unsupported(174))
-      decode.I64TruncF32U => return trap_result(Unsupported(175))
-      decode.I64TruncF64S => return trap_result(Unsupported(176))
-      decode.I64TruncF64U => return trap_result(Unsupported(177))
-      decode.F32ConvertI32S => return trap_result(Unsupported(178))
-      decode.F32ConvertI32U => return trap_result(Unsupported(179))
-      decode.F32ConvertI64S => return trap_result(Unsupported(180))
-      decode.F32ConvertI64U => return trap_result(Unsupported(181))
-      decode.F64ConvertI32S => return trap_result(Unsupported(182))
-      decode.F64ConvertI32U => return trap_result(Unsupported(183))
-      decode.F64ConvertI64S => return trap_result(Unsupported(184))
-      decode.F64ConvertI64U => return trap_result(Unsupported(185))
-      decode.F32DemoteF64 => return trap_result(Unsupported(186))
-      decode.F64PromoteF32 => return trap_result(Unsupported(187))
+      decode.I64TruncF32S => return halt(Unsupported(174), chunks, size, remaining)
+      decode.I64TruncF32U => return halt(Unsupported(175), chunks, size, remaining)
+      decode.I64TruncF64S => return halt(Unsupported(176), chunks, size, remaining)
+      decode.I64TruncF64U => return halt(Unsupported(177), chunks, size, remaining)
+      decode.F32ConvertI32S => return halt(Unsupported(178), chunks, size, remaining)
+      decode.F32ConvertI32U => return halt(Unsupported(179), chunks, size, remaining)
+      decode.F32ConvertI64S => return halt(Unsupported(180), chunks, size, remaining)
+      decode.F32ConvertI64U => return halt(Unsupported(181), chunks, size, remaining)
+      decode.F64ConvertI32S => return halt(Unsupported(183), chunks, size, remaining)
+      decode.F64ConvertI32U => return halt(Unsupported(184), chunks, size, remaining)
+      decode.F64ConvertI64S => return halt(Unsupported(185), chunks, size, remaining)
+      decode.F64ConvertI64U => return halt(Unsupported(186), chunks, size, remaining)
+      decode.F32DemoteF64 => return halt(Unsupported(182), chunks, size, remaining)
+      decode.F64PromoteF32 => return halt(Unsupported(187), chunks, size, remaining)
       decode.I32ReinterpretF32 => {
         let p = pop_val(stack)
         stack = push_val(p.stack, I32(s32(p.value)))
@@ -1016,14 +979,80 @@ pure execute(inst: Instance, func: Int, args: List[Value], fuel: Int, depth: Int
         let p = pop_val(stack)
         stack = push_val(p.stack, I64(sign_extend(p.value, 32)))
       }
-      decode.MemorySize => stack = push_val(stack, I32(if memory.is_empty() { 0 } else { 1 }))
-      decode.MemoryGrow => return trap_result(Unsupported(64))
+      decode.MemorySize => stack = push_val(stack, I32(size / 65536))
+      decode.MemoryGrow => return halt(Unsupported(64), chunks, size, remaining)
+    }
+
+    if load >= 0 {
+      let popped = pop_val(stack)
+      let addr = u32(popped.value) + offset
+      return halt(OutOfBoundsMemoryAccess, chunks, size, remaining) when addr + load_size(load) > size
+
+      # `chunks` is read here, not in a function: once it has been passed to one,
+      # the next store walks every chunk (FEEDBACK.md, F12).
+      let shift = addr % 8 * 8
+      let chunk = addr / 512
+      var word = if chunk in chunks { chunks[chunk][addr % 512 / 8].word_shr(shift) } else { 0 }
+      if shift + load_size(load) * 8 > 64 {
+        let next = addr + 8
+        let next_chunk = next / 512
+        if next_chunk in chunks {
+          word = word.word_or(chunks[next_chunk][next % 512 / 8].word_shl(64 - shift))
+        }
+      }
+
+      stack = push_val(popped.stack, load_value(word, load))
+      load = -1
+    } else if store_width > 0 {
+      let p = pop2(stack)
+      stack = p.stack
+      let addr = u32(p.a) + offset
+      return halt(OutOfBoundsMemoryAccess, chunks, size, remaining) when addr + store_width > size
+
+      let shift = addr % 8 * 8
+      let mask = low_bits(store_width * 8)
+      let bits = p.b.word_and(mask)
+      let chunk = addr / 512
+      let cell = addr % 512 / 8
+      if chunk not in chunks { chunks[chunk] = zero }
+      let kept = mask.word_shl(shift).word_xor(-1)
+      chunks[chunk][cell] = chunks[chunk][cell].word_and(kept).word_or(bits.word_shl(shift))
+      # The part past the end of the cell goes into the low bits of the next one.
+      let spill = shift + store_width * 8 - 64
+      if spill > 0 {
+        let next = addr + 8
+        let next_chunk = next / 512
+        let next_cell = next % 512 / 8
+        if next_chunk not in chunks { chunks[next_chunk] = zero }
+        let high = low_bits(spill).word_xor(-1)
+        chunks[next_chunk][next_cell] = chunks[next_chunk][next_cell].word_and(high).word_or(bits.word_shr(64 - shift))
+      }
+
+      store_width = 0
+    } else if returning {
+      stack = pop_typed_values(stack, ft.results)
+      if callers.is_empty() {
+        return {values: stack, trap: null, memory: {size: size, chunks: chunks}, fuel: remaining}
+      }
+
+      let caller = callers[-1]
+      callers = callers[..callers.len() - 1]
+      func = caller.func
+      body = inst.module.bodies[func]
+      ft = inst.module.types[inst.module.func_types[func]]
+      locals = caller.locals
+      ends = caller.ends
+      elses = caller.elses
+      stack = caller.stack + stack
+      frames = caller.frames
+      pc = caller.pc
+      returning = false
     }
 
     pc = pc + 1
   }
 
-  trap_result(Unreachable)
+  halt(Unreachable, chunks, size, remaining)
 }
 
 # Reconstructs a typed value from a bit pattern.
@@ -1093,17 +1122,6 @@ pure frames_up_to(fr: List[Frame], keep: Int) -> List[Frame] {
   out
 }
 
-## Memory operation result.
-export type MemResult = {memory: List[Int], stack: List[Value], trap: Trap?}
-
-pure mem_fail(memory: List[Int], stack: List[Value], t: Trap) -> MemResult {
-  {memory: memory, stack: stack, trap: t}
-}
-
-pure mem_ok(memory: List[Int], stack: List[Value]) -> MemResult {
-  {memory: memory, stack: stack, trap: null}
-}
-
 pure load_size(mode: Int) -> Int {
   if mode == 0 or mode == 5 or mode == 12 or mode == 13 {
     if mode == 12 { 4 } else if mode == 13 { 8 } else if mode == 0 { 4 } else { 8 }
@@ -1116,22 +1134,14 @@ pure load_size(mode: Int) -> Int {
   }
 }
 
-pure mem_load(memory: List[Int], stack: List[Value], arg: decode.MemArg, mode: Int) -> MemResult {
-  let addr_popped = pop_val(stack)
-  let addr = addr_popped.value + arg.offset
-  let size = load_size(mode)
-  if addr < 0 or addr + size > memory.len() {
-    return mem_fail(memory, addr_popped.stack, OutOfBoundsMemoryAccess)
-  }
+# The word with its low `bits` bits set.
+pure low_bits(bits: Int) -> Int {
+  if bits == 64 { -1 } else { 1.word_shl(bits) - 1 }
+}
 
-  var value: Int = 0
-  var k: Int = 0
-  while k < size {
-    value = value.word_or(memory[addr + k].word_shl(8 * k))
-    k = k + 1
-  }
-
-  let result: Value = if mode == 0 {
+pure load_value(word: Int, mode: Int) -> Value {
+  let value = word.word_and(low_bits(load_size(mode) * 8))
+  if mode == 0 {
     I32(s32(value))
   } else if mode == 1 {
     I32(s32(value))
@@ -1160,47 +1170,4 @@ pure mem_load(memory: List[Int], stack: List[Value], arg: decode.MemArg, mode: I
   } else {
     F64(value)
   }
-  mem_ok(memory, push_val(addr_popped.stack, result))
-}
-
-pure store_size(mode: Int) -> Int {
-  if mode == 0 or mode == 3 {
-    if mode == 0 { 4 } else { 8 }
-  } else if mode == 1 or mode == 4 {
-    1
-  } else if mode == 2 or mode == 5 {
-    2
-  } else if mode == 6 {
-    4
-  } else if mode == 7 {
-    4
-  } else {
-    8
-  }
-}
-
-pure mem_store(memory: List[Int], stack: List[Value], arg: decode.MemArg, mode: Int) -> MemResult {
-  let val_popped = pop_val(stack)
-  let addr_popped = pop_val(val_popped.stack)
-  let addr = addr_popped.value + arg.offset
-  let size = store_size(mode)
-  if addr < 0 or addr + size > memory.len() {
-    return mem_fail(memory, addr_popped.stack, OutOfBoundsMemoryAccess)
-  }
-
-  var k: Int = 0
-  let new_memory = collect {
-    while k < memory.len() {
-      if k >= addr and k < addr + size {
-        let shift = 8 * (k - addr)
-        yield val_popped.value.word_shr(shift).word_and(255)
-      } else {
-        yield memory[k]
-      }
-
-      k = k + 1
-    }
-  }
-
-  mem_ok(new_memory, addr_popped.stack)
 }

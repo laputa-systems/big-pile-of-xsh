@@ -16,10 +16,13 @@ multi-memory, tables, globals, WASI, or float arithmetic execution
   (integer/memory/control/call/trap subset).
 - `src/encode.xsh` — module re-encoder (decode→encode round-trip).
 - `src/main.xsh` — inspector CLI: decode + validate + summarize.
-- `tests/` — run `xsht test` for the structured control-flow
-  regressions in `tests/control_flow_test.xsh` and control-flow execution
-  cases in `tests/interp_test.xsh`.
-- `fixtures/` — five hand-assembled modules and two pinned WABT outputs.
+- `src/run.xsh` — runs the exports that take no parameters and prints
+  their results or traps in WABT's format (`src/report.xsh`).
+- `tests/` — `xsht test`. `tests/execution_test.xsh` holds the calls, loops,
+  numeric and memory cases with results from WABT; `control_flow_test.xsh`
+  and `interp_test.xsh` hold structured control-flow regressions.
+- `fixtures/` — hand-assembled modules, pinned WABT outputs and the
+  memory workload scripts.
 
 ## Running
 
@@ -30,6 +33,7 @@ cd projects/xwasm
 xsht check src/*.xsh tests/*.xsh
 xsht test
 xsh src/main.xsh fixtures/add.wasm
+xsh src/run.xsh fixtures/calls.wasm
 ```
 
 The repository lock selects the exact runtime and test runner.
@@ -51,11 +55,17 @@ and expected results were computed by hand:
 ## Safety
 
 The interpreter never reads the host filesystem or network, takes no
-imports, caps call depth at 64 and caps memory at 1024 pages. Inputs
+imports, spends one fuel budget across nested calls, caps call depth at 64 and caps memory at 1024 pages. Inputs
 are bounded (fuel, depth, page cap); untrusted modules are not
 executed by any test — only controlled fixtures and synthetic instructions.
 
 ## Status
+
+104 of 177 one-byte opcodes execute, and 1,109 results of
+multi-function calls, loops, numeric and memory operations and traps match
+the pinned WABT interpreter. The other 73 are refused explicitly. Store cost
+does not depend on memory size. `PARITY.md` has the cases, the list of refused
+opcodes and the measurements.
 
 The two official memory-limit fixtures match the pinned WABT validator.
 Pinned WABT also agrees on store, local and alignment validation and both i64

@@ -244,16 +244,16 @@ pure encode_instr(ins: decode.Instr) -> Result[Bytes, EncodeError] {
     decode.F32Div => byte_vec([149])?
     decode.F32Min => byte_vec([150])?
     decode.F32Max => byte_vec([151])?
-    decode.F32Abs => byte_vec([142])?
-    decode.F32Neg => byte_vec([143])?
+    decode.F32Abs => byte_vec([139])?
+    decode.F32Neg => byte_vec([140])?
     decode.F64Add => byte_vec([160])?
     decode.F64Sub => byte_vec([161])?
     decode.F64Mul => byte_vec([162])?
     decode.F64Div => byte_vec([163])?
     decode.F64Min => byte_vec([164])?
     decode.F64Max => byte_vec([165])?
-    decode.F64Abs => byte_vec([166])?
-    decode.F64Neg => byte_vec([167])?
+    decode.F64Abs => byte_vec([153])?
+    decode.F64Neg => byte_vec([154])?
     decode.I32WrapI64 => byte_vec([167])?
     decode.I32TruncF32S => byte_vec([168])?
     decode.I32TruncF32U => byte_vec([169])?
@@ -269,23 +269,23 @@ pure encode_instr(ins: decode.Instr) -> Result[Bytes, EncodeError] {
     decode.F32ConvertI32U => byte_vec([179])?
     decode.F32ConvertI64S => byte_vec([180])?
     decode.F32ConvertI64U => byte_vec([181])?
-    decode.F64ConvertI32S => byte_vec([182])?
-    decode.F64ConvertI32U => byte_vec([183])?
-    decode.F64ConvertI64S => byte_vec([184])?
-    decode.F64ConvertI64U => byte_vec([185])?
-    decode.F32DemoteF64 => byte_vec([186])?
+    decode.F64ConvertI32S => byte_vec([183])?
+    decode.F64ConvertI32U => byte_vec([184])?
+    decode.F64ConvertI64S => byte_vec([185])?
+    decode.F64ConvertI64U => byte_vec([186])?
+    decode.F32DemoteF64 => byte_vec([182])?
     decode.F64PromoteF32 => byte_vec([187])?
     decode.I32ReinterpretF32 => byte_vec([188])?
-    decode.F32ReinterpretI32 => byte_vec([189])?
-    decode.I64ReinterpretF64 => byte_vec([190])?
+    decode.F32ReinterpretI32 => byte_vec([190])?
+    decode.I64ReinterpretF64 => byte_vec([189])?
     decode.F64ReinterpretI64 => byte_vec([191])?
     decode.I32Extend8S => byte_vec([192])?
     decode.I32Extend16S => byte_vec([193])?
     decode.I64Extend8S => byte_vec([194])?
     decode.I64Extend16S => byte_vec([195])?
     decode.I64Extend32S => byte_vec([196])?
-    decode.MemorySize => byte_vec([63])?
-    decode.MemoryGrow => byte_vec([64])?
+    decode.MemorySize => byte_vec([63, 0])?
+    decode.MemoryGrow => byte_vec([64, 0])?
   }
 }
 

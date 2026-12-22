@@ -18,7 +18,7 @@
       "name": "WABT",
       "repo": "https://github.com/WebAssembly/wabt",
       "commit": "4fdb5de2550cb2816fbeb2c84de5d7b55d469257",
-      "status": "Built locally with CMake and Ninja. wast2json and wasm-validate verified two memory.wast cases.",
+      "status": "Built locally with CMake and Ninja. wast2json and wasm-validate verified two memory.wast cases. wat2wasm and wasm-interp produce the execution goldens (reference/execution.sh).",
       "archive_sha256": "a38d9ac1e3c07aa3f98790ea870ce9f89a51b20cf7342a88cd8ed0ec1fb154c2"
     },
     {
