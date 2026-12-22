@@ -1704,6 +1704,27 @@ export pure validate(state: State) -> Result[State, Error] {
   Ok(state)
 }
 
+# The change that made an operation. The counters of an actor's changes ascend
+# with their sequence numbers.
+pure find_origin(state: State, id: document.Id) -> Result[Str, Error] {
+  var low = 1
+  var high = state.actor_latest.get(f"{id.actor}") ?? 0
+  while low <= high {
+    let seq = (low + high) / 2
+    let hash = state.actor_seqs.get(f"{id.actor}:{seq}")?
+    let record = state.changes.get(hash)?
+    if id.counter < record.start_op {
+      high = seq - 1
+    } else if id.counter > last_op(record) {
+      low = seq + 1
+    } else {
+      return Ok(hash)
+    }
+  }
+
+  Err(error.failure("missing predecessor"))
+}
+
 pure import_decoded(state: State, decoded: Decoded) -> Result[State, Error] {
   return Ok(state) when decoded.hash in state.changes
 
@@ -1776,6 +1797,15 @@ pure import_decoded(state: State, decoded: Decoded) -> Result[State, Error] {
     SetValues(edit) => {
       resolved_key = edit.key
       fail "list key conflict" when edit.key in state.lists
+      var origins: Map[Int] = {}
+      for write in edit.writes {
+        for predecessor in write.predecessors {
+          continue when predecessor.actor == decoded.actor and predecessor.counter >= decoded.start_op
+          origins[find_origin(state, predecessor)?] = 1
+        }
+      }
+
+      fail "unrelated predecessor" unless all_reachable(origins.keys(), decoded.dependencies, state)
       registers[edit.key] = document.apply_all(state.registers.get(edit.key) ?? document.empty(), edit.writes)?
     }
   }

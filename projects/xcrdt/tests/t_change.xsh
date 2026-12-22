@@ -340,6 +340,23 @@ test reject_malformed_changes { |ctx|
   assert change.decode(rechunk(signed_negative_overlong)?) is Err(_)
 }
 
+test register_predecessors_require_causal_history { |ctx|
+  let names = ["single_first", "single_second", "branch_left", "branch_right"]
+  let branches = [(ctx.core_dir / f"fixtures/changes/{name}.bin").read_bytes()? for name in names]
+  let resolved = (ctx.core_dir / p"fixtures/changes/resolved.bin").read_bytes()?
+  let base = change.import_changes(change.empty(), branches)?
+  assert change.import_change(base, resolved)?.heads == [change.decode(resolved)?.hash]
+  # The same change without its second dependency, which wrote one of the values it replaces.
+  let body = body_of(resolved)?
+  let uncovered = rechunk(bytes.concat([bytes.from_ints([1])?, body[1..33], body[65..]]))?
+  assert change.decode(uncovered)?.operation == change.decode(resolved)?.operation
+  assert change.decode(uncovered)?.dependencies == [change.decode(branches[2])?.hash]
+  assert change.import_change(base, uncovered) is Err(_)
+  assert change.import_unordered(change.empty(), [@branches, uncovered]) is Err(_)
+  assert change.import_unordered(change.empty(), [branches[0], branches[2], uncovered, branches[1], branches[3]]) is Err(_)
+  assert change.import_unordered(change.empty(), [uncovered, @branches]) is Err(_)
+}
+
 test import_list_creation_and_concurrent_inserts { |ctx|
   let create = (ctx.core_dir / p"fixtures/changes/list_create.bin").read_bytes()?
   let left = (ctx.core_dir / p"fixtures/changes/list_left.bin").read_bytes()?
