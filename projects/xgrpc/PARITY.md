@@ -26,11 +26,78 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 | Wrong wire type / bad UTF-8 / bad packed body | done (typed errors) | tests/message.xsh: wrong_wire_type_is_rejected, invalid_utf8_string_is_rejected |
 | Deterministic encoding | done | encode walks entries in given order; re-encode of decoded message is byte-identical (test) |
 | Descriptor parsing (FileDescriptorProto metadata subset) | done (bounded) | `src/xgrpc/descriptor.xsh` decodes file syntax/name/package, top-level message names and field definitions (name, number, label, type, type_name) through the message codec; tests/descriptor.xsh matches Go descriptorpb v1.36.12 goldens pinned by dev/oracle/descriptor_golden_test.go. Missing/empty names, missing definition keys, invalid field numbers, unknown labels/types, malformed wire fields and unsupported fields are rejected. |
-| Descriptor full schema (nested messages, enums, services, extensions, options, json_name, oneof, source info, Editions) | deferred (explicitly rejected) | tests/descriptor.xsh `rejects_unsupported_descriptor_scope`; out of scope for this slice |
+| FileDescriptorProto decoder, full schema | not extended | `descriptor.decode_file` still rejects nested types, enums, services, options, oneofs and Editions (tests/descriptor.xsh `rejects_unsupported_descriptor_scope`). Use `schema.load` for those. |
 | Code generation from .proto | deferred | L2; no generator framework per campaign rules |
-| Maps, oneof, presence, evolution | unsupported | `MessageError.Unsupported` for message kind; maps/oneof have no schema representation yet |
+| Maps, oneof, presence, evolution in the flat `message` codec | unsupported | Use `typed`, next section. |
 | Well-known types (Timestamp, Duration, wrappers, Any) | deferred | L2; wrapperspb goldens verified at wire level only |
 | JSON mapping | deferred | out of L1 scope |
+
+
+## Typed messages from a descriptor set
+
+`schema.load` reads the FileDescriptorSet that `protoc` writes, and `typed`
+encodes and decodes its messages. Everything marked done is compared with the
+references by [typed_test.go](dev/oracle/typed_test.go), which `dev/oracle xgrpc`
+runs, and by the goldens in [tests/typed.xsh](tests/typed.xsh).
+
+| Feature | Status |
+|---|---|
+| Messages, fields, enums, oneofs, maps, services and methods of a set | done. 97 messages, 508 fields, 12 enums and 1 service equal Go `protodesc` |
+| Nested messages, with merge of repeated occurrences at any depth | done |
+| Enums, open (proto3) and closed (proto2) | done |
+| Maps, with absent, repeated and reordered keys and values | done |
+| Oneof, last member wins, message members merge | done |
+| Repeated, packed and unpacked, each accepted for the other | done |
+| Explicit and implicit presence, proto3 `optional` | done |
+| proto2 required fields | done, checked in both directions, against Go only |
+| proto2 groups | done |
+| Unknown fields and groups, kept in order and written after known ones | done |
+| Bounds | descriptor set 1 MiB, 4,096 types, 32 nested types. Message 4 MiB and 100 levels by default |
+| Editions | unsupported, `SchemaError.Unsupported` |
+| MessageSet types | unsupported, `TypedError.UnsupportedType` when used |
+| Extension values | kept as unknown fields, not typed. Declarations are ignored |
+| Default values, options other than `packed`, `map_entry` and `message_set_wire_format` | ignored |
+| Well-known types | plain messages, no Timestamp, Any or wrapper conversions |
+| JSON and text formats, code generation, `.proto` parsing | not attempted |
+
+The comparison uses protoc 37.1, Go `dynamicpb` v1.36.12, and the pinned pure
+Python runtime through upstream's own `conformance/conformance_python.py`. That
+program only knows the official test messages, so the two lane schemas in
+`fixtures/typed` are compared with Go alone. For each row the verdict, a text of
+every value and the re-encoded bytes as Go reads them must agree. Python is
+compared through its verdict and its re-encoded bytes.
+
+| Rows | Go | Python |
+|---|---:|---:|
+| Named cases, valid and invalid | 89 | 78 |
+| Seeded messages from Go, with shuffled fields, changed packing and unknown fields | 1,000 | 500 |
+| Seeded messages that XSH builds and encodes | 600 | 300 |
+| Seeded messages with one or two damaged bytes | 600 | 600 |
+
+The references disagree with each other in seven places. The test names each
+one, and any other difference fails it.
+
+| Input | XSH | Go | Python |
+|---|---|---|---|
+| Invalid UTF-8 in a proto2 string | rejects, `Str` holds UTF-8 only | keeps it | rejects |
+| Varint above 64 bits | rejects | rejects | drops the bits |
+| Field number above 536,870,911 | rejects | rejects | accepts |
+| More than 100 levels | rejects | allows 10,000 | rejects |
+| Unknown group at level 100 | accepts | accepts | rejects |
+| Unrecognized number of a closed enum | unknown field | keeps it in the field | unknown field |
+| The same in a map value | whole entry becomes an unknown field, like C++ in `Proto2UnknownEnumThrowsAwayUnknownData` of the pinned `map_test.inc` | keeps it | uses zero |
+
+Field order is ascending and map entries follow their key text. This is not a
+canonical form, and other runtimes may order bytes differently.
+
+Loading the 33 KB set of official and lane schemas takes 2.70 billion
+instructions. Decoding, encoding and printing one official proto3 message
+of 107 bytes on average then takes 24.5 million, counted by callgrind on
+`fefd5975` over 97 messages. No reference was timed.
+
+The flat `message` codec is stricter than the references in two ways that
+`typed` is not: it rejects a field with another wire type instead of keeping it
+as unknown, and a varint above 32 bits in a 32-bit field instead of truncating.
 
 ## gRPC / HTTP/2 (denominator)
 
@@ -78,7 +145,8 @@ runtime and schemas are at the pinned tip.
 
 The independent duplicate vectors use Go Protobuf v1.36.12. Run
 `cd dev/oracle && GOWORK=off GOPROXY=off GOTOOLCHAIN=local go test -count=1`
-with the locked module cached. Both implementations reduce 08010802 to
+with the locked module cached and `-skip Typed`, because those tests need the
+protoc that `dev/oracle` unpacks. Both implementations reduce 08010802 to
 0802 and merge separate FieldOptions payloads into 420410011801.
 The same offline oracle test pins packed fixed32/fixed64/sfixed32/sfixed64/f32/f64
 goldens in `tests/message.xsh`, including negative sfixed64 boundaries and
@@ -109,7 +177,7 @@ for the independent reference.
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean.
-- `.tools/xsht test` (from `projects/xgrpc`) — **53 passed, 0 failed**:
-  19 wire, 17 message, 6 frame, 8 descriptor, 3 http2_exposure
+- `.tools/xsht test` (from `projects/xgrpc`) — **67 passed, 0 failed**:
+  19 wire, 18 message, 6 frame, 8 descriptor, 13 typed, 3 http2_exposure
   (`tests/http2_exposure.xsh`: HTTP/2 preface and SETTINGS frame rejected by
   the HTTP/1.1 head parser, HTTP/1.1 gRPC-shaped head accepted).

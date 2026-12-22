@@ -1,0 +1,42 @@
+// Implicit and explicit presence, and services for the metadata reader.
+syntax = "proto3";
+
+package xgrpc.lane3;
+
+import "lane2.proto";
+
+message Presence {
+  int32 implicit_int = 1;
+  optional int32 explicit_int = 2;
+  string implicit_text = 3;
+  optional string explicit_text = 4;
+  double implicit_real = 5;
+  optional double explicit_real = 6;
+  bytes implicit_blob = 7;
+  optional bytes explicit_blob = 8;
+  State implicit_state = 9;
+  optional State explicit_state = 10;
+  Presence child = 11;
+
+  enum State {
+    STATE_UNSET = 0;
+    STATE_ON = 1;
+  }
+
+  oneof choice {
+    int32 choice_int = 12;
+    Presence choice_child = 13;
+    State choice_state = 14;
+  }
+
+  repeated uint64 packed = 15;
+  repeated uint64 unpacked = 16 [packed = false];
+  xgrpc.lane2.Point point = 17;
+}
+
+service Shapes {
+  rpc Get(Presence) returns (xgrpc.lane2.Shape);
+  rpc Watch(Presence) returns (stream xgrpc.lane2.Shape);
+  rpc Upload(stream xgrpc.lane2.Shape) returns (Presence);
+  rpc Talk(stream Presence) returns (stream Presence);
+}

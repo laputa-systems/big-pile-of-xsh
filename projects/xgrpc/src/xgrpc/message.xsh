@@ -474,7 +474,7 @@ pure decode_packed_scalar(field: FieldDesc, v: wire.VarintResult) -> Result[Valu
     UInt64 => Ok(Unsigned(v.hi, v.lo))
     Sint32 => Ok(Number(lift_wire(wire.zigzag32(v.hi, v.lo))?))
     Sint64 => Ok(Number(lift_wire(wire.zigzag64(v.hi, v.lo))?))
-    Boolean => Ok(Flag(v.lo != 0))
+    Boolean => Ok(Flag(v.hi != 0 or v.lo != 0))
     EnumKind => Ok(EnumValue(lift_wire(wire.varint_to_int32(v.hi, v.lo))?))
     else => Err(.BadPacked(field: field.name))
   }
@@ -519,7 +519,7 @@ pure decode_scalar(field: FieldDesc, raw: wire.Field) -> Result[Value, MessageEr
     F64 => decode_fixed64_bits(field, fixed64_pair(raw)?)
     Boolean => {
       let v = wire_pair(raw)?
-      Ok(Flag(v.lo != 0))
+      Ok(Flag(v.hi != 0 or v.lo != 0))
     }
     StrKind => {
       let payload = payload_bytes(raw)?
