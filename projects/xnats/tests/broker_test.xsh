@@ -95,7 +95,7 @@ test removing_last_group_member_resets_cursor {
   let second = broker.select_deliveries(state, "jobs")
   assert [sub.conn_id for sub in second.targets] == [2]
   state = broker.drop_sub(second.state, 2, "2")
-  assert state.queue_cursors.is_empty()
+  assert state.subs.is_empty()
   state = add_sub(state, 4, "jobs", "workers", 4)
   state = add_sub(state, 5, "jobs", "workers", 5)
   let tr = trace_conns(state, "jobs", 3)
@@ -215,12 +215,8 @@ test unsub_limit_removes_queue_member_and_prunes_cursor {
   let tr = trace_conns(state, "jobs", 3)
   assert tr.routes == [[2], [1], [2]]
   assert [sub.conn_id for sub in tr.state.subs] == [2]
-  var kept_a = false
-  if let Ok(_) = tr.state.queue_cursors.get("1/1") { kept_a = true }
-  var kept_b = false
-  if let Ok(_) = tr.state.queue_cursors.get("2/1") { kept_b = true }
-  assert ! kept_a
-  assert kept_b
+  # Its turn went with it; the other member keeps the one it had last.
+  assert [sub.turn for sub in tr.state.subs] == [4]
 }
 
 test duplicate_sid_keeps_original_limit_and_subject {
@@ -284,4 +280,26 @@ test excepted_connection_keeps_its_limit_and_its_turn {
   assert without.state.subs.len() == 3
   let all = broker.select_deliveries(without.state, "a")
   assert [sub.sid for sub in all.targets] == ["1", "2"]
+}
+
+test remembered_routes_follow_every_change {
+  var state = add_sub(broker.broker_init(), 1, "a.*", null, 1)
+  # More subjects than are remembered, each twice.
+  for _ in range(2) {
+    for i in range(broker.MAX_ROUTES + 3) {
+      let tr = trace_conns(state, f"a.{i}", 2)
+      assert tr.routes == [[1], [1]]
+      assert tr.state.routes.len() <= broker.MAX_ROUTES
+      state = tr.state
+    }
+  }
+
+  state = add_sub(state, 2, "a.1", "q", 1)
+  assert trace_conns(state, "a.1", 1).routes == [[1, 2]]
+  state = broker.unsub(trace_conns(state, "a.1", 1).state, 1, "1", 0)
+  assert trace_conns(state, "a.1", 1).routes == [[2]]
+  state = broker.unsub(state, 2, "1", 3)
+  assert trace_conns(state, "a.1", 3).routes == [[2], [2], []]
+  state = broker.remove_conn(trace_conns(state, "a.1", 1).state, 2)
+  assert trace_conns(state, "a.1", 1).routes == [[]]
 }

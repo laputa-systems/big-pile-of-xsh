@@ -219,6 +219,40 @@ broker before this change.
   No API names or production architecture changes are asserted here; this is
   the producer input for the next gate.
 
+**Measured cost of having no readiness call (2026-12-22, `fefd5975`).**
+`go test -run '^$' -bench Idle -benchtime=1x` in `oracle`, one run on a busy
+shared 4-core x86_64 VM. All connections are idle for a second, then one of them
+sends PING 200 times:
+
+| Connections | nats-server CPU ms/s | xnats CPU ms/s | nats-server p50 | xnats p50 | xnats p99 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 1.1 | 71 | 18 us | 359 us | 2.6 ms |
+| 16 | 1.4 | 123 | 25 us | 630 us | 2.9 ms |
+| 64 | 0.8 | 242 | 22 us | 1,300 us | 5.0 ms |
+| 256 | 1.1 | 512 | 12 us | 3,344 us | 5.6 ms |
+
+At one message each 2.5 ms the broker uses 733 us of processor time a message
+against 101 us in a burst; the rest is polling. The smallest contract that would
+do, as a shape and not a proposed name:
+
+    wait(listener: TcpListener?, connections: List[TcpConnection],
+         writable: List[Int], timeout: Duration) -> Result[List[Int], NetError]
+
+1. It returns when at least one handle can make progress, or an empty list when
+   the time is up. The result holds positions in `connections`, and -1 for the
+   listener.
+2. A connection counts when `recv` would not time out: bytes, end of stream or
+   an error. Those named in `writable` also count when `send` would take a byte.
+3. It is level-triggered: what was not read is reported again, so nothing is
+   lost if the caller stops early.
+4. It borrows the handles for the call. It moves, closes and reads nothing.
+5. Cancellation, signals and `within` end it as they end `recv`.
+6. It takes thousands of handles. `unix.poll_fds` stops at 64 and needs
+   descriptor numbers, which `TcpConnection` does not have.
+
+With the documented count of a partial send, asked for above, that is all this
+broker needs. It could then drop its sleep, its polling and `outbox.sent_prefix`.
+
 ## XNATS-8 — Rebuilding a record walks every list inside it (perf, high)
 
 - **Expected:** `Box(blocks: box.blocks, count: box.count + 1)` shares the list,
@@ -245,6 +279,15 @@ broker before this change.
   frames, and each push got slower as the queue grew. The queue now merges its
   blocks so that the list stays short. The routing state is still rebuilt for
   each message, so its cost grows with the number of subscriptions.
+
+## XNATS-9 — The two field shorthands are not explained by the parser (diagnostics, low)
+
+- **Expected:** `{...record, a:}` works like `Point(a:, b: 2)`, or the message
+  names the right spelling.
+- **Observed on `fefd5975`:** a constructor takes `a:` and a record literal takes
+  `a`. Writing `a:` in a literal gives only `parse.expected-expression`, and in a
+  multi-line literal one more such error for each line that closes a bracket.
+- **Repro:** `let a = 1` then `let p = {a:, b: 2}`. `{a, b: 2}` passes.
 
 ## Not deficiencies
 

@@ -20,13 +20,13 @@ Spec: https://docs.nats.io/reference/reference-protocols/nats-protocol
 | Malformed input handling (bad size, oversized, missing CRLF) | yes | done | `frame_test::bad_size_*`, `oversized_*`, `payload_without_crlf_*`; 42 bad lines in `integration_test::bad_input_closes_only_its_own_connection`, each followed by a check that another client is still served |
 | Owned connection lifecycle (EOF → drop subs) | yes | done | poll loop `remove_conn`; `drop_subs_for` |
 | Slow-consumer isolation, bounded queue per peer | no (L2) | done, with one undocumented dependency | [Slow consumers](#slow-consumers); `oracle/slow_consumer_test.go` on nats-server and xnats; `outbox_test`; `integration_test::message_limit_drops_only_the_peer_that_stops_reading` |
-| Headers (HPUB/HMSG) | no (L2) | excluded | the broker answers HPUB with an error and closes; oracle `TestBothRefuse` |
+| Headers (HPUB/HMSG), no-responders 503 | no (L2) | done | [Headers](#headers); `oracle/headers_test.go`; `frame_test::a_header_frame_keeps_its_parts_apart`; `session_test::header_blocks` |
 | Auth / TLS | no (L2) | excluded | INFO advertises `auth_required:false` |
-| Reconnect / backoff | no (L2) | excluded | client is single-shot |
+| Reconnect, resubscription, bounded buffer, request timeout, drain | no (L2) | done for one server address | [Client sessions](#client-sessions); `oracle/session_test.go`; `session_test` |
 | JetStream | no | excluded (N4) | — |
 | Clustering / federation | no | excluded | — |
 | MQTT | no | excluded | — |
-| Throughput 100k msg/s | L3 target | not met | smoke: ~10.4k msg/s single connection (see README) |
+| Throughput 100k msg/s | L3 target | not met | about 10,000 msg/s one to one, see [Load](#load) |
 
 Notes:
 
@@ -65,7 +65,7 @@ Notes:
   the absolute limit, while omitted, zero, malformed, or not-greater-than-
   delivered limits unsubscribe immediately. Each subscription counts its own
   deliveries, including queue members. Reaching the limit still delivers that
-  message, then removes the subscription and prunes its queue cursor; unknown
+  message, then removes the subscription and its turn; unknown
   or already-removed sids are ignored. The token accepts 1–9 decimal digits
   like the Go server's `parseSize`.
 
@@ -79,37 +79,78 @@ Notes:
   after a PONG or lost the message, which no test had tried
   (`ping_keeps_messages_that_arrive_before_pong`,
   `next_msg_passes_over_a_buffered_pong`, `client_reports_a_server_error`).
-- HPUB/HMSG frames parse as frames, but the broker answers
-  `-ERR 'Unknown Protocol Operation'` and closes the connection.
 
 ## Protocol answers
 
 `oracle/protocol_test.go` sends the same bytes to the pinned nats-server and to
-xnats. `TestSameBytes` has 41 inputs for which both must send the same bytes and
+xnats. `TestSameBytes` has 46 inputs for which both must send the same bytes and
 keep or close the connection alike. They cover the defaults (`verbose`,
 `pedantic` and `echo` are on until a CONNECT turns them off), a second CONNECT,
 invalid subjects, operations in lower case, tabs, sizes, and two full payloads
-in a row. `TestBothRefuse` has 24 inputs that make both close; xnats gives a
+in a row. `TestBothRefuse` has more inputs that make both close; xnats gives a
 reason where nats-server often gives none. The broker before these fixes fails
 both, and stops at a bare `CONNECT`.
 
 nats-server goes on in these cases and xnats closes the connection
 (`TestOnlyXnatsRefuses`):
 
-- a sid that is not a positive decimal number without leading zeros
-- `+OK` or `INFO` from a client, text joined to PING (`PINGX`), and a line that
-  ends with LF alone
+- a CR inside a line
 - a header line or CONNECT that is not valid UTF-8, and an unpaired surrogate
   escape in CONNECT
 - a CONNECT field given twice, and `import` or `export`, which are for servers
-- `no_responders`, also together with `headers`: xnats has no headers. A
-  nats-server without headers refuses it with the same words
 
-Three differences without a refusal: a header line may have 64 KiB instead of
-4 KiB, a size sent with leading zeros is passed on without them, and a client
-with `protocol` 1 gets no second INFO after its first PONG. nats-server also
+These stay because XSH `Str` is UTF-8, `json.decode` refuses a doubled field, and
+no client sends the others. A line that has no end yet is refused at 64 KiB, not
+4 KiB. When several plain subscriptions match, nats-server serves them in no
+fixed order and xnats in the order they were made. nats-server also
 reserves some names for its own use, such as subjects under `_GR_.` and replies
 under `_R_.`; xnats treats them like any other.
+
+## Headers
+
+`TestHeaderBytes` (27 inputs, and three more that only differ in that xnats
+gives a reason), `TestNoRespondersBytes` (14) and `TestRandomSessions` (up to 60
+sessions from a fixed seed) send the same bytes to both brokers and expect the
+same answer. They cover both sizes, empty and binary parts, a total size at and
+over the limit, a subscriber without headers, which gets the payload alone,
+CONNECT that takes headers away again, sizes that do not fit, and the 503 for a
+request that no subscription matches. `TestInfo` checks `headers` in INFO and
+the second INFO after the first PONG. `TestClientHeaders` uses nats.go.
+
+Like nats-server the broker does not look inside a header block, with one
+difference: a `Nats-Trace-Dest` header starts message tracing there and means
+nothing here.
+
+`TestHeaderCodec` compares `src/headers.xsh` with `nats.DecodeHeadersMsg` on
+2,023 blocks. A block that is not UTF-8, and a status cut inside a character, is
+refused; nats.go takes both.
+
+A broker changed to leave out one space in the 503 fails `TestNoRespondersBytes`.
+
+## Client sessions
+
+`src/session.xsh` is a client that reconnects. The Go tests give it and nats.go
+the same events:
+
+- `TestReconnectBytes`: what each sends to the second connection. Subscriptions
+  come first, each limit reduced by what was delivered, then the messages
+  published meanwhile, byte for byte apart from the order of subscriptions,
+  which nats.go does not fix. Half a message from the first connection is
+  dropped. The buffer refuses the next message once it holds its limit.
+- `TestReconnectGivesUp`: the number of attempts, then `connection closed`.
+- `TestBrokerRestart`: each client with each broker, killed and started again.
+- `TestRequests`: an answer, nobody there, a timeout, and a late answer that must
+  not reach the next request or the subscriber.
+- `TestDrain`: 200 jobs for a queue group while one member drains; each is
+  delivered once, and its answers arrive before it closes.
+- `TestRefusals`: the words for what each refuses.
+
+Defaults are those of nats.go: 2 s between attempts, 60 attempts, 8 MiB. What
+differs: XSH has no background tasks, so only calls that wait reconnect
+(`next_message`, `flush`, `request`), and a client that only publishes has to
+call `flush`. There is one server address, no jitter, no server list from INFO,
+and no PING of its own to find a dead connection. A drain is one call, where
+nats.go drains in the background. `src/client.xsh` stays the plain client below it.
 
 ## Slow consumers
 
@@ -179,6 +220,48 @@ See XNATS-7 in `FEEDBACK.md`.
 
 Not covered: TLS connections, more than one stalled peer at a time, and
 fairness among many busy publishers.
+
+## Load
+
+`go test -run '^$' -bench Load -benchtime=1x` in `oracle` drives nats-server and
+then xnats with one nats.go program over loopback, each client on its own
+connection. A burst of 8,000 messages of 128 bytes gives the rate and the
+processor time; 2,000 more, one each 2.5 ms, give the latency. Every payload,
+its order and the number of deliveries are checked. A broker changed to lose
+one message of 10,000 fails it.
+
+One run on a busy shared 4-core x86_64 VM on 2026-12-22, so indicative only. The
+rate counts published messages.
+
+| | msg/s | broker CPU per msg | p50 | p99 | peak RSS |
+|---|---:|---:|---:|---:|---:|
+| one to one, nats-server | 653,044 | 1.5 us | 246 us | 429 us | 19.1 MiB |
+| one to one, xnats | 9,870 | 101 us | 1,707 us | 3,125 us | 28.9 MiB |
+| 8 subscribers, nats-server | 135,748 | 9.2 us | 288 us | 472 us | 20.8 MiB |
+| 8 subscribers, xnats | 2,714 | 368 us | 1,461 us | 3,847 us | 29.8 MiB |
+| queue of 4, nats-server | 695,355 | 2.1 us | 241 us | 406 us | 18.9 MiB |
+| queue of 4, xnats | 7,661 | 130 us | 1,665 us | 3,167 us | 29.0 MiB |
+| 4 plain and 2 queues of 4, nats-server | 179,510 | 6.2 us | 287 us | 459 us | 21.9 MiB |
+| 4 plain and 2 queues of 4, xnats | 2,913 | 341 us | 1,411 us | 3,661 us | 29.0 MiB |
+
+Before this work the broker needed 177, 607, 267 and 821 us per message, in one
+run on a busier machine. It now remembers the matches of eight subjects and no
+longer builds a text key for each subscription and message. `fixtures/route.xsh`
+went from 1.28 M to 0.89 M instructions a message.
+
+What limits it now:
+
+- **Processor time in the interpreter.** No single operation dominates.
+  Callgrind counts, for one 128-byte message and one subscriber: reading the
+  frame about 236,000 instructions, of which the header line takes 86,000;
+  choosing the subscription 125,000; queueing 101,000; encoding 42,000. (Each
+  count was taken with about 11,000 for the measuring loop removed.) A
+  `Bytes.find`, `Str.split` or slice is 5,000 to 7,000 of that and reading one
+  byte in a loop, with the arithmetic for a digit, about 11,000. `xsht profile` spreads the time in the same way:
+  `deliver`, `read_frames` and `handle_client_frame`, which mostly rebuild
+  records, take as much as parsing.
+- **Latency is the 2 ms sleep.** Without readiness the broker cannot know when
+  bytes arrive. See XNATS-7 for what that costs with idle connections.
 
 ## Next gate (L2) — readiness
 

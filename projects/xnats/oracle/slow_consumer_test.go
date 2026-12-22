@@ -31,6 +31,7 @@ const slowPayload = 64 * 1024
 
 type brokerProcess struct {
 	port   int
+	pid    int
 	stderr string
 }
 
@@ -140,6 +141,7 @@ func startBroker(t testing.TB, reference string, maxPending int, deadline time.D
 		cancel()
 		_ = cmd.Wait()
 	})
+	broker.pid = cmd.Process.Pid
 	if reference == "" {
 		if _, err := fmt.Fscanf(bufio.NewReader(stdout), "READY %d\n", &broker.port); err != nil {
 			t.Fatal(err)

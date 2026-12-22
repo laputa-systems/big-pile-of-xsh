@@ -299,10 +299,11 @@ proc read_frames(start: Live, peer: broker.ConnState, data: Bytes, limits: outbo
     }
 
     # A peer can overflow its own queue, with its own messages or with replies.
-    return live unless connected(live.state, peer.id)
+    let whole = live.state.conns.len() == start.state.conns.len()
+    return live unless whole or connected(live.state, peer.id)
     if fr.kind == "PUB" or fr.kind == "HPUB" {
       live = deliver(live, me, fr, limits, now)
-      return live unless connected(live.state, peer.id)
+      return live unless live.state.conns.len() == start.state.conns.len() or connected(live.state, peer.id)
     }
 
     rest = rest[fr.consumed..]

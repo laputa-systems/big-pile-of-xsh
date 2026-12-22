@@ -2,7 +2,8 @@
 
 Native XSH implementation of the NATS Core protocol on loopback: INFO/CONNECT
 handshake, PING/PONG, PUB/SUB, MSG delivery, request/reply via `_INBOX`,
-UNSUB, wildcards, queue groups, and binary payloads. Single-threaded poll
+UNSUB, wildcards, queue groups, message headers and binary payloads, and a client
+that reconnects. Single-threaded poll
 loop over owned `TcpConnection`s; no threads, channels, or shared mutable
 state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 
@@ -15,14 +16,17 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 | `src/options.xsh` | Pure reader of the CONNECT options |
 | `src/outbox.xsh` | Pure bounded outgoing queue for one peer: merge, partial sends, limits |
 | `src/server.xsh` | Broker entry point (`cli main serve`) — poll loop, INFO, routing |
-| `src/client.xsh` | XSH client: connect, ping, subscribe, publish, request |
+| `src/client.xsh` | Plain XSH client on one connection: connect, ping, subscribe, publish, request |
+| `src/session.xsh` | Client that reconnects: resubscription, bounded buffer, request timeout, drain |
+| `src/headers.xsh` | Reads and writes header blocks |
 | `src/client_demo.xsh` | Client demo entry point (`cli main demo`) |
 | `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main, loopback poll contract) |
-| `tests/frame_test.xsh` | 17 pure parser/encoder tests (spec-derived vectors) |
-| `tests/broker_test.xsh` | 21 pure routing tests: subjects, no echo, queue fairness, fanout, multiple groups, bounded UNSUB limits, UNSUB/connection removal |
+| `tests/frame_test.xsh` | 20 pure parser/encoder tests (spec-derived vectors) |
+| `tests/broker_test.xsh` | 22 pure routing tests: subjects, no echo, queue fairness, fanout, multiple groups, bounded UNSUB limits, UNSUB/connection removal |
 | `tests/options_test.xsh` | 3 tests of the CONNECT options |
 | `tests/outbox_test.xsh` | 7 tests of the queue and of the send progress it relies on |
 | `tests/integration_test.xsh` | 31 tests on loopback: broker subprocess with the XSH client or raw bytes, and the client against scripted servers |
+| `tests/session_test.xsh` | 5 tests of `src/session.xsh` against a broker that stops and starts, and of header blocks |
 | `tests/concurrency_test.xsh` | 3 concurrency regressions: bounded loopback poll contract, shared-listener par-map accept, owner-driven work-list queue |
 | `bench/` | Throughput smoke notes (see below) |
 
@@ -69,8 +73,8 @@ xsht test
 See `PARITY.md`. Required at L1: handshake, PING/PONG, PUB/SUB, MSG,
 request/reply, UNSUB (including bounded `UNSUB sid max_msgs`), wildcards,
 binary payloads, malformed-input rejection.
-Excluded at L1: JetStream, clustering, MQTT, auth/TLS, headers (HPUB/HMSG),
-and reconnect. Each peer has a bounded queue and the broker never waits for a
+Excluded: JetStream, clustering, MQTT and auth/TLS. Headers and reconnect came
+later, see `PARITY.md`. Each peer has a bounded queue and the broker never waits for a
 peer to read. A peer that falls too far behind is dropped, as nats-server does
 ([limits and comparison](PARITY.md#slow-consumers)).
 
@@ -86,7 +90,7 @@ peer to read. A peer that falls too far behind is dropped, as nats-server does
 - The same raw bytes to the pinned nats-server and to xnats, compared byte for
   byte: `oracle/protocol_test.go`, with the remaining differences in
   [PARITY.md](PARITY.md#protocol-answers).
-- Native suite: 82 passed, 0 failed, including deterministic queue-group
+- Native suite: 91 passed, 0 failed, including deterministic queue-group
   round-robin, fanout to plain subscribers, multiple independent groups,
   bounded UNSUB limits with already-delivered, repeated-request and queue
   cleanup cases, UNSUB/disconnect member removal, the bounded loopback poll
@@ -94,7 +98,11 @@ peer to read. A peer that falls too far behind is dropped, as nats-server does
   (`tests/broker_test.xsh`, `tests/integration_test.xsh`,
   `tests/concurrency_test.xsh`).
 
-## Benchmark (smoke only)
+## Benchmark
+
+The comparison with nats-server is in [PARITY.md](PARITY.md#load): about 10,000
+messages a second from one publisher to one subscriber, where nats-server
+handles 650,000. The first smoke run follows.
 
 Single connection, Python publisher/subscriber, 2000 small messages on one
 subject through the XSH broker: 2000/2000 deliveries in 0.192 s

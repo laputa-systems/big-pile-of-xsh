@@ -31,14 +31,15 @@ export type Frame = {kind: Str, tokens: List[Str], header: Bytes, payload: Bytes
 ## zeros allowed. Anything else gives -1.
 export pure parse_size(token: Str) -> Int {
   let length = token.byte_len()
-  return -1 when length < 1 or length > 9
-  var i = 0
+  let first = token.byte_at(0) ?? 0
+  return -1 when length > 9 or first < 48 or first > 57
+  return token.parse_int_decimal() ?? -1 when first != 48
+  # The conversion refuses leading zeros.
   var value = 0
-  while i < length {
+  for i in range(1, length) {
     let code = token.byte_at(i) ?? -1
     return -1 when code < 48 or code > 57
     value = value * 10 + (code - 48)
-    i = i + 1
   }
 
   value
@@ -57,7 +58,8 @@ export pure parse_header(line: Bytes, max_control: Int) -> Result[Frame, FrameEr
 
   fail .BadToken("carriage return inside a line") when "\r" in text
 
-  let tokens = [token for token in text.replace("\t", with: " ").split(" ") if ! token.is_empty()]
+  let words = (if "\t" in text { text.replace("\t", with: " ") } else { text }).split(" ")
+  let tokens = if "" in words { [word for word in words if ! word.is_empty()] } else { words }
   let kind = tokens[0].upper()
   if kind == "CONNECT" or kind == "INFO" or kind == "-ERR" {
     # The rest is JSON or a message, which may hold spaces, so it stays whole.
