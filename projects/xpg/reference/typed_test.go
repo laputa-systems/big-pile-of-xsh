@@ -1,6 +1,7 @@
 package oracle
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -46,12 +47,54 @@ func (s *session) line(format string, args ...any) {
 	s.lines = append(s.lines, fmt.Sprintf(format, args...))
 }
 
-func (s *session) encode(oid uint32, param *string) []byte {
+// Seconds from 1970-01-01 to 2000-01-01, the zero of dates and timestamps.
+const epoch = 946684800
+
+func (s *session) moment(text string) (int64, pgtype.InfinityModifier) {
 	s.Helper()
-	if param == nil {
+	switch text {
+	case "infinity":
+		return 0, pgtype.Infinity
+	case "-infinity":
+		return 0, pgtype.NegativeInfinity
+	}
+	number, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		s.Fatal(err)
+	}
+	return number, pgtype.Finite
+}
+
+func momentText(number int64, modifier pgtype.InfinityModifier) string {
+	if modifier != pgtype.Finite {
+		return modifier.String()
+	}
+	return strconv.FormatInt(number, 10)
+}
+
+// The elements of an array parameter. pgx writes the header and the elements.
+type parameters struct {
+	s     *session
+	items []*string
+}
+
+func (p parameters) Dimensions() []pgtype.ArrayDimension {
+	return []pgtype.ArrayDimension{{Length: int32(len(p.items)), LowerBound: 1}}
+}
+
+func (p parameters) Index(i int) any {
+	if p.items[i] == nil {
 		return nil
 	}
-	kind, text, _ := strings.Cut(*param, ":")
+	return p.s.value(*p.items[i])
+}
+
+func (p parameters) IndexType() any { return nil }
+
+// Go value of a parameter written as kind:text.
+func (s *session) value(param string) any {
+	s.Helper()
+	kind, text, _ := strings.Cut(param, ":")
 	var value any
 	var err error
 	switch kind {
@@ -59,7 +102,7 @@ func (s *session) encode(oid uint32, param *string) []byte {
 		value = text == "t"
 	case "int2", "int4", "int8":
 		value, err = strconv.ParseInt(text, 10, 64)
-	case "float8":
+	case "float4", "float8":
 		var raw []byte
 		raw, err = base64.StdEncoding.DecodeString(text)
 		value = math.Float64frombits(binary.BigEndian.Uint64(raw))
@@ -71,12 +114,42 @@ func (s *session) encode(oid uint32, param *string) []byte {
 		var number pgtype.Numeric
 		err = number.Scan(text)
 		value = number
+	case "date":
+		days, modifier := s.moment(text)
+		value = pgtype.Date{Time: time.Unix(epoch+days*86400, 0).UTC(), InfinityModifier: modifier, Valid: true}
+	case "timestamp", "timestamptz":
+		micros, modifier := s.moment(text)
+		at := time.UnixMicro(micros).Add(epoch * time.Second).UTC()
+		if kind == "timestamp" {
+			value = pgtype.Timestamp{Time: at, InfinityModifier: modifier, Valid: true}
+		} else {
+			value = pgtype.Timestamptz{Time: at, InfinityModifier: modifier, Valid: true}
+		}
+	case "uuid":
+		var id pgtype.UUID
+		err = id.Scan(text)
+		value = id
+	case "json", "jsonb":
+		value = text
+	case "array":
+		var items []*string
+		err = json.Unmarshal([]byte(text), &items)
+		value = parameters{s, items}
 	default:
 		s.Fatalf("unknown parameter kind %q", kind)
 	}
 	if err != nil {
 		s.Fatal(err)
 	}
+	return value
+}
+
+func (s *session) encode(oid uint32, param *string) []byte {
+	s.Helper()
+	if param == nil {
+		return nil
+	}
+	value := s.value(*param)
 	data, err := s.types.Encode(oid, pgtype.BinaryFormatCode, value, []byte{})
 	if err != nil {
 		s.Fatalf("encode %s: %v", *param, err)
@@ -117,6 +190,14 @@ func (s *session) numeric(data []byte) string {
 	return sign + text[:len(text)-scale] + "." + text[len(text)-scale:]
 }
 
+// Text of a json or jsonb element. For any other target, pgx would parse it.
+type document []byte
+
+func (d *document) ScanBytes(data []byte) error {
+	*d = bytes.Clone(data)
+	return nil
+}
+
 func (s *session) cell(oid uint32, data []byte) string {
 	s.Helper()
 	if data == nil {
@@ -137,6 +218,30 @@ func (s *session) cell(oid uint32, data []byte) string {
 		var value int64
 		scan(&value)
 		return fmt.Sprintf("int%d:%d", len(data), value)
+	case pgtype.Float4OID:
+		var value float32
+		scan(&value)
+		return fmt.Sprintf("float4:%08x", math.Float32bits(value))
+	case pgtype.DateOID:
+		var value pgtype.Date
+		scan(&value)
+		return "date:" + momentText((value.Time.Unix()-epoch)/86400, value.InfinityModifier)
+	case pgtype.TimestampOID:
+		var value pgtype.Timestamp
+		scan(&value)
+		return "timestamp:" + momentText(value.Time.UnixMicro()-epoch*1000000, value.InfinityModifier)
+	case pgtype.TimestamptzOID:
+		var value pgtype.Timestamptz
+		scan(&value)
+		return "timestamptz:" + momentText(value.Time.UnixMicro()-epoch*1000000, value.InfinityModifier)
+	case pgtype.UUIDOID:
+		var value pgtype.UUID
+		scan(&value)
+		return "uuid:" + value.String()
+	case pgtype.JSONOID, pgtype.JSONBOID:
+		var value string
+		scan(&value)
+		return map[uint32]string{pgtype.JSONOID: "json:", pgtype.JSONBOID: "jsonb:"}[oid] + base64.StdEncoding.EncodeToString([]byte(value))
 	case pgtype.Float8OID:
 		var value float64
 		scan(&value)
@@ -151,6 +256,30 @@ func (s *session) cell(oid uint32, data []byte) string {
 		return fmt.Sprintf("bytea:%x", value)
 	case pgtype.NumericOID:
 		return "numeric:" + s.numeric(data)
+	}
+	if kind, ok := s.types.TypeForOID(oid); ok {
+		if codec, ok := kind.Codec.(*pgtype.ArrayCodec); ok {
+			// pgx takes the array apart, and each element goes through its own codec.
+			if element := codec.ElementType.OID; element == pgtype.JSONOID || element == pgtype.JSONBOID {
+				var items pgtype.FlatArray[document]
+				scan(&items)
+				cells := make([]string, len(items))
+				for i, item := range items {
+					cells[i] = "null"
+					if item != nil {
+						cells[i] = codec.ElementType.Name + ":" + base64.StdEncoding.EncodeToString(item)
+					}
+				}
+				return "array:[" + strings.Join(cells, ",") + "]"
+			}
+			var items pgtype.FlatArray[pgtype.UndecodedBytes]
+			scan(&items)
+			cells := make([]string, len(items))
+			for i, item := range items {
+				cells[i] = s.cell(codec.ElementType.OID, item)
+			}
+			return "array:[" + strings.Join(cells, ",") + "]"
+		}
 	}
 	s.Fatalf("no codec for type %d", oid)
 	return ""
@@ -232,6 +361,26 @@ func (s *session) run(st step, messages ...pgproto3.FrontendMessage) {
 	}
 }
 
+// Cancel the request on conn once the server says that it sleeps.
+func cancelSleep(ctx context.Context, address string, conn *pgconn.PgConn) error {
+	watch, err := pgconn.Connect(ctx, address)
+	if err != nil {
+		return err
+	}
+	defer watch.Close(ctx)
+	sleeping := fmt.Sprintf("SELECT 1 FROM pg_stat_activity WHERE pid = %d AND wait_event = 'PgSleep'", conn.PID())
+	for {
+		result, err := watch.Exec(ctx, sleeping).ReadAll()
+		if err != nil {
+			return err
+		}
+		if len(result[0].Rows) == 1 {
+			return conn.CancelRequest(ctx)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // Run typed_steps.json and leave the transcript in the table xpg_transcript.
 // tests/postgres_check.xsh runs the same steps and compares every line.
 func TestTypedTranscript(t *testing.T) {
@@ -260,8 +409,17 @@ func TestTypedTranscript(t *testing.T) {
 			return &pgproto3.Bind{DestinationPortal: st.Portal, PreparedStatement: st.Name, Parameters: values, ParameterFormatCodes: []int16{1}, ResultFormatCodes: []int16{1}}
 		}
 		switch st.Op {
-		case "simple":
+		case "simple", "cancel":
+			canceled := make(chan error, 1)
+			if st.Op == "cancel" {
+				go func() { canceled <- cancelSleep(ctx, address, conn) }()
+			} else {
+				canceled <- nil
+			}
 			result, err := conn.Exec(ctx, st.SQL).ReadAll()
+			if err := <-canceled; err != nil {
+				t.Fatal(err)
+			}
 			var failure *pgconn.PgError
 			if errors.As(err, &failure) {
 				s.fail(failure)

@@ -22,7 +22,7 @@ type Stepped = {run: Run, state: State}
 
 type State = {statements: Map[typed.Statement], portals: Map[typed.Portal]}
 
-proc parameter(param: Str?) -> Result[typed.PgValue] {
+proc element(param: Str?) -> Result[typed.PgValue] {
   if let text = param {
     let kind = text.split(":")[0]
     let rest = text[kind.byte_len() + 1..]
@@ -31,10 +31,17 @@ proc parameter(param: Str?) -> Result[typed.PgValue] {
       "int2" => .Int2(rest as Int)
       "int4" => .Int4(rest as Int)
       "int8" => .Int8(rest as Int)
+      "float4" => .Float4(bytes.unpack_float(rest.base64_decode()?, 0, "binary64", "big")?)
       "float8" => .Float8(bytes.unpack_float(rest.base64_decode()?, 0, "binary64", "big")?)
       "text" => .Text(rest)
       "bytea" => .Bytea(rest.base64_decode()?)
       "numeric" => .Numeric(rest)
+      "date" => .Date(moment(rest)?)
+      "timestamp" => .Timestamp(moment(rest)?)
+      "timestamptz" => .Timestamptz(moment(rest)?)
+      "uuid" => .Uuid(rest)
+      "json" => .Json(rest)
+      "jsonb" => .Jsonb(rest)
       else => fail f"unknown parameter kind {kind}"
     }
   } else {
@@ -42,17 +49,54 @@ proc parameter(param: Str?) -> Result[typed.PgValue] {
   }
 }
 
-proc cell(value: typed.PgValue) -> Result[Str] {
+# An array is written as a JSON list of its elements.
+proc parameter(param: Str?) -> Result[typed.PgValue] {
+  if let text = param {
+    if text.starts_with("array:") {
+      let items = json.decode(text[6..])?.require(List[Str?])?
+      return Ok(.Array([element(item)? for item in items]))
+    }
+  }
+
+  element(param)
+}
+
+pure moment(text: Str) -> Result[typed.Moment] {
+  match text {
+    "infinity" => typed.Infinity
+    "-infinity" => typed.NegativeInfinity
+    else => .At(text as Int)
+  }
+}
+
+pure moment_text(value: typed.Moment) -> Str {
+  match value {
+    typed.At(number) => f"{number}"
+    typed.Infinity => "infinity"
+    typed.NegativeInfinity => "-infinity"
+  }
+}
+
+## Text of one value in the transcript.
+export proc cell(value: typed.PgValue) -> Result[Str, Error] {
   match value {
     typed.SqlNull => "null"
     typed.Boolean(flag) => f"bool:{flag}"
     typed.Int2(number) => f"int2:{number}"
     typed.Int4(number) => f"int4:{number}"
     typed.Int8(number) => f"int8:{number}"
+    typed.Float4(number) => f"float4:{bytes.pack_float(number, "binary32", "big")?.hex()}"
     typed.Float8(number) => f"float8:{bytes.pack_float(number, "binary64", "big")?.hex()}"
     typed.Text(text) => f"text:{bytes.from_text(text).base64()}"
     typed.Bytea(data) => f"bytea:{data.hex()}"
     typed.Numeric(text) => f"numeric:{text}"
+    typed.Date(at) => f"date:{moment_text(at)}"
+    typed.Timestamp(at) => f"timestamp:{moment_text(at)}"
+    typed.Timestamptz(at) => f"timestamptz:{moment_text(at)}"
+    typed.Uuid(text) => f"uuid:{text}"
+    typed.Json(text) => f"json:{bytes.from_text(text).base64()}"
+    typed.Jsonb(text) => f"jsonb:{bytes.from_text(text).base64()}"
+    typed.Array(items) => f"array:[{[cell(item)? for item in items].join(",")}]"
   }
 }
 
@@ -93,6 +137,11 @@ proc batch_lines(batch: typed.Batch, with_columns: Bool) -> Result[Run] {
   Ok(Run(conn: batch.conn, lines: [@columns, @rows, end]))
 }
 
+# Start a process that cancels the next request once it sleeps.
+proc canceler(conn: pg.PgConn) -> Result[ProcessHandle] {
+  spawn run xsh tests/cancel_sleep.xsh ${conn.port} ${conn.backend_pid} ${conn.backend_key} ?
+}
+
 proc run_step(conn: pg.PgConn, state: State, step: Step) -> Result[Stepped] {
   var next = state
   let name = step.name ?? ""
@@ -103,6 +152,13 @@ proc run_step(conn: pg.PgConn, state: State, step: Step) -> Result[Stepped] {
   let ran = match step.op {
     "simple" => {
       let done = pg.query(conn, sql)?
+      Run(conn: done.conn, lines: [f"done {done.result.command_tag}"])
+    },
+    "cancel" => {
+      let other = canceler(conn)?
+      let outcome = pg.query(conn, sql)
+      assert (wait other?).ok
+      let done = outcome?
       Run(conn: done.conn, lines: [f"done {done.result.command_tag}"])
     },
     "prepare" => {
@@ -208,11 +264,154 @@ proc assert_encoding(port: Int, encoding: Str, expected: Str) {
   for ended in [conn, created] { let _ = pg.close(ended)? }
 }
 
+# A reply over the limit is dropped, and the answers after it belong to the
+# questions. `query` has no row limit, so this one bounds it.
+proc reply_limits(start: pg.PgConn) -> Result[pg.PgConn] {
+  var conn = start
+  for sql in [
+    "SELECT repeat('x', 1000000) FROM generate_series(1, 80)",
+    "SELECT repeat('x', 10000000) FROM generate_series(1, 3); SELECT repeat('y', 10000000) FROM generate_series(1, 4)",
+  ] {
+    if let Err(pg.PgError.Protocol {message}) = pg.query_all(conn, sql) {
+      assert message == "reply exceeds the limit of 67108864 bytes"
+    } else {
+      fail "expected that the reply is refused"
+    }
+
+    conn = typed.refresh(conn)?
+    assert pg.query(conn, "SELECT 'next'")?.result.rows[0][0] == "next"
+  }
+
+  # The server has still run every statement. A caller can lower the limit.
+  conn = pg.query(conn, "CREATE TEMP TABLE kept (n int4)")?.conn
+  let both = "INSERT INTO kept VALUES (1); SELECT repeat('x', 5000); INSERT INTO kept VALUES (2)"
+  # A row without a column has a body of two bytes, but it costs memory too.
+  assert pg.query(conn, "SELECT FROM generate_series(1, 5000)", max_reply: 1000000) is Err(pg.PgError.Protocol {..})
+  assert pg.query(conn, "SELECT FROM generate_series(1, 1000)", max_reply: 1000000)?.result.rows.len() == 1000
+  assert pg.query_all(conn, both, max_reply: 5000) is Err(pg.PgError.Protocol {..})
+  assert pg.query(conn, "SELECT count(*) FROM kept")?.result.rows[0][0] == "2"
+  assert pg.query_all(conn, both, max_reply: 7000)?.results.len() == 3
+  for limit in [0, pg.MAX_REPLY + 1] {
+    assert pg.query(conn, "SELECT 1", max_reply: limit) is Err(pg.PgError.Protocol {..})
+  }
+
+  conn
+}
+
+# Cancel through each kind of request, and with a wrong key. The transcript
+# compares the errors and the transaction status with pgx.
+proc cancels(start: pg.PgConn) -> Result[pg.PgConn] {
+  var conn = pg.query(start, "BEGIN")?.conn
+  let sleep = typed.prepare(
+    conn,
+    "sleep",
+    "SELECT i, pg_sleep(CASE WHEN i > 3 THEN 60 ELSE 0 END)::text FROM generate_series(1, 5) AS i",
+  )?
+  let portal = typed.open_portal(sleep.conn, sleep.statement, "sleepy", [])?
+  conn = portal.conn
+  assert typed.fetch(conn, portal.portal, 3)?.rows.len() == 3
+  let other = canceler(conn)?
+  assert typed.fetch(conn, portal.portal, 3) is Err(pg.PgError.Server {code: "57014", ..})
+  assert (wait other?).ok
+  conn = typed.refresh(conn)?
+  assert conn.transaction_status == .FailedTransaction
+  conn = pg.query(conn, "ROLLBACK")?.conn
+
+  # A time limit cancels from this process. The next request is not hit.
+  let started = time.monotonic()?
+  for _ in range(5) {
+    assert pg.query(conn, "SELECT pg_sleep(60)", cancel_after: 50ms) is Err(pg.PgError.Server {code: "57014", ..})
+    assert pg.query(conn, "SELECT pg_sleep(0.02)::text, 'done'")?.result.rows[0][1] == "done"
+    assert typed.execute(conn, sleep.statement, [], 10, cancel_after: 50ms) is Err(pg.PgError.Server {code: "57014", ..})
+  }
+
+  assert time.monotonic()? - started < 20000000000
+  assert pg.query(conn, "SELECT pg_sleep(0.05)::text, 'in time'", cancel_after: 30s)?.result.rows[0][1] == "in time"
+  # Also when the limit is over at once.
+  for _ in range(20) {
+    match pg.query(conn, "SELECT 'soon'", cancel_after: 0ms) {
+      Ok(done) => assert done.result.rows[0][0] == "soon"
+      Err(pg.PgError.Server {code, ..}) => assert code == "57014"
+      else => fail "expected the row or a cancel"
+    }
+
+    assert pg.query(conn, "SELECT pg_sleep(0.002)::text, 'next'")?.result.rows[0][1] == "next"
+  }
+
+  # Neither a wrong key nor a cancel without a request has an effect.
+  let key = pg.cancel_key(conn)
+  pg.cancel({...key, key: key.key - 1})
+  pg.cancel(key)
+  time.sleep(50ms)
+  assert pg.query(conn, "SELECT pg_sleep(0.1)::text, 'done'")?.result.rows[0][1] == "done"
+  assert pg.cancel({...key, pid: 0}) is Err(pg.PgError.Protocol {..})
+  assert pg.cancel({...key, port: 1}) is Err(pg.PgError.Io {..})
+
+  # A cancel that cannot be sent closes the connection.
+  let lost = pg.connect("127.0.0.1", conn.port, "xpg", "postgres")?
+  assert pg.query({...lost, port: 1}, "SELECT pg_sleep(1)", cancel_after: 10ms) is Err(pg.PgError.Io {..})
+  assert pg.query(lost, "SELECT 1") is Err(pg.PgError.Io {..})
+  conn
+}
+
+type Refused = {name: Str, values: List[typed.PgValue]}
+
+# Values that the client refuses before it sends them, and arrays that it
+# cannot hold. The connection stays in step after both.
+proc value_refusals(conn: pg.PgConn) {
+  let cases = [
+    Refused(
+      name: "date",
+      values: [
+        .Date(.At(-2451546)),
+        .Date(.At(2145031949)),
+        .Timestamp(.At(0)),
+      ],
+    ),
+    Refused(
+      name: "timestamp",
+      values: [
+        .Timestamp(.At(-211813488000000001)),
+        .Timestamp(.At(9223371331200000000)),
+        .Timestamptz(.At(0)),
+      ],
+    ),
+    Refused(name: "float4", values: [.Float4(3.5e38), .Float4(1e-46), .Float8(1.0)]),
+    Refused(
+      name: "uuid",
+      values: [
+        .Uuid(""),
+        .Uuid("80123456789abcdef0123456789abcde"),
+        .Uuid("80123456-789a-bcde-f012-3456789abcdg"),
+      ],
+    ),
+    Refused(name: "json", values: [.Json("\"\0\""), .Jsonb("1"), .Text("1")]),
+    Refused(name: "int4[]", values: [.Array([.Int8(1)]), .Array([.Array([])]), .Int4(1)]),
+  ]
+  for {name, values} in cases {
+    let made = typed.prepare(conn, f"refuse {name}", f"SELECT $1::{name}")?.statement
+    for value in values {
+      assert typed.execute(conn, made, [value], 1) is Err(pg.PgError.Protocol {..}), f"{name} {cell(value)?}"
+    }
+
+    assert typed.execute(conn, made, [typed.SqlNull], 1)?.rows == [[typed.SqlNull]]
+  }
+
+  for i, array in ["'{{1,2},{3,4}}'::int4[]", "'[0:1]={1,2}'::int4[]"] {
+    let made = typed.prepare(conn, f"array {i}", f"SELECT {array}")?.statement
+    assert typed.execute(conn, made, [], 1) is Err(pg.PgError.Protocol {..})
+  }
+
+  # Below and above the range, and for the same number the server agrees.
+  assert pg.query(conn, "SELECT date '4714-11-23 BC'") is Err(pg.PgError.Server {code: "22008", ..})
+  assert pg.query(conn, "SELECT date '5874898-01-01'") is Err(pg.PgError.Server {code: "22008", ..})
+}
+
 # The client refuses these itself, and the connection must stay usable.
 proc refusals(start: pg.PgConn, port: Int) {
   var conn = start
-  let clock = typed.prepare(conn, "clock", "SELECT now(), $1::timestamptz")?
-  assert clock.statement.param_types == [1184]
+  let clock = typed.prepare(conn, "clock", "SELECT age(now()), $1::interval")?
+  assert clock.statement.param_types == [1186]
   assert typed.execute(conn, clock.statement, [typed.SqlNull], 1) is Err(pg.PgError.Protocol {..})
 
   let pair = typed.prepare(conn, "pair", "SELECT $1::int4 AS n, $2::text AS t")?.statement
@@ -248,6 +447,9 @@ proc refusals(start: pg.PgConn, port: Int) {
   assert conn.transaction_status == .FailedTransaction
   conn = pg.query(conn, "ROLLBACK")?.conn
   conn = copies(conn, pair)?
+  conn = reply_limits(conn)?
+  conn = cancels(conn)?
+  value_refusals(conn)
   assert_encoding(port, "LATIN1", "22P02 invalid input syntax for type integer: \"é\"")
   assert_encoding(port, "SQL_ASCII", "22021 invalid byte sequence for encoding \"UTF8\": 0xe9 0x22")
   let big = typed.prepare(conn, "big", "SELECT repeat('x', 16000000) FROM generate_series(1, 5)")?.statement
