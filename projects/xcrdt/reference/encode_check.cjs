@@ -149,3 +149,5 @@ for (const item of cases) {
 console.log(
   `XSH-encoded bytes matched ${cases.length} equivalent Automerge 3.6.0 change pairs and imported cleanly`,
 );
+
+require("./list_check.cjs");

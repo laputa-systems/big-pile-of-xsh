@@ -1,11 +1,10 @@
-##! Bounded Automerge binary change import for root scalar string writes.
-##! Decodes the columnar change chunk emitted by Automerge getChanges. The
-##! supported subset is one or more root map puts of scalar string values in
-##! a single change targeting one property key; list elements, objects,
-##! counters, marks, compressed chunks, extra_bytes and other value types are
-##! rejected with an error. Import state keeps independent per-key registers,
-##! verifies actor sequence continuity and full dependency hashes, accepts
-##! duplicate replay and rejects forks and missing dependencies.
+##! Bounded Automerge binary change import and export for root string registers
+##! and root lists of strings. A change either writes scalar strings to one
+##! root map key, creates a list at one root key, or inserts scalar strings
+##! into one such list. Other objects and value types, counters, marks,
+##! compressed columns and trailing extra bytes return an error. Import checks
+##! actor sequences, dependency hashes and causal references, ignores repeated
+##! changes and rejects forks.
 use document
 
 const MAX_CHANGE_BYTES = 1048576
@@ -15,6 +14,7 @@ const MAX_ACTORS = 256
 const MAX_COLUMNS = 32
 const MAX_STRING_BYTES = 4096
 const MAX_PREDECESSORS = 16
+const MAX_DELIVERY = 4096
 
 const COL_OBJ_ACTOR = 1
 const COL_OBJ_COUNTER = 2
@@ -55,6 +55,8 @@ export type Decoded = {
   hash: Str,
   actor: Int,
   seq: Int,
+  start_op: Int,
+  op_count: Int,
   dependencies: List[Str],
 }
 
@@ -71,12 +73,32 @@ export type ChangeSpec = {
   edits: ScalarEdits,
 }
 
-## Verified metadata retained for one imported change.
-export type ChangeRecord = {key: Str, actor: Int, seq: Int, dependencies: List[Str]}
+## Input for encoding any supported operation as one change. Dependencies are
+## distinct 32-byte SHA-256 digests in lowercase hex, in ascending order.
+export type OperationSpec = {
+  actor: Int,
+  seq: Int,
+  timestamp: Int,
+  dependencies: List[Str],
+  operation: Operation,
+}
+
+## Verified metadata retained for one imported change. Its operations have the
+## counters from `start_op` to `start_op + op_count - 1`.
+export type ChangeRecord = {
+  key: Str,
+  actor: Int,
+  seq: Int,
+  start_op: Int,
+  op_count: Int,
+  dependencies: List[Str],
+}
 
 ## Import state: independent scalar registers per map key, independent list
 ## sequences per list key, imported change records by full hash, actor sequence
-## to change hash mapping, latest sequence per actor and originating changes for list objects and insertions.
+## to change hash mapping, latest sequence per actor, originating changes for
+## list objects and insertions, and the sorted hashes no other change names as
+## a dependency.
 export type State = {
   registers: Map[document.Document],
   changes: Map[ChangeRecord],
@@ -85,7 +107,17 @@ export type State = {
   lists: Map[document.ListDocument],
   list_objects: Map[Str],
   list_inserts: Map[Str],
+  heads: List[Str],
 }
+
+## A new local change and the state after it.
+export type LocalChange = {state: State, change: Bytes}
+
+## The result of an unordered delivery. `pending` holds the changes that still
+## lack a dependency.
+export type Delivery = {state: State, pending: List[Bytes]}
+
+type Sealed = {chunk: Bytes, decoded: Decoded}
 
 type IntRead = {value: Int, next: Int}
 
@@ -541,7 +573,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   pos = sequence.next
   let start_op = read_uleb(body, pos)?
   pos = start_op.next
-  return Err(error.failure("invalid start op")) when start_op.value <= 0
+  return Err(error.failure("invalid start op")) when start_op.value <= 0 or start_op.value > document.MAX_COUNTER
   let timestamp = read_sleb(body, pos)?
   pos = timestamp.next
   let message = read_length_bytes(body, pos, MAX_CHANGE_BYTES)?
@@ -599,6 +631,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   let actions = decode_rle_uint(action_column, MAX_OPERATIONS)?
   return Err(error.failure("change has no operations")) when actions.is_empty()
   let op_count = actions.len()
+  return Err(error.failure("operation counter limit exceeded")) when op_count - 1 > document.MAX_COUNTER - start_op.value
   var has_make_list = false
   var has_set = false
   for action in actions {
@@ -870,6 +903,8 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
         hash: digest,
         actor: author,
         seq: sequence.value,
+        start_op: start_op.value,
+        op_count:,
         dependencies: dependency_hashes,
       ),
     )
@@ -892,6 +927,8 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
         hash: digest,
         actor: author,
         seq: sequence.value,
+        start_op: start_op.value,
+        op_count:,
         dependencies: dependency_hashes,
       ),
     )
@@ -912,6 +949,8 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
       hash: digest,
       actor: author,
       seq: sequence.value,
+      start_op: start_op.value,
+      op_count:,
       dependencies: dependency_hashes,
     ),
   )
@@ -983,7 +1022,7 @@ pure encode_rle_item(value: Int, signed_values: Bool) -> Result[Bytes, Error] {
   }
 }
 
-pure encode_rle(values: List[Int], signed_values: Bool) -> Result[Bytes, Error] {
+pure encode_rle(values: List[Int?], signed_values: Bool) -> Result[Bytes, Error] {
   var index = 0
   let parts: List[Bytes] = collect {
     while index < values.len() {
@@ -993,31 +1032,47 @@ pure encode_rle(values: List[Int], signed_values: Bool) -> Result[Bytes, Error] 
         repeat_count = repeat_count + 1
       }
 
-      if repeat_count > 1 {
+      if current == null {
+        yield encode_sleb(0)?
+        yield encode_uleb(repeat_count)?
+        index = index + repeat_count
+      } else if repeat_count > 1 {
         yield encode_sleb(repeat_count)?
         yield encode_rle_item(current, signed_values)?
         index = index + repeat_count
       } else {
-        var end = index
-        while end < values.len() {
-          let repeated = end + 1 < values.len() and values[end + 1] == values[end]
-          break when repeated
-          end = end + 1
+        let items: List[Bytes] = collect {
+          while index < values.len() {
+            guard let item = values[index] else {
+              break
+            }
+            break when index + 1 < values.len() and values[index + 1] == item
+            yield encode_rle_item(item, signed_values)?
+            index = index + 1
+          }
         }
 
-        let count = end - index
-        yield encode_sleb(-count)?
-        var cursor = index
-        while cursor < end {
-          yield encode_rle_item(values[cursor], signed_values)?
-          cursor = cursor + 1
-        }
-
-        index = end
+        yield encode_sleb(-items.len())?
+        yield bytes.concat(items)
       }
     }
   }
   Ok(bytes.concat(parts))
+}
+
+pure encode_delta(values: List[Int?]) -> Result[Bytes, Error] {
+  var previous = 0
+  let deltas: List[Int?] = collect {
+    for value in values {
+      if value == null {
+        yield null
+      } else {
+        yield value - previous
+        previous = value
+      }
+    }
+  }
+  encode_rle(deltas, true)
 }
 
 pure encode_key_column(value: Str, count: Int) -> Result[Bytes, Error] {
@@ -1031,6 +1086,69 @@ pure encode_key_column(value: Str, count: Int) -> Result[Bytes, Error] {
   Ok(bytes.concat([prefix, encode_uleb(raw.len())?, raw]))
 }
 
+pure check_header(actor: Int, seq: Int, dependencies: List[Str]) -> Result[Unit, Error] {
+  return Err(error.failure("invalid actor id")) when actor < 0 or actor > 255
+  return Err(error.failure("invalid actor sequence")) when seq <= 0
+  return Err(error.failure("missing actor history")) when seq > 1 and dependencies.is_empty()
+  return Err(error.failure("dependency limit exceeded")) when dependencies.len() > MAX_DEPENDENCIES
+  var previous = ""
+  for dependency in dependencies {
+    return Err(error.failure("unsorted dependencies")) when dependency <= previous
+    previous = dependency
+  }
+
+  Ok(())
+}
+
+pure check_counters(start_op: Int, op_count: Int) -> Result[Unit, Error] {
+  return Err(error.failure("change has no operations")) when op_count <= 0
+  return Err(error.failure("operation limit exceeded")) when op_count > MAX_OPERATIONS
+  return Err(error.failure("invalid operation counter")) when start_op <= 0 or start_op > document.MAX_COUNTER
+  return Err(error.failure("operation counter limit exceeded")) when op_count - 1 > document.MAX_COUNTER - start_op
+  Ok(())
+}
+
+# Frame checked columns as a change chunk and read it back through `decode`.
+pure seal(
+  actor: Int,
+  seq: Int,
+  timestamp: Int,
+  dependencies: List[Str],
+  start_op: Int,
+  others: List[Int],
+  columns: List[Column],
+) -> Result[Sealed, Error] {
+  let dependency_parts = [hex_bytes(dependency, 32)? for dependency in dependencies]
+  let other_parts = [bytes.from_ints([1, other])? for other in others]
+  var body_parts: List[Bytes] = [
+    encode_uleb(dependencies.len())?,
+    @dependency_parts,
+    bytes.from_ints([1, actor])?,
+    encode_uleb(seq)?,
+    encode_uleb(start_op)?,
+    encode_sleb(timestamp)?,
+    encode_uleb(0)?,
+    encode_uleb(others.len())?,
+    @other_parts,
+    encode_uleb(columns.len())?,
+  ]
+  for column in columns {
+    body_parts += [encode_uleb(column.spec)?, encode_uleb(column.data.len())?]
+  }
+
+  for column in columns {
+    body_parts += [column.data]
+  }
+
+  let body = bytes.concat(body_parts)
+  let payload = bytes.concat([bytes.from_ints([1])?, encode_uleb(body.len())?, body])
+  let checksum = hex_bytes(chunk_digest(payload).byte_slice(0, 8), 4)?
+  let magic = bytes.from_ints([133, 111, 74, 131])?
+  let chunk = bytes.concat([magic, checksum, payload])
+  return Err(error.failure("change limit exceeded")) when chunk.len() > MAX_CHANGE_BYTES
+  Ok({chunk: chunk, decoded: decode(chunk)?})
+}
+
 ## Encode one uncompressed single-actor root map scalar string change. Supports
 ## one property key, one or more scalar string puts with contiguous counters
 ## starting at the first write counter, no other actors, no message, empty or
@@ -1039,32 +1157,30 @@ pure encode_key_column(value: Str, count: Int) -> Result[Bytes, Error] {
 ## the result is validated through the shared decoder. Later changes require
 ## dependencies. Only import can verify continuity against actual history.
 export pure encode(spec: ChangeSpec) -> Result[Bytes, Error] {
-  return Err(error.failure("invalid actor id")) when spec.actor < 0 or spec.actor > 255
-  return Err(error.failure("invalid actor sequence")) when spec.seq <= 0
-  return Err(error.failure("missing actor history")) when spec.seq > 1 and spec.dependencies.is_empty()
+  Ok(seal_writes(spec)?.chunk)
+}
+
+pure seal_writes(spec: ChangeSpec) -> Result[Sealed, Error] {
+  check_header(spec.actor, spec.seq, spec.dependencies)
   let edits = spec.edits
   return Err(error.failure("key limit exceeded")) when edits.key.byte_len() > MAX_STRING_BYTES
   return Err(error.failure("change has no operations")) when edits.writes.is_empty()
-  return Err(error.failure("operation limit exceeded")) when edits.writes.len() > MAX_OPERATIONS
-  return Err(error.failure("dependency limit exceeded")) when spec.dependencies.len() > MAX_DEPENDENCIES
-  let dependency_parts = [hex_bytes(dependency, 32)? for dependency in spec.dependencies]
-
   let start_op = edits.writes[0].counter
-  return Err(error.failure("invalid operation counter")) when start_op <= 0
-  let metas: List[Int] = collect {
+  check_counters(start_op, edits.writes.len())
+  let metas: List[Int?] = collect {
     for write in edits.writes {
       yield write.value.byte_len() * 16 + 6
     }
   }
-  let actions: List[Int] = collect {
+  let actions: List[Int?] = collect {
     for _ in edits.writes {
       yield 1
     }
   }
   var value_parts = []
-  var predecessor_counts = []
-  var predecessor_actors = []
-  var predecessor_deltas = []
+  var predecessor_counts: List[Int?] = []
+  var predecessor_actors: List[Int?] = []
+  var predecessor_deltas: List[Int?] = []
   var previous_counter = 0
   var index = 0
   while index < edits.writes.len() {
@@ -1109,33 +1225,123 @@ export pure encode(spec: ChangeSpec) -> Result[Bytes, Error] {
     }
   }
 
-  var body_parts: List[Bytes] = [
-    encode_uleb(spec.dependencies.len())?,
-    @dependency_parts,
-    bytes.from_ints([1, spec.actor])?,
-    encode_uleb(spec.seq)?,
-    encode_uleb(start_op)?,
-    encode_sleb(spec.timestamp)?,
-    encode_uleb(0)?,
-    encode_uleb(0)?,
-    encode_uleb(columns.len())?,
+  seal(spec.actor, spec.seq, spec.timestamp, spec.dependencies, start_op, [], columns)
+}
+
+pure seal_creation(spec: OperationSpec, creation: ListCreation) -> Result[Sealed, Error] {
+  let {key, object} = creation
+  return Err(error.failure("key limit exceeded")) when key.byte_len() > MAX_STRING_BYTES
+  return Err(error.failure("unsupported multiple actors")) when object.actor != spec.actor
+  check_counters(object.counter, 1)
+  let columns = [
+    Column(COL_KEY_STRING, encode_key_column(key, 1)?),
+    Column(COL_INSERT, encode_uleb(1)?),
+    Column(COL_ACTION, encode_rle([2], false)?),
+    Column(COL_VALUE_META, encode_rle([0], false)?),
+    Column(COL_PRED_COUNT, encode_rle([0], false)?),
   ]
-  for column in columns {
-    body_parts += [encode_uleb(column.spec)?, encode_uleb(column.data.len())?]
+  seal(spec.actor, spec.seq, spec.timestamp, spec.dependencies, object.counter, [], columns)
+}
+
+pure check_reference(id: document.Id) -> Result[Unit, Error] {
+  return Err(error.failure("invalid list reference")) when id.actor < 0 or id.actor > 255
+  return Err(error.failure("invalid list reference")) when id.counter <= 0 or id.counter > document.MAX_COUNTER
+  Ok(())
+}
+
+pure seal_inserts(spec: OperationSpec, edits: ListEdits) -> Result[Sealed, Error] {
+  let {object, inserts} = edits
+  return Err(error.failure("change has no operations")) when inserts.is_empty()
+  let start_op = inserts[0].counter
+  check_counters(start_op, inserts.len())
+  check_reference(object)
+  return Err(error.failure("invalid list object")) when object.counter >= start_op
+  var used: Map[Int, Int] = {[object.actor]: 1}
+  var expected = start_op
+  for insert in inserts {
+    return Err(error.failure("unsupported multiple actors")) when insert.actor != spec.actor
+    return Err(error.failure("non-contiguous operation counters")) when insert.counter != expected
+    return Err(error.failure("write limit exceeded")) when insert.value.byte_len() > MAX_STRING_BYTES
+    if let parent = insert.after {
+      check_reference(parent)
+      # An element is newer than its list and older than what follows it.
+      return Err(error.failure("invalid list parent")) when parent.counter <= object.counter
+      return Err(error.failure("invalid list parent")) when parent.counter >= insert.counter
+      used[parent.actor] = 1
+    }
+
+    expected = expected + 1
   }
 
-  for column in columns {
-    body_parts += [column.data]
+  # The author is actor 0 and the others follow in ascending order.
+  let others = [actor for {key: actor} in used if actor != spec.actor]
+  var indexes: Map[Int, Int] = {[spec.actor]: 0}
+  for other in others {
+    indexes[other] = indexes.len()
   }
 
-  let body = bytes.concat(body_parts)
-  let payload = bytes.concat([bytes.from_ints([1])?, encode_uleb(body.len())?, body])
-  let checksum = hex_bytes(chunk_digest(payload).byte_slice(0, 8), 4)?
-  let magic = bytes.from_ints([133, 111, 74, 131])?
-  let chunk = bytes.concat([magic, checksum, payload])
-  return Err(error.failure("change limit exceeded")) when chunk.len() > MAX_CHANGE_BYTES
-  let _ = decode(chunk)?
-  Ok(chunk)
+  let count = inserts.len()
+  let object_index = indexes.get(object.actor)?
+  let parents = [insert.after for insert in inserts]
+  let key_actors: List[Int?] = collect {
+    for parent in parents {
+      if parent == null {
+        yield null
+      } else {
+        yield indexes.get(parent.actor)?
+      }
+    }
+  }
+  let key_counters: List[Int?] = collect {
+    for parent in parents {
+      if parent == null {
+        yield 0
+      } else {
+        yield parent.counter
+      }
+    }
+  }
+  let metas: List[Int?] = [insert.value.byte_len() * 16 + 6 for insert in inserts]
+  let raw_values = bytes.concat([bytes.from_text(insert.value) for insert in inserts])
+  let columns: List[Column] = collect {
+    yield Column(COL_OBJ_ACTOR, encode_rle([object_index for _ in range(count)], false)?)
+    yield Column(COL_OBJ_COUNTER, encode_rle([object.counter for _ in range(count)], false)?)
+    # A column of nulls only is left out.
+    yield Column(COL_KEY_ACTOR, encode_rle(key_actors, false)?) when parents |> any . != null
+    yield Column(COL_KEY_COUNTER, encode_delta(key_counters)?)
+    yield Column(COL_INSERT, bytes.concat([encode_uleb(0)?, encode_uleb(count)?]))
+    yield Column(COL_ACTION, encode_rle([1 for _ in range(count)], false)?)
+    yield Column(COL_VALUE_META, encode_rle(metas, false)?)
+    yield Column(COL_VALUE, raw_values) unless raw_values.is_empty()
+    yield Column(COL_PRED_COUNT, encode_rle([0 for _ in range(count)], false)?)
+  }
+  seal(spec.actor, spec.seq, spec.timestamp, spec.dependencies, start_op, others, columns)
+}
+
+pure seal_operation(spec: OperationSpec) -> Result[Sealed, Error] {
+  check_header(spec.actor, spec.seq, spec.dependencies)
+  match spec.operation {
+    SetValues(edits) => seal_writes(
+      ChangeSpec(
+        actor: spec.actor,
+        seq: spec.seq,
+        timestamp: spec.timestamp,
+        dependencies: spec.dependencies,
+        edits:,
+      ),
+    )
+    MakeList(creation) => seal_creation(spec, creation)
+    InsertValues(edits) => seal_inserts(spec, edits)
+  }
+}
+
+## Encode one uncompressed change for any supported operation. Operation
+## counters must be contiguous and owned by the change's actor, and list
+## references must be older than the operations that use them. Only import can
+## check references and dependencies against an actual history; `create_list`
+## and `insert_at` derive all of them from a state.
+export pure encode_operation(spec: OperationSpec) -> Result[Bytes, Error] {
+  Ok(seal_operation(spec)?.chunk)
 }
 
 ## Encode a new single-actor first change assigning one root map string.
@@ -1189,21 +1395,32 @@ export pure encode_overwrite(previous: Bytes, actor: Int, value: Str, timestamp:
   }
 }
 
-pure depends_on(target: Str, start: List[Str], changes: Map[ChangeRecord]) -> Bool {
+# Whether every change in `targets` is among `start` or their ancestors.
+pure all_reachable(targets: List[Str], start: List[Str], state: State) -> Bool {
+  var wanted: Map[Int] = {}
+  for target in targets {
+    wanted[target] = 1 when target not in start
+  }
+
+  return true when wanted.is_empty()
+  # A change that builds on every head has the whole state as its history.
+  return true when state.heads |> all { |head| head in start }
+  var missing = wanted.len()
   var pending = start
-  var seen = []
+  var seen: Map[Int] = {}
   var cursor = 0
   while cursor < pending.len() {
     let current = pending[cursor]
     cursor = cursor + 1
-    return true when current == target
-    if ! (current in seen) {
-      seen = [@seen, current]
-      if let Ok(record) = changes.get(current) {
-        for dependency in record.dependencies {
-          pending += [dependency]
-        }
-      }
+    continue when current in seen
+    seen[current] = 1
+    if current in wanted {
+      missing = missing - 1
+      return true when missing == 0
+    }
+
+    if let Ok(record) = state.changes.get(current) {
+      pending += record.dependencies
     }
   }
 
@@ -1212,7 +1429,21 @@ pure depends_on(target: Str, start: List[Str], changes: Map[ChangeRecord]) -> Bo
 
 ## Create an empty keyed import state.
 export pure empty() -> State {
-  {registers: {}, changes: {}, actor_seqs: {}, actor_latest: {}, lists: {}, list_objects: {}, list_inserts: {}}
+  {
+    registers: {},
+    changes: {},
+    actor_seqs: {},
+    actor_latest: {},
+    lists: {},
+    list_objects: {},
+    list_inserts: {},
+    heads: [],
+  }
+}
+
+## Return the sorted hashes of the changes that no imported change depends on.
+export pure heads(state: State) -> List[Str] {
+  state.heads
 }
 
 ## Return the register for one property key, or an empty register if absent.
@@ -1230,23 +1461,118 @@ export pure list_values(state: State, key: Str) -> List[Str] {
   document.list_values(list(state, key))
 }
 
-pure list_object_key(id: document.Id) -> Str {
+pure op_key(id: document.Id) -> Str {
   f"{id.actor}:{id.counter}"
 }
 
-## Decode and apply one change into keyed map state. Dependencies must already
-## be imported, actor sequences must be contiguous, duplicates are ignored and
-## forks of an actor sequence are rejected.
-export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
-  let decoded = decode(data)?
-  return Ok(state) when state.changes.get(decoded.hash) is Ok(_)
+pure last_op(record: ChangeRecord) -> Int {
+  record.start_op + record.op_count - 1
+}
 
-  return Err(error.failure("invalid actor sequence")) when decoded.seq <= 0
+pure invalid_state(reason: Str) -> Result[Int, Error] {
+  Err(error.failure(f"invalid state: {reason}"))
+}
+
+# Check that the parts of a state agree and return its highest operation counter.
+pure check_state(state: State) -> Result[Int, Error] {
+  var highest = 0
+  # Every operation by its key, with the change that made it.
+  var owners: Map[Str] = {}
+  var named: Map[Int] = {}
+  var latest: Map[Int] = {}
+  for {key: hash, value: record} in state.changes {
+    let {actor, seq, start_op, op_count, dependencies} = record
+    let _ = hex_bytes(hash, 32)?
+    check_header(actor, seq, dependencies |> sort)
+    check_counters(start_op, op_count)
+    return invalid_state("actor sequence") when (state.actor_seqs.get(f"{actor}:{seq}") ?? "") != hash
+    return invalid_state("broken actor sequence") when seq > 1 and f"{actor}:{seq - 1}" not in state.actor_seqs
+    latest[f"{actor}"] = seq when seq > (latest.get(f"{actor}") ?? 0)
+    for dependency in dependencies {
+      named[dependency] = 1
+      if let Ok(earlier) = state.changes.get(dependency) {
+        return invalid_state("operation order") when last_op(earlier) >= start_op
+      } else {
+        return invalid_state("missing dependency")
+      }
+    }
+
+    for counter in range(start_op, start_op + op_count) {
+      let id = f"{actor}:{counter}"
+      return invalid_state("duplicate operation id") when id in owners
+      owners[id] = hash
+    }
+
+    highest = last_op(record) when last_op(record) > highest
+  }
+
+  return invalid_state("actor sequence") when state.actor_seqs.len() != state.changes.len()
+  return invalid_state("actor sequence") when latest != state.actor_latest
+  return invalid_state("heads") when state.heads != [hash for {key: hash} in state.changes if hash not in named]
+
+  var used = 0
+  for {key, value: doc} in state.registers {
+    let _ = document.apply_all(doc, [])?
+    return invalid_state("list key conflict") when key in state.lists
+    for write in doc.writes {
+      guard let owner = owners.get(f"{write.actor}:{write.counter}") else {
+        return invalid_state("unowned write")
+      }
+      return invalid_state("unowned write") when state.changes.get(owner)?.key != key
+    }
+
+    used = used + doc.writes.len()
+  }
+
+  return invalid_state("list objects") when state.list_objects.len() != state.lists.len()
+  var created: Map[Int] = {}
+  for {key: id, value: hash} in state.list_objects {
+    return invalid_state("list objects") when (owners.get(id) ?? "") != hash
+    let key = state.changes.get(hash)?.key
+    return invalid_state("list objects") when key not in state.lists or key in created
+    created[key] = 1
+  }
+
+  used = used + state.list_objects.len()
+  var inserts = 0
+  for {key, value: doc} in state.lists {
+    let _ = document.list_apply_all(doc, [])?
+    for insert in doc.inserts {
+      let id = f"{insert.actor}:{insert.counter}"
+      guard let owner = owners.get(id) else {
+        return invalid_state("list inserts")
+      }
+      return invalid_state("list inserts") when (state.list_inserts.get(id) ?? "") != owner
+      return invalid_state("list inserts") when state.changes.get(owner)?.key != key
+    }
+
+    inserts = inserts + doc.inserts.len()
+  }
+
+  return invalid_state("list inserts") when inserts != state.list_inserts.len()
+  return invalid_state("unused operation") when used + inserts != owners.len()
+  Ok(highest)
+}
+
+## Check a state that may not come from this module's import functions. Its
+## records, sequences, dependencies, heads, registers and lists must describe
+## the same operations. Change hashes cannot be checked without the changes.
+export pure validate(state: State) -> Result[State, Error] {
+  let _ = check_state(state)?
+  Ok(state)
+}
+
+pure import_decoded(state: State, decoded: Decoded) -> Result[State, Error] {
+  return Ok(state) when decoded.hash in state.changes
+
+  check_header(decoded.actor, decoded.seq, decoded.dependencies |> sort)
   let actor_key = f"{decoded.actor}"
   let seq_key = f"{decoded.actor}:{decoded.seq}"
-  return Err(error.failure("forked actor sequence")) when state.actor_seqs.get(seq_key) is Ok(_)
+  return Err(error.failure("forked actor sequence")) when seq_key in state.actor_seqs
   for dependency in decoded.dependencies {
-    if state.changes.get(dependency) is Err(_) {
+    if let Ok(record) = state.changes.get(dependency) {
+      return Err(error.failure("operation counter behind history")) when last_op(record) >= decoded.start_op
+    } else {
       return Err(error.failure("missing dependency"))
     }
   }
@@ -1254,14 +1580,8 @@ export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
   let latest = state.actor_latest.get(actor_key) ?? 0
   return Err(error.failure("invalid actor sequence")) when decoded.seq != latest + 1
   if decoded.seq > 1 {
-    let previous_key = f"{decoded.actor}:{decoded.seq - 1}"
-    var previous = ""
-    if let Ok(hash) = state.actor_seqs.get(previous_key) {
-      previous = hash
-    }
-
-    return Err(error.failure("broken actor sequence")) when previous == ""
-    return Err(error.failure("broken actor sequence")) unless depends_on(previous, decoded.dependencies, state.changes)
+    let previous = state.actor_seqs.get(f"{decoded.actor}:{decoded.seq - 1}")?
+    return Err(error.failure("broken actor sequence")) unless all_reachable([previous], decoded.dependencies, state)
   }
 
   var resolved_key = ""
@@ -1272,44 +1592,36 @@ export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
   match decoded.operation {
     MakeList(edit) => {
       resolved_key = edit.key
-      fail "list key conflict" when state.registers.get(edit.key) is Ok(_) or state.lists.get(edit.key) is Ok(_)
-      let object_key = list_object_key(edit.object)
-      fail "duplicate list object" when list_objects.get(object_key) is Ok(_) or list_inserts.get(object_key) is Ok(_)
-      lists = state.lists.set(edit.key, document.empty_list())
-      list_objects = state.list_objects.set(object_key, decoded.hash)
+      fail "list key conflict" when edit.key in state.registers or edit.key in state.lists
+      let object_key = op_key(edit.object)
+      fail "duplicate list object" when object_key in list_objects or object_key in list_inserts
+      lists[edit.key] = document.empty_list()
+      list_objects[object_key] = decoded.hash
     }
     InsertValues(edit) => {
-      let object_key = list_object_key(edit.object)
-      let creation = state.list_objects.get(object_key)?
-      fail "unrelated list object" unless depends_on(creation, decoded.dependencies, state.changes)
+      let creation = state.list_objects.get(op_key(edit.object))?
+      fail "unrelated list object" unless all_reachable([creation], decoded.dependencies, state)
       let key = state.changes.get(creation)?.key
       resolved_key = key
-      var doc = state.lists.get(key) ?? document.empty_list()
+      var origins: Map[Int] = {}
       for insert in edit.inserts {
         if let parent = insert.after {
-          let origin = list_inserts.get(list_object_key(parent))?
-          if origin != decoded.hash and ! depends_on(origin, decoded.dependencies, state.changes) {
-            fail "unrelated list parent"
-          }
+          let origin = list_inserts.get(op_key(parent))?
+          origins[origin] = 1 when origin != decoded.hash
         }
 
         let id = f"{insert.actor}:{insert.counter}"
-        fail "duplicate list operation" when list_inserts.get(id) is Ok(_) or list_objects.get(id) is Ok(_)
-        doc = document.list_apply(doc, insert)?
-        list_inserts = list_inserts.set(id, decoded.hash)
+        fail "duplicate list operation" when id in list_inserts or id in list_objects
+        list_inserts[id] = decoded.hash
       }
 
-      lists = state.lists.set(key, doc)
+      fail "unrelated list parent" unless all_reachable(origins.keys(), decoded.dependencies, state)
+      lists[key] = document.list_apply_all(state.lists.get(key)?, edit.inserts)?
     }
     SetValues(edit) => {
       resolved_key = edit.key
-      fail "list key conflict" when state.lists.get(edit.key) is Ok(_)
-      var doc = state.registers.get(edit.key) ?? document.empty()
-      for write in edit.writes {
-        doc = document.apply(doc, write)?
-      }
-
-      registers = state.registers.set(edit.key, doc)
+      fail "list key conflict" when edit.key in state.lists
+      registers[edit.key] = document.apply_all(state.registers.get(edit.key) ?? document.empty(), edit.writes)?
     }
   }
 
@@ -1317,8 +1629,11 @@ export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
     key: resolved_key,
     actor: decoded.actor,
     seq: decoded.seq,
+    start_op: decoded.start_op,
+    op_count: decoded.op_count,
     dependencies: decoded.dependencies,
   )
+  let remaining = [head for head in state.heads if head not in decoded.dependencies]
   Ok({
     registers: registers,
     changes: state.changes.set(decoded.hash, record),
@@ -1327,15 +1642,123 @@ export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
     lists: lists,
     list_objects: list_objects,
     list_inserts: list_inserts,
+    heads: [@remaining, decoded.hash] |> sort,
   })
 }
 
-## Decode and apply a dependency-ordered list of changes into keyed map state.
+## Decode and apply one change into keyed map state. Dependencies must already
+## be imported, actor sequences must be contiguous, duplicates are ignored and
+## forks of an actor sequence are rejected. The state is checked first, which
+## takes time in proportion to its size.
+export pure import_change(state: State, data: Bytes) -> Result[State, Error] {
+  import_changes(state, [data])
+}
+
+## Decode and apply a dependency-ordered list of changes into keyed map state,
+## checking the given state once.
 export pure import_changes(state: State, changes: List[Bytes]) -> Result[State, Error] {
+  let _ = check_state(state)?
   var next = state
   for data in changes {
-    next = import_change(next, data)?
+    next = import_decoded(next, decode(data)?)?
   }
 
   Ok(next)
+}
+
+## Apply changes that arrive in any order and any number of times. Changes
+## whose dependencies are absent come back as `pending`, once each, to be
+## delivered again with later changes. Any other problem is an error.
+export pure import_unordered(state: State, changes: List[Bytes]) -> Result[Delivery, Error] {
+  return Err(error.failure("delivery limit exceeded")) when changes.len() > MAX_DELIVERY
+  let _ = check_state(state)?
+  let decoded = [decode(data)? for data in changes]
+  # How many dependencies each change still lacks, and who waits for a hash.
+  var missing = [0 for _ in decoded]
+  var waiting: Map[List[Int]] = {}
+  var ready = []
+  var delivered: Map[Int] = {}
+  for i in range(decoded.len()) {
+    let item = decoded[i]
+    continue when item.hash in delivered or item.hash in state.changes
+
+    delivered[item.hash] = i
+    for dependency in item.dependencies {
+      if dependency not in state.changes {
+        missing[i] += 1
+        waiting[dependency] = [@waiting.get(dependency) ?? [], i]
+      }
+    }
+
+    ready += [i] when missing[i] == 0
+  }
+
+  var next = state
+  var cursor = 0
+  while cursor < ready.len() {
+    let item = decoded[ready[cursor]]
+    cursor = cursor + 1
+    next = import_decoded(next, item)?
+    for i in waiting.get(item.hash) ?? [] {
+      missing[i] -= 1
+      ready += [i] when missing[i] == 0
+    }
+  }
+
+  let pending = [changes[i] for i in range(decoded.len()) if missing[i] > 0]
+  Ok({state: next, pending: pending})
+}
+
+# Make the actor's next change on top of everything in the state.
+pure commit(state: State, actor: Int, timestamp: Int, operation: Operation) -> Result[LocalChange, Error] {
+  let seq = (state.actor_latest.get(f"{actor}") ?? 0) + 1
+  let sealed = seal_operation(OperationSpec(actor:, seq:, timestamp:, dependencies: state.heads, operation:))?
+  Ok({state: import_decoded(state, sealed.decoded)?, change: sealed.chunk})
+}
+
+## Create an empty list at a root key that holds nothing yet. The change
+## depends on the state's heads and takes the next operation counter.
+export pure create_list(state: State, actor: Int, key: Str, timestamp: Int) -> Result[LocalChange, Error] {
+  let counter = check_state(state)? + 1
+  return Err(error.failure("list key conflict")) when key in state.registers or key in state.lists
+  commit(state, actor, timestamp, .MakeList(ListCreation(key:, object: document.Id(actor:, counter:))))
+}
+
+## Insert strings before the element at `index`, or at the end when `index` is
+## the list's length. Each string follows the one before it, and the first
+## follows the element at `index - 1`.
+export pure insert_at(
+  state: State,
+  actor: Int,
+  key: Str,
+  index: Int,
+  values: List[Str],
+  timestamp: Int,
+) -> Result[LocalChange, Error] {
+  let start_op = check_state(state)? + 1
+  return Err(error.failure("missing list")) when key not in state.lists
+  let present = document.list_order(list(state, key))
+  return Err(error.failure("list index out of range")) when index < 0 or index > present.len()
+  return Err(error.failure("operation limit exceeded")) when values.len() > MAX_OPERATIONS
+  var object: document.Id? = null
+  for hash in state.list_objects.values() {
+    let record = state.changes.get(hash)?
+    if record.key == key {
+      object = document.Id(actor: record.actor, counter: record.start_op)
+    }
+  }
+
+  guard object != null else {
+    return Err(error.failure("missing list"))
+  }
+  var after: document.Id? = null
+  after = document.Id(actor: present[index - 1].actor, counter: present[index - 1].counter) when index > 0
+  let inserts: List[document.ListInsert] = collect {
+    for i in range(values.len()) {
+      let counter = start_op + i
+      yield document.ListInsert(actor:, counter:, after:, value: values[i])
+      after = document.Id(actor:, counter:)
+    }
+  }
+  commit(state, actor, timestamp, .InsertValues(ListEdits(object:, inserts:)))
 }

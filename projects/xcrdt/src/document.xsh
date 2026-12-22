@@ -15,52 +15,78 @@ export type ListInsert = {actor: Int, counter: Int, after: Id?, value: Str}
 ## Concurrent scalar string inserts retained by a list sequence.
 export type ListDocument = {inserts: List[ListInsert]}
 
+## The highest operation counter Automerge 3.6.0 accepts in a change.
+export const MAX_COUNTER = 4294967294
+
+const MAX_ENTRIES = 256
+const MAX_VALUE_BYTES = 4096
+const MAX_PREDECESSORS = 16
+
+pure valid_id(actor: Int, counter: Int) -> Bool {
+  actor >= 0 and actor <= 255 and counter > 0 and counter <= MAX_COUNTER
+}
+
+# Map a valid identity to an integer that sorts by counter, then actor.
+pure rank(actor: Int, counter: Int) -> Int {
+  counter * 256 + actor
+}
+
 ## Create an empty register.
 export pure empty() -> Document {
   {writes: []}
 }
 
+pure check_write(write: Write, known: Map[Int, Int]) -> Result[Unit, Error] {
+  return Err(error.failure("invalid operation id")) unless valid_id(write.actor, write.counter)
+  return Err(error.failure("write limit exceeded")) when write.value.byte_len() > MAX_VALUE_BYTES
+  return Err(error.failure("write limit exceeded")) when write.predecessors.len() > MAX_PREDECESSORS
+  var seen: Map[Int, Int] = {}
+  for predecessor in write.predecessors {
+    let {actor, counter} = predecessor
+    return Err(error.failure("invalid predecessor")) unless valid_id(actor, counter)
+    return Err(error.failure("invalid predecessor")) when counter >= write.counter
+    let id = rank(actor, counter)
+    return Err(error.failure("duplicate predecessor")) when id in seen
+    return Err(error.failure("missing predecessor")) when id not in known
+    seen[id] = 1
+  }
+
+  Ok(())
+}
+
+## Add writes in order. The given register is checked first, because a caller
+## may have built it without `apply`: operation identities must be valid and
+## unique, and every write must follow its predecessors.
+export pure apply_all(doc: Document, writes: List[Write]) -> Result[Document, Error] {
+  return Err(error.failure("document limit exceeded")) when doc.writes.len() > MAX_ENTRIES
+  var known: Map[Int, Int] = {}
+  for write in doc.writes {
+    check_write(write, known)
+    let id = rank(write.actor, write.counter)
+    return Err(error.failure("duplicate operation id")) when id in known
+    known[id] = known.len()
+  }
+
+  var next = doc.writes
+  for write in writes {
+    return Err(error.failure("invalid operation id")) unless valid_id(write.actor, write.counter)
+    let id = rank(write.actor, write.counter)
+    if let Ok(position) = known.get(id) {
+      return Err(error.failure("duplicate operation id")) when next[position] != write
+    } else {
+      check_write(write, known)
+      return Err(error.failure("document limit exceeded")) when next.len() >= MAX_ENTRIES
+      known[id] = next.len()
+      next += [write]
+    }
+  }
+
+  Ok({writes: next})
+}
+
 ## Add a write, rejecting conflicting operation identities.
 export pure apply(doc: Document, write: Write) -> Result[Document, Error] {
-  if write.actor < 0 or write.actor > 255 or write.counter <= 0 {
-    return Err(error.failure("invalid operation id"))
-  }
-
-  if write.value.byte_len() > 4096 or write.predecessors.len() > 16 {
-    return Err(error.failure("write limit exceeded"))
-  }
-
-  for existing in doc.writes {
-    if existing.actor == write.actor and existing.counter == write.counter {
-      return Ok(doc) when existing == write
-      return Err(error.failure("duplicate operation id"))
-    }
-  }
-
-  return Err(error.failure("document limit exceeded")) when doc.writes.len() >= 256
-  var seen: List[Id] = []
-  for predecessor in write.predecessors {
-    if predecessor.actor < 0 or predecessor.actor > 255 {
-      return Err(error.failure("invalid predecessor"))
-    }
-
-    if predecessor.counter <= 0 or predecessor.counter >= write.counter {
-      return Err(error.failure("invalid predecessor"))
-    }
-
-    return Err(error.failure("duplicate predecessor")) when predecessor in seen
-    var found = false
-    for existing in doc.writes {
-      if existing.actor == predecessor.actor and existing.counter == predecessor.counter {
-        found = true
-      }
-    }
-
-    return Err(error.failure("missing predecessor")) unless found
-    seen = seen + [predecessor]
-  }
-
-  Ok({writes: doc.writes + [write]})
+  apply_all(doc, [write])
 }
 
 ## Return writes not overwritten by another write.
@@ -108,99 +134,100 @@ export pure empty_list() -> ListDocument {
   {inserts: []}
 }
 
+pure check_insert(insert: ListInsert, known: Map[Int, Int]) -> Result[Unit, Error] {
+  return Err(error.failure("invalid list operation id")) unless valid_id(insert.actor, insert.counter)
+  return Err(error.failure("list write limit exceeded")) when insert.value.byte_len() > MAX_VALUE_BYTES
+  if let parent = insert.after {
+    let {actor, counter} = parent
+    return Err(error.failure("invalid list parent")) unless valid_id(actor, counter)
+    return Err(error.failure("invalid list parent")) when counter >= insert.counter
+    return Err(error.failure("missing list parent")) when rank(actor, counter) not in known
+  }
+
+  Ok(())
+}
+
+## Add scalar string insertions in order. The given list is checked first,
+## because a caller may have built it without `list_apply`: element identities
+## must be valid and unique, and every element must follow its parent.
+export pure list_apply_all(doc: ListDocument, inserts: List[ListInsert]) -> Result[ListDocument, Error] {
+  return Err(error.failure("list limit exceeded")) when doc.inserts.len() > MAX_ENTRIES
+  var known: Map[Int, Int] = {}
+  for insert in doc.inserts {
+    check_insert(insert, known)
+    let id = rank(insert.actor, insert.counter)
+    return Err(error.failure("duplicate list operation id")) when id in known
+    known[id] = known.len()
+  }
+
+  var next = doc.inserts
+  for insert in inserts {
+    check_insert(insert, known)
+    let id = rank(insert.actor, insert.counter)
+    if let Ok(position) = known.get(id) {
+      return Err(error.failure("duplicate list operation id")) when next[position] != insert
+    } else {
+      return Err(error.failure("list limit exceeded")) when next.len() >= MAX_ENTRIES
+      known[id] = next.len()
+      next += [insert]
+    }
+  }
+
+  Ok({inserts: next})
+}
+
 ## Add one scalar string insertion, rejecting conflicting operation
 ## identities, invalid parent references and bounded-limit excess.
 export pure list_apply(doc: ListDocument, insert: ListInsert) -> Result[ListDocument, Error] {
-  if insert.actor < 0 or insert.actor > 255 or insert.counter <= 0 {
-    return Err(error.failure("invalid list operation id"))
-  }
-
-  if insert.value.byte_len() > 4096 {
-    return Err(error.failure("list write limit exceeded"))
-  }
-
-  if insert.after != null {
-    let anchor = insert.after
-    if anchor.actor < 0 or anchor.actor > 255 or anchor.counter <= 0 {
-      return Err(error.failure("invalid list parent"))
-    }
-
-    return Err(error.failure("invalid list parent")) when anchor.counter >= insert.counter
-    var found = false
-    for existing in doc.inserts {
-      if existing.actor == anchor.actor and existing.counter == anchor.counter {
-        found = true
-      }
-    }
-
-    return Err(error.failure("missing list parent")) unless found
-  }
-
-  for existing in doc.inserts {
-    if existing.actor == insert.actor and existing.counter == insert.counter {
-      return Ok(doc) when existing == insert
-      return Err(error.failure("duplicate list operation id"))
-    }
-  }
-
-  return Err(error.failure("list limit exceeded")) when doc.inserts.len() >= 256
-  Ok({inserts: doc.inserts + [insert]})
-}
-
-pure list_precedes(a: ListInsert, b: ListInsert) -> Bool {
-  return true when a.counter > b.counter
-  return true when a.counter == b.counter and a.actor > b.actor
-  false
-}
-
-pure insert_descending(items: List[ListInsert], item: ListInsert) -> List[ListInsert] {
-  var placed = false
-  let out: List[ListInsert] = collect {
-    for existing in items {
-      if ! placed and list_precedes(item, existing) {
-        yield item
-        placed = true
-      }
-
-      yield existing
-    }
-
-    yield item unless placed
-  }
-  out
-}
-
-pure list_children(doc: ListDocument, parent: Id?) -> List[ListInsert] {
-  var out: List[ListInsert] = []
-  for item in doc.inserts {
-    if parent == null {
-      if item.after == null {
-        out = insert_descending(out, item)
-      }
-    } else {
-      let wanted = parent
-      if item.after != null {
-        let after = item.after
-        if after.actor == wanted.actor and after.counter == wanted.counter {
-          out = insert_descending(out, item)
-        }
-      }
-    }
-  }
-
-  out
+  list_apply_all(doc, [insert])
 }
 
 ## Return inserts in Automerge document order: siblings sharing one parent
 ## are ordered by descending operation id (counter, then actor), depth-first.
+## Elements with an invalid or repeated identity, or without a valid parent,
+## are left out; `list_apply_all` reports them.
 export pure list_order(doc: ListDocument) -> List[ListInsert] {
-  var stack = list_children(doc, null)
+  # Parents have smaller ids than their children. Taking elements in ascending
+  # order meets every parent first and leaves the newest child at the head of
+  # its sibling chain.
+  let items = doc.inserts |> where valid_id(.actor, .counter) |> sort-by rank(.actor, .counter)
+  let count = items.len()
+  # Entry 0 stands for the list head and element i is entry i + 1.
+  var parents = [0 for _ in range(count + 1)]
+  var children = [0 for _ in range(count + 1)]
+  var siblings = [0 for _ in range(count + 1)]
+  var known: Map[Int, Int] = {}
+  for i in range(count) {
+    let item = items[i]
+    let id = rank(item.actor, item.counter)
+    continue when id in known
+    var parent = 0
+    if let after = item.after {
+      continue unless valid_id(after.actor, after.counter)
+      parent = known.get(rank(after.actor, after.counter)) ?? 0
+      continue when parent == 0
+    }
+
+    let entry = i + 1
+    known[id] = entry
+    parents[entry] = parent
+    siblings[entry] = children[parent]
+    children[parent] = entry
+  }
+
+  var entry = children[0]
   let ordered: List[ListInsert] = collect {
-    while ! stack.is_empty() {
-      let item = stack[0]
-      yield item
-      let children = list_children(doc, Id(actor: item.actor, counter: item.counter))
-      stack = children + stack[1..]
+    while entry != 0 {
+      yield items[entry - 1]
+      if children[entry] != 0 {
+        entry = children[entry]
+      } else {
+        while entry != 0 and siblings[entry] == 0 {
+          entry = parents[entry]
+        }
+
+        entry = siblings[entry]
+      }
     }
   }
   ordered
