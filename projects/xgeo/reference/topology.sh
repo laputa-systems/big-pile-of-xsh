@@ -20,3 +20,9 @@ for name in hierarchy; do
     cmp "$out/$name.expected" "$out/$name.actual"
     echo "$name: $(wc -l < "$out/$name.actual") rows identical to H3"
 done
+
+"${CC:-cc}" $static -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O3 -I"$h3/src/h3lib/include" \
+    reference/boundary.c "$h3/lib/libh3.a" -lm -o "$out/boundary"
+"$out/boundary" generate > "$out/boundary.queries"
+xsh reference/boundary.xsh check "$out/boundary.queries" > "$out/boundary.actual"
+"$out/boundary" "$out/boundary.queries" < "$out/boundary.actual"

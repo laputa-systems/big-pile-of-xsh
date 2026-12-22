@@ -26,7 +26,7 @@ The rolling divisor removed 51,009 power calculations per corpus. On a busy M5 M
 
 `geo.great_circle_distance_rads`, `_km` and `_m` implement the haversine formula with the same clamping and WGS84 authalic Earth radius (`6371.007180918475` km) as H3. `cell.lat_lng_to_cell(g, resolution)` supports resolutions 0 through 15: it chooses the closest of the 20 icosahedron face centers, projects into face hex2d coordinates scaled by the square root of seven per resolution (rotated for odd resolutions), rounds to IJK, walks up the aperture-7 hierarchy to the base cell lattice, and looks up the base cell and its rotation. Pentagons use H3's rotation that skips the deleted subsequence and its clockwise-offset faces. `CellError.UnsupportedResolution` rejects resolutions below 0 or above 15; `CellError.InvalidLatLng` rejects nonfinite coordinates. `cell.cell_to_lat_lng` accepts a valid ID at any resolution: it walks the digits down from the base cell's home face and IJK position, corrects overage onto the adjacent face (with the pentagon leading-digit rules), and projects back to latitude and longitude. Invalid IDs return `CellError.Invalid`.
 
-Not implemented: `cellToBoundary`, vertices, neighborhoods and distances between cells, polygon coverage, and batch interfaces. A million-point geometry workload remains unmeasured.
+Not implemented: vertex indexes, neighborhoods and distances between cells, polygon coverage, and batch interfaces. A million-point geometry workload remains unmeasured.
 
 The geometry tables in `src/cell.xsh` are derived data from the pinned H3 source: face centers and class-II axis azimuths from `faceijk.c`, the face-IJK-to-base-cell table with its rotation counts from `baseCells.c`, the pentagon clockwise-offset faces and the base-cell home face-IJK positions (as encoded indices rather than expected coordinates) from `baseCells.c`, and the face-neighbor translations and rotations from `faceijk.c`. The table extraction is a one-time transcription checked by the corpus below; no generator ships. The algorithms follow `faceijk.c`, `h3Index.c`, `coordijk.h`, `vec3d.h`, `latLng.c` and `constants.h`, whose hashes are recorded in `reference.lock.json`. No H3 source or expected center table is in the production path.
 
@@ -85,6 +85,10 @@ xsh reference/resolutions.xsh centers "$TMPDIR/cells" > "$TMPDIR/centers"
 
 The native run took 5.6 s of CPU for the 27,152 encodes and 4.4 s for the 39,409 centers on a loaded 32-thread host (about 4,900 and 9,000 conversions per second including startup), with 28 MB and 33 MB peak RSS. Decoding is unchanged by the extension. Five interleaved base/new pairs of the 103,168-ID decode workload (`reference/inspect.xsh` with `cell.xsh` at `b838496` against this change, load average 2.2 to 2.4, outputs identical to the C reference) measured median CPU of 0.97 s and 0.99 s, with pair ratios of 1.04, 0.98, 0.97, 0.99 and 0.99, so no change beyond noise. Median peak RSS rose from 36.1 to 37.8 MB for the larger module, and the 3,968-ID run from 25.8 to 27.0 MB at 0.04 s of CPU either way. The existing resolution-0 comparisons (225 and 65,160 points, 122 centers, 3,968 decode IDs) still match unchanged, and the base-cell center worst difference fell from 4.4e-16 rad to 0 after the vector normalization copied H3's reciprocal multiply.
 
+### The reference libm
+
+Points on a cell edge follow the last bit of `acos` and `atan`, so the reference has to use the same libm as the runtime. The Linux XSH release links a musl libm. Against H3 built with `musl-gcc` 1.2.4 on an x86_64 Ubuntu host, all 27,152 comparisons and both resolution-0 corpora match. Against the same source built with glibc 2.39, 27,136 match. The other 16 are points on icosahedron edges, 5 at resolution 0, 4 each at 4 and 6, and 3 at 8, where the glibc build picks the neighbouring cell. `dev/oracle` therefore builds H3 with `musl-gcc` on Linux, and nothing is excused.
+
 ## Hierarchy
 
 `src/hierarchy.xsh` implements `cellToParent`, `cellToChildren`, `cellToChildrenSize`, `cellToCenterChild`, `cellToChildPos` and `childPosToCell`. With the built H3 directory as `$h3`, run from this lane:
@@ -105,9 +109,17 @@ It compiles `reference/hierarchy.c` against H3, writes a query file, answers it 
 
 The native side took 18 s of CPU and 155 MB peak RSS for the whole file on a shared 4-core VM; it includes printing 70 MB and holding one list of 823,543 cells. H3 took 0.8 s. The goldens in `tests/hierarchy_test.xsh` are copied from the H3 output of this run.
 
-### The reference libm
+## Cell boundaries
 
-Points on a cell edge follow the last bit of `acos` and `atan`, so the reference has to use the same libm as the runtime. The Linux XSH release links a musl libm. Against H3 built with `musl-gcc` 1.2.4 on an x86_64 Ubuntu host, all 27,152 comparisons and both resolution-0 corpora match. Against the same source built with glibc 2.39, 27,136 match. The other 16 are points on icosahedron edges, 5 at resolution 0, 4 each at 4 and 6, and 3 at 8, where the glibc build picks the neighbouring cell. `dev/oracle` therefore builds H3 with `musl-gcc` on Linux, and nothing is excused.
+`cell.cell_to_boundary` implements `cellToBoundary`: the vertices in radians, counterclockwise, in H3's order, with the extra vertex H3 inserts where a side of an odd-resolution cell crosses an icosahedron edge. `reference/topology.sh` also runs this comparison. `reference/boundary.c` chooses the cells and then reads the native rows. It requires H3's cell order, vertex count and vertex order, each vertex within 1e-12 rad, and `invalid` exactly where `isValidCell` is false.
+
+On x86_64 Linux with `fefd5975` and a `musl-gcc` H3, 82,076 rows passed: 295 invalid IDs and 502,218 vertices, every one with the same latitude and longitude bits as H3. The cells are all 48,008 at resolutions 0 through 3, every descendant two levels below each pentagon at resolutions 2 through 13, the cells at all 16 resolutions around 720 seeded points on the 30 icosahedron edges, nine points at the poles and the antimeridian, 1,000 seeded random points, and 500 random cells with one bit flipped. By vertex count: 483 with 5, 71,626 with 6, 7,769 with 7, 1,683 with 8 and 220 with 10. H3 produced no 9.
+
+**Tolerance.** On this host the difference is zero, so the tolerance only matters where the XSH runtime and the H3 build use different math libraries. 1e-12 rad is 6.4 micrometers. H3 itself places a corner shared by two neighboring cells up to 1.2e-15 rad apart, and the shortest side in the corpus is 2.5e-8 rad. 1e-12 leaves room for library rounding and is still 24,000 times smaller than any side. Distance is measured between points, not between longitudes, so the poles and the antimeridian need no exception.
+
+**Negative controls.** Setting the almost-equal threshold to zero gives cell `870800011ffffff` 8 vertices where H3 has 7. Changing the one-third grid scale in its eleventh digit moves a vertex of `86080008fffffff` by 1.4e-11 rad. The checker rejects both. Removing H3's other guard, which skips a crossing when the previous vertex lies on a face edge, changes nothing in this corpus because the almost-equal test catches the same cells.
+
+The native side took 30 s of CPU and 54 MB peak RSS on a shared 4-core VM, about 2,800 cells per second.
 
 ## Runtime benchmark
 
