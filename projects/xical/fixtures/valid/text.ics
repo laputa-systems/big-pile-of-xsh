@@ -1,0 +1,15 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//xical//synthetic\, with\; care//EN
+BEGIN:VEVENT
+UID:text\,1\;a\\b
+DTSTAMP:20240101T000000Z
+DTSTART:20240101T000000Z
+SUMMARY:Comma\, semicolon\; backslash\\ done
+DESCRIPTION:First line\nSecond line\NThird\\nstill third
+LOCATION:Zürich\, 東京 🎉
+COMMENT:	tab	inside and trailing space 
+COMMENT:colon: "quoted" = 100% ^n
+SUMMARY-NOTE:unregistered name\, kept
+END:VEVENT
+END:VCALENDAR

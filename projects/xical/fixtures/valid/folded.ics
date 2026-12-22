@@ -1,0 +1,20 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PROD
+ ID:-//xical//syn
+	thetic//EN
+BEGIN:VEVENT
+UID:folded-1
+DTSTAMP:20240101T000000Z
+DTSTART;TZ
+ ID="Fold
+  ed":20240101
+ T090000
+SUMMARY:caf�
+ � naï
+	ve
+DESCRIPTION:long value without breaks long value without breaks long value without breaks long value without breaks long value without breaks long value without breaks long value without breaks long value without breaks long value without breaks 
+X-WIDE:東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京東京
+X-SOLID:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+END:VEVENT
+END:VCALENDAR
