@@ -19,9 +19,9 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-3 | No float pack / float→bits primitive (`unpack_float` only) | xarrow, xgrpc, xwasm | missing primitive | high | [XSH #932](https://github.com/laputa-systems/xsh/pull/932) | consumed in `867789772` |
 | FB-4 | `UInt` exists. Full unsigned 64-bit wire range exceeds the `Int` result of `parse_uint` | xarrow, xgrpc, xwasm | semantic limitation | medium | — | recorded, unfiled |
 | FB-5 | `Bytes` not indexable/mutable; `byte_at` → `Int?` | xarrow, xpg, xwasm | missing primitive | medium | [XSH #944](https://github.com/laputa-systems/xsh/pull/944) | concat copies consumed in `763c36a8`, mutable storage still open. Slices share storage. xwasm now stores in constant time on a map of eight-byte cells; its [measurements](../projects/xwasm/FEEDBACK.md) say what a byte buffer would have to beat |
-| FB-6 | [A send that times out says how much it sent only in the text of its message](../projects/xnats/FEEDBACK.md). A documented count, as a field of the timeout or a write-once method, would make resumable writes safe. Waiting on several sockets at once is still missing too | xnats | missing primitive | high | — | open on `fefd5975`. xnats resumes partial sends by reading that text and closes the connection when it does not match |
-| FB-7 | [Internal HTTP/2 client negotiation lacks public streams, trailers and server support](../projects/xgrpc/FEEDBACK.md) | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
-| FB-8 | No SCRAM/PBKDF2/TLS-client primitive (`tls_accept` is server-only) | xpg | missing primitive | high | — | recorded, unfiled |
+| FB-6 | [A send that times out says how much it sent only in the text of its message](../projects/xnats/FEEDBACK.md). A documented count, as a field of the timeout or a write-once method, would make resumable writes safe. Waiting on several sockets at once is still missing too: 256 idle connections cost the poll loop 512 ms of CPU per second, against 1.1 ms for nats-server | xnats | missing primitive | high | — | open on `fefd5975`. xnats resumes partial sends by reading that text and closes the connection when it does not match |
+| FB-7 | [Internal HTTP/2 client negotiation lacks public streams, trailers and server support](../projects/xgrpc/FEEDBACK.md). The linked client can already speak cleartext HTTP/2; response trailers and a protocol choice per request would allow a unary gRPC client | xgrpc | missing primitive | blocker for xgrpc L2 | — | recorded, unfiled |
+| FB-8 | Two calls are missing for PostgreSQL logins: PBKDF2 with HMAC-SHA-256, and upgrading a connected socket to TLS as a client (`tls_accept` is server-only). HMAC, constant-time comparison and secure random bytes exist | xpg | missing primitive | high | — | recorded, unfiled |
 | FB-9 | [Result arm loses the index type during lowering](../projects/xwasm/FEEDBACK.md#f7--result-arm-loses-the-index-type-during-lowering) | xwasm | bug | high | [XSH #930](https://github.com/laputa-systems/xsh/pull/930) | consumed in `7c95adff2` |
 | FB-10 | Explicit call plus implicit invocation of main, top level runs once | xnats | usage | closed | — | withdrawn after control run |
 | FB-11 | Qualified enum pattern with two bindings | xgrpc, xwasm | tooling | medium | [XSH #931](https://github.com/laputa-systems/xsh/pull/931) | consumed in `7c95adff2` |
@@ -53,6 +53,48 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-37 | `m.get(key)`, even with its result dropped, makes the next `m[key] += [x]` copy the list, so grouping items by key takes quadratic time. `key not in m` does not. 8,000 items cost 2,295 M instructions against 59 M ([F-10](../projects/xgrpc/FEEDBACK.md)) | xgrpc | performance | high | — | open on `fefd5975` |
 | FB-38 | Returning an error value inside the `if let` that matched one of its variants fails `xsht check` with `compact.indexed-build`, reported at line 1 ([entry 11](../projects/xpg/FEEDBACK.md)) | xpg | bug | medium | — | open on `fefd5975` |
 | FB-39 | No call reads or keeps the sign and payload bits of a NaN; `pack_float` writes one canonical NaN, so a Protobuf message with another NaN changes when it is written back ([F-11](../projects/xgrpc/FEEDBACK.md)) | xgrpc | missing API | low | — | open on `fefd5975` |
+| FB-40 | Returning a record, or assigning it to a variable, walks every entry of the maps in it, about 43 instructions each; passing it costs a constant ([reproduction](#walking-the-maps-of-a-returned-record)) | xcrdt | performance | high | — | open on `fefd5975` and on XSH `61527fea` |
+| FB-41 | A small `pure` call costs 1,309 instructions from `Int` to `Int` and about 8,900 when it takes or returns `Float` or reads a `const` list, against 2,300 to 3,100 inline ([F-04](../projects/xgeo/FEEDBACK.md)); refines FB-20 | xgeo | performance | medium | XSH-558 | open on `fefd5975`; 6,500 and 7,100 on XSH `61527fea` |
+| FB-42 | `n in [4, 14, 24]` builds the list on every evaluation; a `const` list costs a quarter ([F-05](../projects/xgeo/FEEDBACK.md)) | xgeo | performance | low | — | open on `fefd5975` |
+| FB-43 | An `if` or `??` value inside `collect` costs twice the same choice written as statements ([entry 9](../projects/xarrow/FEEDBACK.md)) | xarrow | performance | medium | — | open on `fefd5975` |
+| FB-44 | `.Variant` in a stream block that names its parameter is refused as a stream item; the bare variant works ([reproduction](#a-variant-in-a-block-with-a-parameter)) | xcrdt | diagnostics | low | — | open on `fefd5975` |
+| FB-45 | `==` does not give a list literal the element type of its other operand, so `names == ["a", null]` is a type error for `List[Str?]` ([entry 10](../projects/xarrow/FEEDBACK.md), [entry 13](../projects/xpg/FEEDBACK.md)); related to FB-26 | xarrow, xpg | inference | low | — | open on `fefd5975` |
+| FB-46 | A `par-map` worker that uses a captured open socket is told the socket is closed ([entry 12](../projects/xpg/FEEDBACK.md)) | xpg | diagnostics | medium | — | open on `fefd5975` |
+| FB-47 | Four more misleading or inconsistent messages: `?` on a call without a Result passes in `let` and fails in `yield`, `cli main stream` ([entries 11 and 12](../projects/xarrow/FEEDBACK.md)), the two field shorthands ([XNATS-9](../projects/xnats/FEEDBACK.md)), and a local module named like a standard one ([F-06](../projects/xgeo/FEEDBACK.md)) | xarrow, xnats, xgeo | diagnostics | low | — | open on `fefd5975` |
+
+### Walking the maps of a returned record
+
+```xsh
+type State = {entries: Map[Int, Int], count: Int}
+pure same(s: State) -> State { s }
+
+cli main(entries: Int, count: Int) {
+  let state = State(entries: {[i]: i for i in range(entries)}, count: 0)
+  var total = 0
+  for _ in range(count) {
+    let next = same(state)
+    total += next.count
+  }
+  print $total
+}
+```
+
+Each iteration costs about 60,000 instructions with 1,000 entries and 449,000
+with 10,000 (callgrind, `fefd5975`, x86_64). A loop that updates a large state
+one step at a time is quadratic for that reason alone.
+
+### A variant in a block with a parameter
+
+```xsh
+enum Kind { Plain, Fancy }
+type Entry = {kind: Kind}
+let entries = [Entry(kind: .Plain)]
+assert entries[0].kind == .Plain
+assert entries |> all { |entry| entry.kind == .Plain }
+```
+
+The last line fails with `check.stream-item`: this block names its parameter;
+write `entry` instead of `.`.
 
 ## Release comparison on Linux arm64 musl
 
