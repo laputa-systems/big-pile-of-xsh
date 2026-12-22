@@ -357,6 +357,50 @@ test register_predecessors_require_causal_history { |ctx|
   assert change.import_unordered(change.empty(), [uncovered, @branches]) is Err(_)
 }
 
+# Automerge 3.6.0 takes most of these but cannot reload its document afterwards.
+# reference/list_check.cjs records what it does with each kind.
+test reject_other_spellings_of_columns { |ctx|
+  let first = (ctx.core_dir / p"fixtures/changes/single_first.bin").read_bytes()? |> body_of(_)?
+  let header = first.find(b"\x06\x15\x034\x01") ?? -1
+  let data = first.find(b"\x7f\x01x\x01\x7f\x01") ?? -1
+  assert header > 0 and data == header + 13
+  assert first[first.len() - 2..] == b"\x7f\0"
+  let before = first[..header]
+  let columns = first[data..]
+  # The columns are key, insert flags, action, value metadata, value, predecessor count.
+  let same = bytes.concat([before, b"\x06\x15\x034\x01B\x02V\x02W\x05p\x02", columns])
+  assert same == first
+  let rest = columns[..columns.len() - 2]
+  let spellings: Map[List[Bytes]] = {
+    "count as a run of one": [b"\x06\x15\x034\x01B\x02V\x02W\x05p\x02", rest, b"\x01\0"],
+    "null run of none": [b"\x06\x15\x034\x01B\x02V\x02W\x05p\x04", rest, b"\x7f\0\0\0"],
+    "key as a run of one": [b"\x06\x15\x034\x01B\x02V\x02W\x05p\x02", b"\x01", columns[1..]],
+    "empty flag run": [b"\x06\x15\x034\x02B\x02V\x02W\x05p\x02", columns[..4], b"\0", columns[4..]],
+    "empty predecessor counters": [b"\x07\x15\x034\x01B\x02V\x02W\x05p\x02s\0", columns],
+    "empty predecessor columns": [b"\x08\x15\x034\x01B\x02V\x02W\x05p\x02q\0s\0", columns],
+    "empty element column": [b"\x07\x11\0\x15\x034\x01B\x02V\x02W\x05p\x02", columns],
+    "null element column": [b"\x07\x11\x02\x15\x034\x01B\x02V\x02W\x05p\x02\0\x01", columns],
+    "mark expansion of false": [b"\x07\x15\x034\x01B\x02V\x02W\x05p\x02\x94\x01\x01", columns, b"\x01"],
+  }
+  for {key: name, value: parts} in spellings {
+    assert change.decode(rechunk(bytes.concat([before, @parts]))?) is Err(_), name
+  }
+}
+
+test reject_other_spellings_of_actors_and_predecessors { |ctx|
+  let body = (ctx.core_dir / p"fixtures/changes/resolved.bin").read_bytes()? |> body_of(_)?
+  let actors = body.find(b"\x02\x01\x01\x01\x02\x08") ?? -1
+  let predecessors = body.find(b"~\x01\x02~\x02\0") ?? -1
+  assert actors > 0 and predecessors == body.len() - 6
+  let swapped = replace_range(body, predecessors, 3, b"~\x02\x01")?
+  assert change.decode(rechunk(swapped)?) is Err(_)
+  # Both the table and the references to it reversed: the same predecessors in the same order.
+  assert change.decode(rechunk(replace_range(swapped, actors, 5, b"\x02\x01\x02\x01\x01")?)?) is Err(_)
+  for table in [b"\x03\x01\x01\x01\x02\x01\x02", b"\x03\x01\x01\x01\x02\x01\x03", b"\x03\x01\x01\x01\x02\x01\t"] {
+    assert change.decode(rechunk(replace_range(body, actors, 5, table)?)?) is Err(_)
+  }
+}
+
 test import_list_creation_and_concurrent_inserts { |ctx|
   let create = (ctx.core_dir / p"fixtures/changes/list_create.bin").read_bytes()?
   let left = (ctx.core_dir / p"fixtures/changes/list_left.bin").read_bytes()?
