@@ -354,3 +354,39 @@ test a_message_header_may_arrive_in_two_parts { |ctx|
 
   let _ = seen(backend)?
 }
+
+test a_result_needs_its_description_and_its_completion { |ctx|
+  let done = message("C", b"SELECT 1\0")?
+  let backend = replay(
+    ctx,
+    [
+      step("Q", [described(0)?, row(b"1")?, ready()?]),
+      step("Q", [described(0)?, ready()?]),
+      step("Q", [described(0)?, row(b"1")?, done, described(0)?, ready()?]),
+      step("Q", [described(0)?, row(b"1")?, described(0)?, row(b"2")?, done, ready()?]),
+      step("Q", [described(0)?, row(b"1")?, message("I")?, ready()?]),
+      step("Q", [message("D", b"\0\0")?, done, ready()?]),
+      step("Q", [ready()?]),
+      step("Q", [message("I")?, ready()?]),
+      step("Q", [message("C", b"BEGIN\0")?, described(0)?, done, ready()?]),
+      simple("3")?,
+    ],
+  )?
+  let conn = backend.conn
+  for expected in [
+    "missing CommandComplete",
+    "missing CommandComplete",
+    "missing CommandComplete",
+    "missing CommandComplete",
+    "missing CommandComplete",
+    "DataRow without RowDescription",
+    "missing CommandComplete",
+  ] {
+    protocol_error(pg.query_all(conn, "SELECT"), expected)
+  }
+
+  assert pg.query_all(conn, "")?.results == []
+  assert [r.command_tag for r in pg.query_all(conn, "BEGIN; SELECT")?.results] == ["BEGIN", "SELECT 1"]
+  assert pg.query(conn, "SELECT")?.result.rows[0][0] == "3"
+  let _ = seen(backend)?
+}

@@ -840,7 +840,8 @@ export type BatchOutcome = {conn: PgConn, results: List[QueryResult]}
 
 ## Run one simple-query message. Empty input returns no results.
 ## A server error discards earlier results and drains through ReadyForQuery.
-## So does a reply over `max_reply` bytes in all, at most MAX_REPLY.
+## So does a reply over `max_reply` bytes in all, at most MAX_REPLY. Rows
+## without a description before or a CommandComplete after them are refused.
 export proc query_all(
   conn: PgConn,
   sql: Str,
@@ -848,13 +849,22 @@ export proc query_all(
   cancel_after: Duration? = null,
 ) -> Result[BatchOutcome, PgError] {
   let done = exchange(conn, [query_message(sql)?], false, max_reply:, cancel_after:)?
+  # True between RowDescription and CommandComplete.
+  var described = false
+  # True after the end of a statement, or of an empty input.
+  var ended = false
   var columns: List[Column] = []
   var rows: List[Row] = []
   var results: List[QueryResult] = []
   for msg in done.messages {
     match msg.kind {
-      "T" => columns = parse_row_description(msg.body)?
+      "T" => {
+        fail .Protocol("missing CommandComplete") when described
+        columns = parse_row_description(msg.body)?
+        described = true
+      }
       "D" => {
+        fail .Protocol("DataRow without RowDescription") unless described
         let row = parse_data_row(msg.body, columns.len())?
         rows += [row]
       }
@@ -863,11 +873,15 @@ export proc query_all(
         results += [{command_tag: tag_parsed.value, columns: columns, rows: rows}]
         columns = []
         rows = []
+        described = false
+        ended = true
       }
-      "I" => {}
+      "I" => ended = true
       else => fail .Protocol(f"unexpected message {msg.kind} during query")
     }
   }
+
+  fail .Protocol("missing CommandComplete") when described or ! ended
 
   Ok({conn: done.conn, results: results})
 }

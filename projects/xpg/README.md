@@ -183,6 +183,10 @@ An error leaves the connection in step with the server or closes it.
   also through an older `PgConn` record. This includes a single backend
   message over 16 MiB.
 - After any other `Server` error and after every `Protocol` error it is usable.
+  A `Protocol` error of `connect` returns no connection.
+
+`connect` refuses a user or database name that holds a NUL. `query` and `query_all`
+refuse rows that the server did not describe or did not complete.
 
 The client sends and expects UTF-8, so do not change `client_encoding`.
 `COPY` is refused with a `Protocol` error, but the server has then already
