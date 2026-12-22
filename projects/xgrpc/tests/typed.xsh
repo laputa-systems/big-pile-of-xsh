@@ -66,8 +66,8 @@ test goldens_from_go { |ctx|
     }
   }
 
-  assert accepted == 47
-  assert rejected == 4
+  assert accepted == 75
+  assert rejected == 5
 }
 
 test services_and_streaming_flags { |ctx|
@@ -244,8 +244,26 @@ test every_truncation_is_an_error_or_a_message { |ctx|
 test rejected_descriptor_sets {
   assert schema.load(bytes.zero(schema.MAX_SET_BYTES + 1)?) is Err(schema.SchemaError.TooLarge {..})
   assert schema.load(raw([10])) is Err(schema.SchemaError.Malformed {..})
-  let editions = file_set([sub(12, [bytes.from_text("editions")]), integer(14, 1000)])
-  assert schema.load(editions) is Err(schema.SchemaError.Unsupported {..})
+  let editions = sub(12, [b"editions"])
+  assert schema.load(file_set([editions, integer(14, 1000)])) is Ok(_)
+  # Editions 2024 and 2026, no edition number, a number without the syntax, and another syntax.
+  for parts in [
+    [editions, integer(14, 1001)],
+    [editions, integer(14, 1002)],
+    [editions],
+    [integer(14, 1000)],
+    [sub(12, [b"proto4"])],
+  ] {
+    assert schema.load(file_set(parts)) is Err(schema.SchemaError.Unsupported {..})
+  }
+
+  # Features without an edition, an unknown value, and required fields as the default.
+  assert schema.load(file_set([sub(8, [sub(50, [integer(2, 2)])])])) is Err(schema.SchemaError.Invalid {..})
+  for feature in [integer(1, 4), integer(2, 0), integer(3, 3), integer(5, 3), integer(1, 3)] {
+    let options = sub(8, [sub(50, [feature])])
+    assert schema.load(file_set([editions, integer(14, 1000), options])) is Err(schema.SchemaError.Invalid {..})
+  }
+
   let bad_fields = [
     # Number zero, a reserved number, label four, type nineteen.
     [field("a", 0, 1, 5, [])],

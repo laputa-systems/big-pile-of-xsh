@@ -8,6 +8,12 @@ filing. Classifications: bug / missing-primitive / language-design.
 
 ## F-01 — No public HTTP/2 transport for gRPC; only internal one-shot client paths (blocker for RPC transport)
 
+Checked again on 2026-12-22 at XSH `b91c6889`: the finding stands. PARITY.md has
+the current table, with line numbers, and says what a cleartext unary call would
+take and in which order XSH could expose it. Two things to add to the text below:
+the HTTP client crate can already speak cleartext HTTP/2 (`Protocol::Http2Only`),
+and XSH never selects it.
+
 Audited 2026-12-20 against the pinned XSH toolchain
 `release-7c95adff24bae1f83d050945f2c0d57d4fd6b5cb` (XSH commit
 `7c95adff24bae1f83d050945f2c0d57d4fd6b5cb`) and read-only current XSH
@@ -277,3 +283,12 @@ cannot write back what it read. Go keeps the bits, Python does not.
 
 - **Expected:** a bits accessor, or a packing mode that keeps the NaN.
 - **Classification:** missing primitive, low.
+
+## F-12 — `fail .Variant` as a bare match arm reports an unresolved name
+
+- **Repro:** `else => fail .Bad(n:),` as the last arm of `let x = match n { ... }`.
+- **Expected:** the diagnostic of FB-36, or better, the advice to add braces.
+- **Observed on `fefd5975`:** ``check.unresolved-name: unresolved name `fail` ``,
+  because the arm is read as the field `.Bad` of a name `fail`. With braces it
+  passes. This is another form of FB-36, not a new defect.
+- **Classification:** diagnostics, low.

@@ -31,6 +31,10 @@ export type VarintResult = {hi: Int, lo: Int, size: Int}
 ## One decoded field plus the bytes it consumed.
 export type DecodedField = {field: Field, size: Int}
 
+## A field number and wire type fit 32 bits, so five bytes hold every tag.
+## Longer ones are invalid even when the extra bytes add nothing.
+export const MAX_TAG_BYTES = 5
+
 ## Decode one varint from `data`, returning the unsigned 64-bit bit
 ## pattern as an (hi, lo) pair and the byte count consumed.
 export pure decode_varint(data: Bytes) -> Result[VarintResult, WireError] {
@@ -100,6 +104,7 @@ export pure decode_field(data: Bytes) -> Result[DecodedField, WireError] {
   let wire = tag.lo % 8
   fail .BadFieldNumber(number:) when number < 1 or number > 536870911
   fail .BadWireType(wire:) when wire != 0 and wire != 1 and wire != 2 and wire != 5
+  fail .TooLong() when tag.size > MAX_TAG_BYTES
   let head = tag.size
   var size = head
   var value: WireValue = Fixed32(0)
