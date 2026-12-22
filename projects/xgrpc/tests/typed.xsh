@@ -94,6 +94,21 @@ test closed_enum_numbers_become_unknown { |ctx|
   assert typed.with_field(pool, item, "colors", color) is Err(typed.TypedError.OutOfRange {..})
 }
 
+# The same class outside a map, from a proto2 enum E with the values 0 and 1.
+# typed_test.go compares it with Python as "closed enum number".
+test singular_closed_enum_numbers_become_unknown {
+  let values = [sub(2, [named("NIL"), integer(2, 0)]), sub(2, [named("ONE"), integer(2, 1)])]
+  let members = [field("e", 1, 1, 14, [sub(6, [b".E"])]), field("list", 2, 3, 14, [sub(6, [b".E"])])]
+  let pool = schema.load(file_set([sub(5, [named("E"), @values]), sub(4, [named("M"), @members])]))?
+  let shown = [
+    show.text(typed.decode(pool, "M", raw(data))?)
+    for data in [[8, 1], [8, 99], [8, 1, 8, 99], [8, 99, 8, 1], [16, 1, 16, 99, 16, 0]]
+  ]
+  assert shown == ["{1=e1;}", "{?0863}", "{1=e1;?0863}", "{1=e1;?0863}", "{2=[e1,e0];?1063}"]
+  let item = typed.decode(pool, "M", raw([8, 99, 8, 1]))?
+  assert typed.encode(pool, item)? == raw([8, 1, 8, 99])
+}
+
 test setter_clears_the_oneof_and_zero_values { |ctx|
   let pool = lane(ctx.core_dir)?
   var item = typed.empty(pool, PRESENCE)?
@@ -133,6 +148,49 @@ test hand_built_messages_are_checked { |ctx|
   assert typed.encode(pool, misplaced) is Err(typed.TypedError.TypeMismatch {..})
   let zero = typed.Message(PRESENCE, {[1]: .Scalar(.Number(0))}, [])
   assert typed.encode(pool, zero)? == b""
+}
+
+# An unsigned key has two forms. The setter keeps the decoded one, and an entry
+# in the other form, which could repeat a key on the wire, is refused.
+test unsigned_values_have_one_form {
+  let entry = sub(3, [named("P"), field("key", 1, 1, 13, []), field("value", 2, 1, 4, []), sub(7, [integer(7, 1)])])
+  let fields = [field("m", 1, 3, 11, [sub(6, [b".M.P"])]), field("e", 2, 1, 14, [sub(6, [b".E"])])]
+  let zero = sub(5, [named("E"), sub(2, [named("NIL"), integer(2, 0)])])
+  let pool = schema.load(file_set([zero, sub(4, [named("M"), entry, @fields])]))?
+  let item = typed.empty(pool, "M")?
+  let one = typed.Pair(.Number(1), .Scalar(.Number(4294967301)))
+  let start = typed.with_field(pool, item, "m", typed.dict([one]))?
+  let set = typed.with_field(pool, start, "e", .Scalar(.Number(0)))?
+  assert show.text(set) == "{1=<u0000000000000001:u0000000100000005>;2=e0;}"
+  assert typed.decode(pool, "M", typed.encode(pool, set)?)? == set
+  let other = typed.Pair(.Unsigned(0, 1), .Scalar(.Unsigned(0, 6)))
+  assert typed.with_field(pool, item, "m", typed.dict([one, other])) is Err(typed.TypedError.TypeMismatch {..})
+  assert typed.with_field(pool, item, "m", typed.dict([{...one, key: .Number(-1)}])) is Err(typed.TypedError.OutOfRange {..})
+  let built = typed.Message("M", {[1]: typed.dict([one])}, [])
+  assert typed.encode(pool, built) is Err(typed.TypedError.TypeMismatch {..})
+}
+
+test map_entries_count_as_a_level { |ctx|
+  let pool = lane(ctx.core_dir)?
+  let shape = typed.with_field(pool, typed.empty(pool, SHAPE)?, "name", .Scalar(.Text("a")))?
+  let entry = typed.Pair(.Text("k"), .Scalar(.EnumValue(1)))
+  let item = typed.with_field(pool, shape, "palette", typed.dict([entry]))?
+  let flat = {...typed.DEFAULT_LIMITS, max_depth: 0}
+  let data = typed.encode(pool, item, limits: {...flat, max_depth: 1})?
+  assert typed.decode(pool, SHAPE, data, limits: {...flat, max_depth: 1})? == item
+  assert typed.decode(pool, SHAPE, data, limits: flat) is Err(typed.TypedError.TooDeep {..})
+  assert typed.encode(pool, item, limits: flat) is Err(typed.TypedError.TooDeep {..})
+  assert typed.encode(pool, shape, limits: flat) is Ok(_)
+}
+
+# Occurrences are read together, but each must be valid by itself, also one
+# that a later oneof member replaces.
+test repeated_occurrences_are_checked_singly { |ctx|
+  let pool = lane(ctx.core_dir)?
+  assert typed.decode(pool, PRESENCE, raw([90, 1, 8, 90, 1, 1])) is Err(_)
+  assert typed.decode(pool, PRESENCE, raw([106, 1, 8, 96, 1])) is Err(_)
+  let item = typed.decode(pool, PRESENCE, raw([106, 2, 8, 1, 96, 1, 106, 2, 16, 2, 106, 2, 24, 3]))?
+  assert show.text(item) == "{13={2=2;?1803};}"
 }
 
 test required_fields_are_checked_both_ways { |ctx|
@@ -227,6 +285,26 @@ test rejected_descriptor_sets {
   var deep = sub(3, [named("M")])
   for _ in range(33) { deep = sub(3, [named("M"), deep]) }
   assert schema.load(file_set([sub(4, [named("M"), deep])])) is Err(schema.SchemaError.TooLarge {..})
+}
+
+# Each of these is also refused by Go protodesc, see TestTypedRejectedSchemas.
+test invalid_declarations {
+  let proto3 = sub(12, [b"proto3"])
+  let zero = sub(2, [named("NIL"), integer(2, 0)])
+  let bad = [
+    [proto3, sub(4, [named("M"), field("a", 1, 2, 5, [])])],
+    [sub(4, [named("M")]), sub(5, [named("M"), zero])],
+    [sub(4, [named("M")]), sub(5, [named("E"), sub(2, [named("M"), integer(2, 0)])])],
+    [proto3, sub(5, [named("E"), sub(2, [named("ONE"), integer(2, 1)]), zero])],
+    [sub(5, [named("E"), zero, sub(2, [named("NONE"), integer(2, 0)])])],
+    [sub(4, [named("M"), sub(8, [named("o")])])],
+  ]
+  for parts in bad {
+    assert schema.load(file_set(parts)) is Err(schema.SchemaError.Invalid {..})
+  }
+
+  let alias = [sub(5, [named("E"), zero, sub(2, [named("NONE"), integer(2, 0)]), sub(3, [integer(2, 1)])])]
+  assert schema.load(file_set(alias)) is Ok(_)
 }
 
 test message_set_types_are_refused {

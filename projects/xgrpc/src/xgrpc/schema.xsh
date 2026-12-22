@@ -38,7 +38,7 @@ export type MessageType = {
   message_set: Bool,
 }
 
-## One enum type. A closed enum comes from a proto2 file..
+## One enum type. A closed enum comes from a proto2 file.
 export type EnumType = {name: Str, closed: Bool, names: Map[Int, Str]}
 
 ## One RPC method with resolved message type names.
@@ -64,7 +64,8 @@ export type Pool = {
 ## The largest accepted descriptor set.
 export const MAX_SET_BYTES = 1048576
 
-type Types = {messages: List[MessageType], enums: List[EnumType]}
+# `names` has the full name of everything that is declared.
+type Types = {messages: List[MessageType], enums: List[EnumType], names: List[Str]}
 
 const MAX_TYPES = 4096
 const MAX_NESTING = 32
@@ -143,7 +144,11 @@ pure field_options_schema() -> message.Schema {
 }
 
 pure enum_schema() -> message.Schema {
-  message.Schema("EnumDescriptorProto", [text(1, "name"), child(2, "value")])
+  message.Schema("EnumDescriptorProto", [text(1, "name"), child(2, "value"), child(3, "options", repeated: false)])
+}
+
+pure enum_options_schema() -> message.Schema {
+  message.Schema("EnumOptions", [flag(2, "allow_alias")])
 }
 
 pure enum_value_schema() -> message.Schema {
@@ -268,6 +273,7 @@ pure load_field(data: Bytes, scope: Str, proto3: Bool, oneofs: Int) -> Result[Fi
 
   let label = int_of(raw, "label") ?? 0
   fail .Invalid(scope: path, detail: f"label {label}") unless label in [1, 2, 3]
+  fail .Invalid(scope: path, detail: "required in proto3") when label == 2 and proto3
   let type_number = int_of(raw, "type") ?? 0
   let kind = kind_of(type_number, path)?
   let is_typed = kind == .Nested or kind == .EnumKind
@@ -320,6 +326,10 @@ pure load_message(data: Bytes, scope: Str, proto3: Bool, depth: Int) -> Result[T
   }
 
   let oneofs: List[Oneof] = [Oneof(oneof_names[i], members[i]) for i in range(oneof_names.len())]
+  for oneof in oneofs {
+    fail .Invalid(scope: name, detail: f"oneof {oneof.name} without fields") when oneof.members.is_empty()
+  }
+
   var map_entry = false
   var message_set = false
   if let options = payload_of(raw, "options") {
@@ -329,29 +339,48 @@ pure load_message(data: Bytes, scope: Str, proto3: Bool, depth: Int) -> Result[T
   }
 
   var messages = [MessageType(name:, fields:, numbers:, oneofs:, map_entry:, message_set:)]
-  var enums: List[EnumType] = [load_enum(item, name, proto3)? for item in payloads(raw, "enum_type")]
+  var enums: List[EnumType] = []
+  var names = [name, @[f"{name}.{key}" for key in numbers.keys() + oneof_names]]
+  for item in payloads(raw, "enum_type") {
+    let inner = load_enum(item, name, proto3)?
+    enums += inner.enums
+    names += inner.names
+  }
+
   for item in payloads(raw, "nested_type") {
     let inner = load_message(item, name, proto3, depth + 1)?
     messages += inner.messages
     enums += inner.enums
+    names += inner.names
   }
 
-  Ok(Types(messages:, enums:))
+  Ok(Types(messages:, enums:, names:))
 }
 
-pure load_enum(data: Bytes, scope: Str, proto3: Bool) -> Result[EnumType, SchemaError] {
+pure load_enum(data: Bytes, scope: Str, proto3: Bool) -> Result[Types, SchemaError] {
   let raw = parse(enum_schema(), data)?
   let name = named(raw, scope)?
-  var names: Map[Int, Str] = {}
+  var allow_alias = false
+  if let options = payload_of(raw, "options") {
+    allow_alias = flag_of(parse(enum_options_schema(), options)?, "allow_alias") ?? false
+  }
+
+  var values: Map[Int, Str] = {}
+  # The names of values belong to the scope around the enum.
+  var names = [name]
   for item in payloads(raw, "value") {
     let value = parse(enum_value_schema(), item)?
     let number = int_of(value, "number") ?? 0
+    fail .Invalid(scope: name, detail: "first value is not zero") when proto3 and values.is_empty() and number != 0
+    fail .Invalid(scope: name, detail: f"alias of {number}") when number in values and ! allow_alias
     # An alias keeps the first name.
-    if names.get(number) is Err(_) { names[number] = named(value, "")? }
+    if number not in values { values[number] = named(value, "")? }
+
+    names += [named(value, scope)?]
   }
 
-  fail .Invalid(scope: name, detail: "enum without values") when names.is_empty()
-  Ok(EnumType(name:, closed: ! proto3, names:))
+  fail .Invalid(scope: name, detail: "enum without values") when values.is_empty()
+  Ok(Types(messages: [], enums: [EnumType(name:, closed: ! proto3, names: values)], names:))
 }
 
 pure load_service(data: Bytes, scope: Str) -> Result[Service, SchemaError] {
@@ -417,6 +446,7 @@ export pure load(data: Bytes) -> Result[Pool, SchemaError] {
   var messages: Map[MessageType] = {}
   var enums: Map[EnumType] = {}
   var services: Map[Service] = {}
+  var declared: Set[Str] = set.empty()
   for item in payloads(parse(set_schema(), data)?, "file") {
     let file = parse(file_schema(), item)?
     let path = named(file, "")?
@@ -427,26 +457,29 @@ export pure load(data: Bytes) -> Result[Pool, SchemaError] {
 
     let proto3 = syntax == "proto3"
     let package = text_of(file, "package")
-    var types = Types(messages: [], enums: [])
+    var names: List[Str] = []
     for body in payloads(file, "message_type") {
       let inner = load_message(body, package, proto3, 1)?
-      types = Types(messages: types.messages + inner.messages, enums: types.enums + inner.enums)
+      for entry in inner.messages { messages[entry.name] = entry }
+      for entry in inner.enums { enums[entry.name] = entry }
+      names += inner.names
     }
 
-    for entry in types.messages {
-      fail .Invalid(scope: path, detail: f"duplicate {entry.name}") when messages.get(entry.name) is Ok(_)
-      messages[entry.name] = entry
-    }
-
-    for entry in types.enums + [load_enum(body, package, proto3)? for body in payloads(file, "enum_type")] {
-      fail .Invalid(scope: path, detail: f"duplicate {entry.name}") when enums.get(entry.name) is Ok(_)
-      enums[entry.name] = entry
+    for body in payloads(file, "enum_type") {
+      let inner = load_enum(body, package, proto3)?
+      for entry in inner.enums { enums[entry.name] = entry }
+      names += inner.names
     }
 
     for body in payloads(file, "service") {
       let service = load_service(body, package)?
-      fail .Invalid(scope: path, detail: f"duplicate {service.name}") when services.get(service.name) is Ok(_)
       services[service.name] = service
+      names += [service.name, @[f"{service.name}.{method.name}" for method in service.methods]]
+    }
+
+    for name in names {
+      fail .Invalid(scope: path, detail: f"duplicate {name}") when name in declared
+      declared = declared.add(name)
     }
 
     fail .TooLarge(what: "type count") when messages.len() + enums.len() + services.len() > MAX_TYPES

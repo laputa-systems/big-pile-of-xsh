@@ -253,12 +253,18 @@ pure is_known_enum(pool: schema.Pool, field: schema.Field, value: message.Value)
   true
 }
 
-# Read one message body. `group` is the number of the enclosing group, or
-# zero when the body ends with the data. Fields merge into `start`.
+# Read the occurrences of one message in turn, merging their fields into
+# `start`. `group` is the number of the enclosing group, or zero when each
+# body ends with its data. The returned size is that of the last body.
+#
+# Every step takes time independent of what was read before. Singular
+# messages that occur again are therefore collected and read together, and
+# `lists` and `dicts` are tested with `in`: a `get` there makes the next
+# store copy the whole collection.
 pure read_body(
   pool: schema.Pool,
   start: Message,
-  data: Bytes,
+  bodies: List[Bytes],
   group: Int,
   depth: Int,
   limits: Limits,
@@ -269,105 +275,128 @@ pure read_body(
   var unknown = start.unknown
   var lists: Map[Int, List[Value]] = {}
   var dicts: Map[Int, Map[Pair]] = {}
+  var repeats: Map[Int, List[Bytes]] = {}
   var offset = 0
-  var is_open = group != 0
-  while offset < data.len() {
-    let rest = data.slice(offset, data.len() - offset)
-    let tag = read_tag(rest)?
-    if tag.wire == 4 {
-      fail .UnmatchedGroup(number: tag.number) when tag.number != group
-      offset += tag.size
-      is_open = false
-      break
-    }
+  for data in bodies {
+    offset = 0
+    var is_open = group != 0
+    while offset < data.len() {
+      let rest = data.slice(offset, data.len() - offset)
+      let tag = read_tag(rest)?
+      if tag.wire == 4 {
+        fail .UnmatchedGroup(number: tag.number) when tag.number != group
+        offset += tag.size
+        is_open = false
+        break
+      }
 
-    var payload = b""
-    var input: wire.WireValue = .Fixed32(0)
-    var size = tag.size
-    if tag.wire == 3 {
-      payload = rest.slice(tag.size, rest.len() - tag.size)
-    } else {
-      let next = lift(wire.decode_field(rest))?
-      input = next.field.wire
-      size = next.size
-      if let .Payload(body) = input { payload = body }
-    }
+      var payload = b""
+      var input: wire.WireValue = .Fixed32(0)
+      var size = tag.size
+      if tag.wire == 3 {
+        payload = rest.slice(tag.size, rest.len() - tag.size)
+      } else {
+        let next = lift(wire.decode_field(rest))?
+        input = next.field.wire
+        size = next.size
+        if let .Payload(body) = input { payload = body }
+      }
 
-    # A field whose wire type does not fit its declaration is unknown.
-    let declared = own.fields.get(tag.number)
-    var is_packed = false
-    var is_match = false
-    if let Ok(field) = declared {
-      let expected = wire_of(field)
-      is_packed = tag.wire == 2 and expected != 2 and expected != 3 and field.desc.repeated
-      is_match = is_packed or tag.wire == expected
-    }
+      # A field whose wire type does not fit its declaration is unknown.
+      let declared = own.fields.get(tag.number)
+      var is_packed = false
+      var is_match = false
+      if let Ok(field) = declared {
+        let expected = wire_of(field)
+        is_packed = tag.wire == 2 and expected != 2 and expected != 3 and field.desc.repeated
+        is_match = is_packed or tag.wire == expected
+      }
 
-    if ! is_match {
-      size += skip_group(payload, tag.number, depth + 1, limits)? when tag.wire == 3
-      unknown += [rest.slice(0, size)]
+      if ! is_match {
+        size += skip_group(payload, tag.number, depth + 1, limits)? when tag.wire == 3
+        unknown += [rest.slice(0, size)]
+        offset += size
+        continue
+      }
+
+      let number = tag.number
+      let field = own.fields[number]
+      let raw = rest.slice(0, size)
+      var is_member = false
+      if is_message(field) {
+        let target = field.desc.type_name
+        if ! field.desc.repeated {
+          is_member = field.oneof != null
+          if field.group and number not in fields and number not in repeats {
+            let step = read_body(pool, blank(target), [payload], number, depth + 1, limits)?
+            fields[number] = Node(step.message)
+            size += step.size
+          } else {
+            size += skip_group(payload, number, depth + 1, limits)? when field.group
+            if number not in repeats { repeats[number] = [] }
+            repeats[number] += [payload]
+          }
+        } else if field.map {
+          let entry = read_body(pool, blank(target), [payload], 0, depth + 1, limits)?.message
+          let pair = pair_of(pool, target, entry)?
+          if let unlisted = foreign_number(pool, own_value(pool, target)?, pair.value) {
+            let head = write_scalar(pool, type_of(pool, target)?.fields[1], pair.key)?
+            let tail = lift(wire.encode_enum_field(2, unlisted))?
+            unknown += [lift(wire.encode_length_delimited(number, bytes.concat([head, tail])))?]
+          } else {
+            if number not in dicts { dicts[number] = dict_of(fields, number) }
+            dicts[number][key_text(pair.key)] = pair
+          }
+        } else {
+          if number not in lists { lists[number] = items_of(fields, number) }
+          let step = read_body(pool, blank(target), [payload], if field.group { number } else { 0 }, depth + 1, limits)?
+          lists[number] += [Node(step.message)]
+          size += step.size when field.group
+        }
+      } else if field.desc.repeated {
+        if number not in lists { lists[number] = items_of(fields, number) }
+        let items = if is_packed { read_packed(field, payload)? } else { [read_scalar(field, input)?] }
+        for item in items {
+          if is_known_enum(pool, field, item) {
+            lists[number] += [Scalar(item)]
+          } else {
+            unknown += [lift(wire.encode_enum_field(number, message.int_of(item) ?? 0))?]
+          }
+        }
+      } else {
+        let item = read_scalar(field, input)?
+        if ! own.map_entry and ! is_known_enum(pool, field, item) {
+          unknown += [raw]
+        } else if ! field.presence and is_zero(item) {
+          fields = fields.remove(number)
+        } else {
+          is_member = field.oneof != null
+          fields[number] = Scalar(item)
+        }
+      }
+
+      if is_member {
+        for sibling in siblings(own, field) {
+          fields = fields.remove(sibling)
+          if sibling in repeats {
+            # What a later member replaces still has to be valid.
+            let _ = read_repeats(pool, own.fields[sibling], null, repeats[sibling], depth, limits)?
+            repeats = repeats.remove(sibling)
+          }
+        }
+      }
+
       offset += size
-      continue
     }
 
-    let number = tag.number
-    let field = own.fields[number]
-    let raw = rest.slice(0, size)
-    if is_message(field) {
-      let target = field.desc.type_name
-      if ! field.desc.repeated {
-        fields = without_siblings(own, field, fields)
-        var base = blank(target)
-        if let Ok(previous) = fields.get(number) {
-          if let Node(node) = previous { base = node }
-        }
-
-        let step = read_body(pool, base, payload, if field.group { number } else { 0 }, depth + 1, limits)?
-        fields[number] = Node(step.message)
-        size += step.size when field.group
-      } else if field.map {
-        let entry = read_body(pool, blank(target), payload, 0, depth + 1, limits)?.message
-        let pair = pair_of(pool, target, entry)?
-        if let unlisted = foreign_number(pool, own_value(pool, target)?, pair.value) {
-          let head = write_scalar(pool, type_of(pool, target)?.fields[1], pair.key)?
-          let tail = lift(wire.encode_enum_field(2, unlisted))?
-          unknown += [lift(wire.encode_length_delimited(number, bytes.concat([head, tail])))?]
-        } else {
-          if dicts.get(number) is Err(_) { dicts[number] = dict_of(fields, number) }
-          dicts[number][key_text(pair.key)] = pair
-        }
-      } else {
-        if lists.get(number) is Err(_) { lists[number] = items_of(fields, number) }
-        let step = read_body(pool, blank(target), payload, if field.group { number } else { 0 }, depth + 1, limits)?
-        lists[number] += [Node(step.message)]
-        size += step.size when field.group
-      }
-    } else if field.desc.repeated {
-      if lists.get(number) is Err(_) { lists[number] = items_of(fields, number) }
-      let items = if is_packed { read_packed(field, payload)? } else { [read_scalar(field, input)?] }
-      for item in items {
-        if is_known_enum(pool, field, item) {
-          lists[number] += [Scalar(item)]
-        } else {
-          unknown += [lift(wire.encode_enum_field(number, message.int_of(item) ?? 0))?]
-        }
-      }
-    } else {
-      let item = read_scalar(field, input)?
-      if ! own.map_entry and ! is_known_enum(pool, field, item) {
-        unknown += [raw]
-      } else if ! field.presence and is_zero(item) {
-        fields = fields.remove(number)
-      } else {
-        fields = without_siblings(own, field, fields)
-        fields[number] = Scalar(item)
-      }
-    }
-
-    offset += size
+    fail .Wire(error: .Truncated()) when is_open
   }
 
-  fail .Wire(error: .Truncated()) when is_open
+  for {key, value} in repeats {
+    let earlier = if key in fields { fields[key] } else { null }
+    fields[key] = read_repeats(pool, own.fields[key], earlier, value, depth, limits)?
+  }
+
   for {key, value} in lists {
     fields[key] = Items(value) when ! value.is_empty()
   }
@@ -376,15 +405,28 @@ pure read_body(
   Ok(Step(Message(type_name: start.type_name, fields:, unknown:), offset))
 }
 
-pure without_siblings(own: schema.MessageType, field: schema.Field, fields: Map[Int, Value]) -> Map[Int, Value] {
-  var out = fields
-  if let index = field.oneof {
-    for member in own.oneofs[index].members {
-      out = out.remove(member) when member != field.desc.number
-    }
+# The bodies of a singular message field, merged into its earlier value.
+pure read_repeats(
+  pool: schema.Pool,
+  field: schema.Field,
+  earlier: Value?,
+  bodies: List[Bytes],
+  depth: Int,
+  limits: Limits,
+) -> Result[Value, TypedError] {
+  var start = blank(field.desc.type_name)
+  if let value = earlier {
+    if let Node(node) = value { start = node }
   }
 
-  out
+  let group = if field.group { field.desc.number } else { 0 }
+  Ok(Node(read_body(pool, start, bodies, group, depth + 1, limits)?.message))
+}
+
+# The other members of the field's oneof.
+pure siblings(own: schema.MessageType, field: schema.Field) -> List[Int] {
+  guard let index = field.oneof else { return [] }
+  [member for member in own.oneofs[index].members if member != field.desc.number]
 }
 
 pure items_of(fields: Map[Int, Value], number: Int) -> List[Value] {
@@ -479,7 +521,7 @@ export pure merge(
   limits: Limits = DEFAULT_LIMITS,
 ) -> Result[Message, TypedError] {
   fail .TooLarge(limit: limits.max_bytes) when data.len() > limits.max_bytes
-  let out = read_body(pool, start, data, 0, 0, limits)?.message
+  let out = read_body(pool, start, [data], 0, 0, limits)?.message
   check_required(pool, out)
   Ok(out)
 }
@@ -536,9 +578,13 @@ pure write_dict(
   limits: Limits,
 ) -> Result[Bytes, TypedError] {
   let own = type_of(pool, field.desc.type_name)?
+  # An entry is a message of its own when read back.
+  fail .TooDeep(limit: limits.max_depth) when depth >= limits.max_depth and ! entries.is_empty()
   let out: List[Bytes] = collect {
     for {key, value: pair} in entries {
-      fail .TypeMismatch(field: field.desc.name) when key != key_text(pair.key)
+      # A key in another form would stand beside the same key as decoded.
+      let kept = stored_scalar(own.fields[1], pair.key)
+      fail .TypeMismatch(field: field.desc.name) when key != key_text(pair.key) or key != key_text(kept)
       let head = write_scalar(pool, own.fields[1], pair.key)?
       let tail = write_single(pool, own.fields[2], pair.value, depth + 1, limits)?
       yield lift(wire.encode_length_delimited(field.desc.number, bytes.concat([head, tail])))?
@@ -616,14 +662,23 @@ pure field_named(pool: schema.Pool, item: Message, name: Str) -> Result[schema.F
   Ok(own.fields[number])
 }
 
-# The value as its field stores it. Only binary32 loses precision.
+# The value in the form that decoding gives: an unsigned field holds words
+# and a binary32 field the rounded number.
 pure stored_scalar(field: schema.Field, value: message.Value) -> message.Value {
-  if field.desc.kind == .F32 {
-    if let .Real(f) = value {
-      if let Ok(raw) = bytes.pack_float(f, "binary32", "little") {
-        return .Real(bytes.unpack_float(raw, 0, "binary32", "little") ?? f)
+  match value {
+    message.Number(n) => {
+      let is_unsigned = field.desc.kind is (.UInt32 | .UInt64 | .Fixed32 | .Fixed64)
+      return .Unsigned(n.word_shr(32), n.word_and(4294967295)) when is_unsigned and n >= 0
+      return .EnumValue(n) when field.desc.kind == .EnumKind
+    }
+    message.Real(f) => {
+      if field.desc.kind == .F32 {
+        if let Ok(raw) = bytes.pack_float(f, "binary32", "little") {
+          return .Real(bytes.unpack_float(raw, 0, "binary32", "little") ?? f)
+        }
       }
     }
+    else => ()
   }
 
   value
@@ -637,8 +692,18 @@ pure stored(pool: schema.Pool, field: schema.Field, value: Value) -> Result[Valu
       Ok(Items(kept))
     }
     Dict(entries) => {
-      let target = type_of(pool, field.desc.type_name)?.fields[2]
-      Ok(dict([Pair(key: pair.key, value: stored(pool, target, pair.value)?) for pair in entries.values()]))
+      fail .TypeMismatch(field: field.desc.name) when ! field.map
+      let own = type_of(pool, field.desc.type_name)?
+      var kept: Map[Pair] = {}
+      for {key, value: pair} in entries {
+        let item = stored_scalar(own.fields[1], pair.key)
+        let text = key_text(item)
+        # Two forms of one key leave no telling which entry is meant.
+        fail .TypeMismatch(field: field.desc.name) when key != key_text(pair.key) or text in kept
+        kept[text] = Pair(key: item, value: stored(pool, own.fields[2], pair.value)?)
+      }
+
+      Ok(Dict(kept))
     }
     Node(_) => Ok(value)
   }
@@ -646,11 +711,12 @@ pure stored(pool: schema.Pool, field: schema.Field, value: Value) -> Result[Valu
 
 ## Set field `name`, checking its type and range and clearing the rest of
 ## its oneof. Zero removes a field without presence, and so does an empty
-## list or map. A binary32 field keeps the rounded value.
+## list or map. The value is kept in the form that `decode` gives, so an
+## unsigned number becomes `Unsigned` and a binary32 field is rounded.
 export pure with_field(pool: schema.Pool, item: Message, name: Str, value: Value) -> Result[Message, TypedError] {
   let field = field_named(pool, item, name)?
-  let _ = write_field(pool, field, value, 0, DEFAULT_LIMITS)?
   let kept = stored(pool, field, value)?
+  let _ = write_field(pool, field, kept, 0, DEFAULT_LIMITS)?
   let is_absent = match kept {
     Scalar(scalar) => ! field.presence and ! field.required and is_zero(scalar),
     Items(items) => items.is_empty(),
@@ -658,7 +724,8 @@ export pure with_field(pool: schema.Pool, item: Message, name: Str, value: Value
     Node(_) => false,
   }
   let own = type_of(pool, item.type_name)?
-  var fields = without_siblings(own, field, item.fields)
+  var fields = item.fields
+  for sibling in siblings(own, field) { fields = fields.remove(sibling) }
   if is_absent { fields = fields.remove(field.desc.number) } else { fields[field.desc.number] = kept }
   Ok(Message(type_name: item.type_name, fields:, unknown: item.unknown))
 }
