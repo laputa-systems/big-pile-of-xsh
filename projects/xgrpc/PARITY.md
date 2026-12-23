@@ -133,9 +133,16 @@ pinned archives.
 [suite_test.go](dev/oracle/suite_test.go) replaces it. It holds a hand copy of the
 cases with a Protobuf payload from `binary_json_conformance_suite.cc` at the pinned
 commit, with upstream's names, bytes and levels, and judges the answers with Go
-`dynamicpb` where upstream uses C++. Upstream's Python testee, run on the same
-copy, fails exactly the 29 cases that upstream's `failure_list_python.txt` names
-for Protobuf input. That checks the copy, the names and the judging.
+`dynamicpb` where upstream uses C++. Upstream's Python testee is run on 3,004 of
+these cases, without those that ask for JSON or that Go cannot judge. It passes 2,975
+and fails 29, and these are the cases that upstream's `failure_list_python.txt`
+names for Protobuf input. So the 29 names exist in the copy, and each other case
+has the answer that upstream's runtime gives. This cannot show that the copy is
+complete: apart from the 29 names, nothing compares it with upstream's list of cases.
+
+The test pins every count of both runs, so a case cannot disappear unnoticed. A skip counts
+only for JSON output, for a type that Go cannot judge, and for four invalid MessageSet
+inputs named in the test. Any other skip is a failure.
 
 | 4,274 cases | Count |
 |---|---:|

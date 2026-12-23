@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/rand"
 	"os"
@@ -30,8 +31,11 @@ import (
 // of the C++ runtime when an answer is judged. Cases with JSON input, and the
 // opt-in performance cases, are not copied.
 //
-// The copy is checked with upstream's own Python testee: the cases it fails
-// here must be those that conformance/failure_list_python.txt names.
+// Upstream's own Python testee is run on the copy. The cases it fails must be
+// those that conformance/failure_list_python.txt names, and all others must
+// pass. That checks the copied cases and the judging. It cannot show that no
+// case of the C++ file is missing. The counts below are pinned so that a case
+// cannot get lost later.
 
 const (
 	editions2    = "protobuf_test_messages.editions.proto2.TestAllTypesProto2"
@@ -705,6 +709,44 @@ func (r *reference) verdict(t *testing.T, c suiteCase, number int, value []byte)
 	return ""
 }
 
+// MessageSet types are unsupported, so xgrpc skips these also when the input is
+// invalid.
+var skippedRejects = map[string]bool{
+	"Required.Proto2.ProtobufInput.InvalidMessageSetEncoding.TruncatedEmptyItem":               true,
+	"Required.Proto2.ProtobufInput.InvalidMessageSetEncoding.TruncatedItemAfterTypeId":         true,
+	"Required.Proto2.ProtobufInput.InvalidMessageSetEncoding.TruncatedItemCompletePayload":     true,
+	"Required.Proto2.ProtobufInput.InvalidMessageSetEncoding.TruncatedItemFollowedByValidItem": true,
+}
+
+func (c suiteCase) maySkip() bool {
+	return c.judge == jsonOutput || c.judge == noReference || skippedRejects[c.name]
+}
+
+// Pinned results: passed, then skipped by the reason given.
+var (
+	xshTally = tally{passed: 2999, skipped: map[string]int{
+		"output is not Protobuf": 1257,
+		allTypes2 + ".MessageSetCorrect uses message_set_wire_format": 14,
+		"no message type " + edition2026:                              1,
+		"no message type " + unstable:                                 2,
+	}}
+	pythonTally = tally{passed: 2975, skipped: map[string]int{}}
+)
+
+func (o tally) requireCounts(t *testing.T, want tally, failed, total int) {
+	t.Helper()
+	if o.passed != want.passed || len(o.failed) != failed || !maps.Equal(o.skipped, want.skipped) {
+		t.Errorf("%d passed, %d failed, skipped %v; want %d, %d, %v", o.passed, len(o.failed), o.skipped, want.passed, failed, want.skipped)
+	}
+	sum := want.passed + failed
+	for _, n := range want.skipped {
+		sum += n
+	}
+	if total != sum {
+		t.Errorf("%d cases, want %d", total, sum)
+	}
+}
+
 type tally struct {
 	passed  int
 	skipped map[string]int
@@ -719,7 +761,11 @@ func (r *reference) runSuite(t *testing.T, p *testee, cases []suiteCase) tally {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if number == skipped {
-			out.skipped[string(value)]++
+			if c.maySkip() {
+				out.skipped[string(value)]++
+			} else {
+				out.failed[c.name] = "skipped: " + string(value)
+			}
 			continue
 		}
 		if problem := r.verdict(t, c, number, value); problem != "" {
@@ -793,10 +839,12 @@ func TestSuiteXSH(t *testing.T) {
 		}
 	}
 	result.log(t, "xgrpc", len(cases))
+	result.requireCounts(t, xshTally, len(suiteFailures), len(cases))
 }
 
 // TestSuitePython checks the copied cases and the judging. Upstream's testee
-// must fail exactly the copied cases that upstream's failure list names.
+// must fail exactly the copied cases that upstream's failure list names, and
+// pass the others.
 func TestSuitePython(t *testing.T) {
 	r, all := openSuite(t)
 	var cases []suiteCase
@@ -840,4 +888,5 @@ func TestSuitePython(t *testing.T) {
 		}
 	}
 	result.log(t, "upstream Python", len(cases))
+	result.requireCounts(t, pythonTally, 29, len(cases))
 }
