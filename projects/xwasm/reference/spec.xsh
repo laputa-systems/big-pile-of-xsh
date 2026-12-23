@@ -175,7 +175,11 @@ pure agrees(item: Item, value: interp.Value) -> Result[Bool, Error] {
       match value {
         interp.F32(bits) => item.type == "f32" and bits.word_and(if canonical { 2147483647 } else { 2143289344 }) == 2143289344,
         interp.F64(bits) => item.type == "f64" and bits.word_and(
-          if canonical { 9223372036854775807 } else { 9221120237041090560 }
+          if canonical {
+            9223372036854775807
+          } else {
+            9221120237041090560
+          },
         ) == 9221120237041090560,
         else => false,
       },
