@@ -52,8 +52,8 @@ runs, and by the goldens in [tests/typed.xsh](tests/typed.xsh).
 | proto2 required fields | done, checked in both directions, against Go only |
 | proto2 groups | done |
 | Unknown fields and groups, kept in order and written after known ones | done |
-| Bounds | descriptor set 1 MiB, 4,096 types, 32 nested types. Message 4 MiB and 100 levels by default |
-| Edition 2023 | done: field presence, enum type, repeated encoding and message encoding, set by a file, field or enum. UTF-8 is always checked, whatever `utf8_validation` says |
+| Bounds | descriptor set 1 MiB, 4,096 types, 32 nested types, 8 MiB of scope names repeated by the declarations inside them. Message 4 MiB and 100 levels by default |
+| Edition 2023 | done: field presence, enum type, repeated encoding and message encoding, set by a file, field or enum, and refused where protoc refuses them, except as listed below. UTF-8 is always checked, whatever `utf8_validation` says |
 | Other editions | unsupported, `SchemaError.Unsupported` |
 | MessageSet types | unsupported, `TypedError.UnsupportedType` when used |
 | Extension values | kept as unknown fields, not typed. Declarations are ignored |
@@ -96,17 +96,64 @@ were moved to unknown fields on the wire, so the unknown bytes must match too.
 XSH cannot keep the bits: `bytes.pack_float` writes one NaN and no other call
 gives the bits of a `Float`. `show.text` prints `nan` for all of them.
 
-`schema.load` refuses what Go `protodesc` refuses among duplicate names, required
-fields in proto3, enums in proto3 that do not begin with zero, aliases without
-`allow_alias` and oneofs without fields. It does not check that a oneof's fields
-are contiguous or that reserved numbers and names are unused, which Go does.
-`TestTypedRejectedSchemas` holds both lists. protoc never writes such a set.
+### Invalid descriptor sets
+
+protoc does not write these, but `schema.load` takes any bytes. `TestTypedSchemaVerdicts`
+in [schema_test.go](dev/oracle/schema_test.go) compares 66 small sets with Go `protodesc`
+and with protoc, which reads a set through its C++ descriptor pool.
+`TestTypedRejectedSchemas` compares 16 more with Go. Of the 66, `schema.load` refuses 41.
+Go or protoc refuses each of those too.
+
+Refused as `SchemaError.Invalid`:
+
+- names that are not identifiers, and any full name, package or file name that is
+  declared twice, extensions included;
+- an import that is not in the set;
+- a proto3 field that is required, a group or of a closed enum, and an extension
+  range in proto3;
+- `proto3_optional` outside proto3 or on a field that is not optional;
+- a oneof without fields or with a foreign field between its members;
+- numbers that are reserved or in an extension range, reserved names, and ranges
+  that overlap, are empty or leave the allowed numbers;
+- a map field whose entry type is not the one protoc makes: same scope, name from
+  the field, `key` = 1 and `value` = 2, both optional and outside a oneof;
+- features on a message or oneof, `field_presence` of a oneof member or repeated
+  field, implicit presence of a message or closed enum, and a packing or message
+  encoding on a field that cannot have it. Go accepts most of these and applies some.
+- in an edition, group types, required labels and the `packed` option, which Go accepts;
+- enums without values, with an alias but not `allow_alias`, or open with a first
+  value other than zero.
+
+Go or protoc refuses these, and `schema.load` accepts them. The test has each one:
+
+- a type from a file that is not imported, files that import each other, and an
+  import that is listed twice;
+- a MessageSet with fields. The type is refused when used;
+- extension declarations that do not fit, such as a number outside the ranges.
+  Only their names are read;
+- a default value that does not parse;
+- in an enum: a value without a number, which counts as zero, reserved numbers and
+  names, `allow_alias` without an alias, and names that differ only by the enum's name;
+- two fields with one JSON name;
+- a proto2 group whose type has another name or scope;
+- `proto3_optional` without its oneof. The field then has implicit presence, as in Go;
+- an unused map entry type with other fields, and an entry with nested types;
+- a feature of a service, method, enum value or extension range, which is ignored,
+  and `message_encoding` on a map field, which has no effect.
+
+This list comes from reading Go's `desc_validate.go` and from the probes. It may lack
+a rule that only protoc has.
+
+A name is repeated by every declaration inside its scope. A set of 359 KB with one name of
+200,000 bytes and 10,000 fields once took 3.9 GB. It is now `SchemaError.TooLarge` at a
+peak of 41 MB, as much as a small set needs.
 
 Field order is ascending and map entries follow their key text. This is not a
 canonical form, and other runtimes may order bytes differently.
 
-Loading the 33 KB set of official and lane schemas takes 2.85 billion
-instructions. Decoding, encoding and printing one official proto3 message
+Loading the 34 KB set of official and lane schemas takes 2.81 billion
+instructions on `fefd5975`, 10% more than before the checks above. An empty set, with
+the start of the program, takes 0.40 billion and is not counted. Decoding, encoding and printing one official proto3 message
 of 35 bytes then takes 18.2 million, counted by callgrind on `fefd5975` over 97
 copies. No reference was timed.
 
@@ -133,9 +180,16 @@ pinned archives.
 [suite_test.go](dev/oracle/suite_test.go) replaces it. It holds a hand copy of the
 cases with a Protobuf payload from `binary_json_conformance_suite.cc` at the pinned
 commit, with upstream's names, bytes and levels, and judges the answers with Go
-`dynamicpb` where upstream uses C++. Upstream's Python testee, run on the same
-copy, fails exactly the 29 cases that upstream's `failure_list_python.txt` names
-for Protobuf input. That checks the copy, the names and the judging.
+`dynamicpb` where upstream uses C++. Upstream's Python testee is run on 3,004 of
+these cases, without those that ask for JSON or that Go cannot judge. It passes 2,975
+and fails 29, and these are the cases that upstream's `failure_list_python.txt`
+names for Protobuf input. So the 29 names exist in the copy, and each other case
+has the answer that upstream's runtime gives. This cannot show that the copy is
+complete: apart from the 29 names, nothing compares it with upstream's list of cases.
+
+The test pins every count of both runs, so a case cannot disappear unnoticed. A skip counts
+only for JSON output, for a type that Go cannot judge, and for four invalid MessageSet
+inputs named in the test. Any other skip is a failure.
 
 | 4,274 cases | Count |
 |---|---:|
@@ -266,7 +320,7 @@ for the independent reference.
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean.
-- `.tools/xsht test` (from `projects/xgrpc`) — **74 passed, 0 failed**:
-  20 wire, 18 message, 6 frame, 8 descriptor, 18 typed, 1 growth, 3 http2_exposure
+- `.tools/xsht test` (from `projects/xgrpc`) — **79 passed, 0 failed**:
+  20 wire, 18 message, 6 frame, 8 descriptor, 23 typed, 1 growth, 3 http2_exposure
   (`tests/http2_exposure.xsh`: HTTP/2 preface and SETTINGS frame rejected by
   the HTTP/1.1 head parser, HTTP/1.1 gRPC-shaped head accepted).
