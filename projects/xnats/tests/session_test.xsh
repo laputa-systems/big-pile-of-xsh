@@ -237,7 +237,8 @@ test a_silent_server_ends_the_handshake {
   let before = time.monotonic()?
   assert client.handshake("127.0.0.1", listener.port, 300) is Err(_)
   let took = (time.monotonic()? - before) / 1000000
-  assert took >= 300 and took < 2500, f"{took}"
+  # The deadline counts from the start of a millisecond, so up to one is missing.
+  assert took >= 299 and took < 2500, f"{took}"
   let _ = listener.close()
 }
 
