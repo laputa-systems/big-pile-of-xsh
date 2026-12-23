@@ -530,7 +530,8 @@ export proc request(
 ## Ends every subscription and waits until no more messages can come. Those that
 ## came are still there for `next_message`, and what they call for may be
 ## published until `close`. A drain that ran out of time may be asked for again,
-## and waits for the rest. Without a connection there is nothing to drain and the
+## and waits for the rest. A call that finds the connection gone gives a closed
+## session, with what had come. Without a connection there is nothing to drain and the
 ## session closes.
 export proc drain(before: Session, timeout_ms: Int) [net, time, error] -> Result[Flushed, Error] {
   if before.status is .Closed { fail "connection closed" }
