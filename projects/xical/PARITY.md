@@ -15,7 +15,7 @@ open.
 | Named zones from VTIMEZONE | `zones.resolve`, `instant`, `local`, `event_end` and `event_instants` for yearly rules, UNTIL, COUNT, RDATE and single onsets, in windows of at most 31 years. No tzdata release is pinned, so this does not qualify any real zone. |
 | Recurrence sets | `occurrences.expand`: daily to yearly RRULE with COUNT, UNTIL, INTERVAL, WKST, BYMONTH, BYMONTHDAY, BYDAY and BYSETPOS, RDATE, EXDATE, RECURRENCE-ID and cancelled instances, for DATE, floating, UTC and VTIMEZONE starts in a UTC window. Compared below. Missing, and refused by name: times of day in rules, BYWEEKNO, BYYEARDAY, rules below DAILY, RSCALE, RDATE periods and RANGE. |
 | Earlier recurrence modules | Additive `timezone` and `recurrence` modules implement explicit-transition timezone resolution and bounded timezone-aware daily, weekly and monthly expansion: required COUNT, INTERVAL, daily/weekly BYDAY with WKST=MO, leap days including 2000 and the nonleap 2100 century boundary, DST gaps (offset before the gap), DST folds (first occurrence) and explicit rejects for unsupported or unsynchronized rules. Monthly expansion skips impossible dates such as the 31st in short months and February 29 in nonleap years without counting them toward COUNT, per RFC 5545 section 3.3.10, and rejects monthly BYDAY with `UnsupportedRule`. |
-| libical differential and timezone fixtures | `dev/oracle xical` matched 134,668 occurrences of generated recurring events, 1,025 parsed fields and both emitted copies of the 14 valid files, the verdicts on 103 invalid files and 6 unchecked ones, and 31,351 converted times in 9 VTIMEZONE definitions. Pinned libical matched 11 serialized content-line cases, including quoted delimiters, multivalued and empty parameters and TEXT escapes, and rejected 5 malformed cases. It also matched 18 synthetic VTIMEZONE recurrence cases with 67 occurrences, including 9 monthly cases covering a 31st, a 30th, nonleap February 29, leap-day intervals across 2024-2032 and the 2096-2104 century boundary, monthly intervals and DST gap/fold transitions. No tzdata baseline selected. |
+| libical differential and timezone fixtures | `dev/oracle xical` matched 174,726 occurrences of generated recurring events, 1,025 parsed fields and both emitted copies of the 14 valid files, the verdicts on 103 invalid files and 6 unchecked ones, and 31,351 converted times in 9 VTIMEZONE definitions. Pinned libical matched 11 serialized content-line cases, including quoted delimiters, multivalued and empty parameters and TEXT escapes, and rejected 5 malformed cases. It also matched 18 synthetic VTIMEZONE recurrence cases with 67 occurrences, including 9 monthly cases covering a 31st, a 30th, nonleap February 29, leap-day intervals across 2024-2032 and the 2096-2104 century boundary, monthly intervals and DST gap/fold transitions. No tzdata baseline selected. |
 | Bounded resources and performance | Content inputs over 1 MiB are rejected by framing, parsing, parameter parsing and TEXT decoding. Recurrence rejects rule text over 1024 bytes, more than 64 timezone transitions, and COUNT or INTERVAL over 1024, and requires COUNT for a finite result. Monthly expansion bounds scanning by COUNT and the civil year range. Calendars are bounded in octets, lines, components and depth, zones in years, changes and RDATE values. One measurement is recorded below; no scaling study. |
 
 `xsht api module:time` exposes clock and calendar conversion, and
@@ -106,35 +106,43 @@ RDATE, moved instances and cancelled ones to some events in a fixed pattern. Mos
 events are expanded over 2024 and 2025; monthly and yearly rules also over 2095 to
 2105, across the nonleap 2100; a third of the rules through 48 windows of one second
 to one week around clock changes. The agenda fixture is the last calendar.
-The native start, end and order of each occurrence must equal the expected list.
+The native start, end, local start in DTSTART's zone and order of each occurrence must
+equal the expected list.
 
-DTSTART is always an instance of its rule, so 136 combinations without one before
-2106, such as June 31, are not written. The run compared 134,668 occurrences:
-9,918 events in 53 calendars, 22,051 expansions in 100 windows. One calendar
-accounts for more than half of the expansions, because it is expanded 48 times.
+The last nine calendars of the grid take each rule and kind of start twice more, with
+an RDATE that holds a list of three or four values and mostly an EXDATE that holds up to three. For zoned
+and UTC events both are written in another of the two zones or UTC. The EXDATE names
+instances of the rule; the RDATE names clock changes of its own zone, one instance, and
+one value twice. That is 6,431 values in lists, 1,669 EXDATE values in another zone than
+DTSTART, and 2,410 occurrences from such an RDATE. libical converts them.
+
+DTSTART is always an instance of its rule, so 156 combinations without one before
+2106, such as June 31, are not written. The run compared 174,726 occurrences:
+10,913 events in 62 calendars, 23,046 expansions in 109 windows. One calendar
+accounts for half of the expansions, because it is expanded 48 times.
 
 Every expected time comes from libical, but the list is not always what
 `icalcomponent_foreach_recurrence` returns, because that differs from RFC 5545 in
 places. Those are corrected from other libical calls, and the comparison fails if the
 function disagrees with the corrected list for an event that meets none of the causes
 below. (The native result must equal the corrected list always.) It agreed without
-correction for 20,517 of the 22,051 expansions.
+correction for 20,992 of the 23,046 expansions.
 
-- **Skipped times (593 expansions).** Section 3.3.10 says a rule instance at a
+- **Skipped times (643 expansions).** Section 3.3.10 says a rule instance at a
   nonexistent local time is ignored and not counted. libical keeps it, moved past the gap,
   and counts it. The expected list drops it and takes COUNT instances from the
   rest. The older `recurrence` module does what libical does.
-- **RDATE with a TZID or without a length (926).** The function reads the TZID as
+- **RDATE with a TZID or without a length (1,393).** The function reads the TZID as
   UTC, and gives an RDATE instance of an event without a length an end at the epoch.
   The expected list takes the time from the property, where libical reads it right.
-- **Repeated end times (15).** As described above for single events.
+- **Repeated end times (18).** As described above for single events.
 - **Events without a length at the start of a window** are left out by libical. The
   function is asked from one second earlier instead.
 - **RECURRENCE-ID.** libical does not apply it. The comparison removes the named
   instance and adds the override, both with times from libical.
 
-Fourteen more calendars hold events this library refuses and libical expands; both
-answers are asserted. Among them:
+Nineteen more calendars hold events this library refuses. libical finds occurrences
+of 18 of them; both answers are asserted. Among them:
 
 - `FREQ=YEARLY;BYMONTHDAY=5,20` without BYMONTH: libical takes DTSTART's month only.
   Section 3.3.10 supports that, since missing information comes from DTSTART, and
@@ -146,8 +154,32 @@ answers are asserted. Among them:
 - An ordinal in a weekly BYDAY and a lone BYSETPOS: both forbidden; libical ignores
   them. Of two RRULE properties it uses the first.
 
-BYHOUR, BYMINUTE, BYSECOND, BYWEEKNO, BYYEARDAY, HOURLY rules, RDATE periods, EXRULE and
+- An UNTIL before DTSTART: libical returns no occurrence. RFC 5545 does not forbid it.
+
+COUNT=1000000, INTERVAL=1025 and above, and a DURATION whose days and hours together
+exceed 3,660 days are valid. libical expands them and this library refuses them as over
+its limits. BYHOUR, BYMINUTE, BYSECOND, BYWEEKNO, BYYEARDAY, HOURLY rules, RDATE periods, EXRULE and
 RANGE are in the same list and are gaps in this library, not disputes.
+
+### Three questions the text leaves open
+
+The last calendar of the grid holds an event for each, with these answers.
+
+- **An override of a cancelled event** that is not cancelled itself is kept. RFC 5545
+  defines CANCELLED for the component that carries it and says nothing of the others
+  with its UID. libical does not settle it: it links no overrides,
+  `icalcomponent_foreach_recurrence` does not read STATUS, and
+  `icalcomponent_is_busy` reads that of one component.
+- **P1D on an RDATE in UTC** when DTSTART is zoned is 24 hours, even across a clock
+  change of DTSTART's zone; the same instant written with the TZID gets the local day.
+  `icalcomponent_foreach_recurrence` agrees for the UTC values. Section 3.3.6 makes a day depend
+  on the time scale's discontinuities, and UTC has none, but section 3.8.5.2 does not say
+  whose scale counts. An application that writes local days in UTC gets an end an hour off.
+- **BYSETPOS when a candidate's time is skipped** counts the candidate. The second Sunday
+  at 02:30 in March 2024 is March 10, which has no 02:30, so March gets no instance; March
+  17 does not move up, and it stays the third. libical counts the same way, and then moves
+  the skipped time instead of dropping it. Section 3.3.10 says such an instance is ignored
+  but not whether that comes before BYSETPOS, so the other reading is possible.
 
 Not compared: a zone whose first change is inside the events' years, where libical
 resolves the repeated hour differently (see above), and rules past 2105.
@@ -156,14 +188,18 @@ resolves the repeated hour differently (see above), and rules past 2105.
 
 Instructions counted by callgrind with XSH `fefd5975` on x86_64, running
 `fixtures/expand.xsh` from this directory. Starting the script and compiling its modules takes
-375 M of each figure.
+about 380 M of each figure.
 
 | Run | Instructions | For each |
 | --- | ---: | ---: |
-| `daily 10000`: one daily event in a zone, 10,000 occurrences | 864 M | 48,900 an occurrence |
-| `yearly 101`: the first Friday of 101 years, zone included | 511 M | 1.35 M a year |
-| `events 1000`: 1,000 weekly events, 9,000 occurrences | 7,676 M | 4.19 M an event, without the parse |
-| `parse 1000`: build and parse that calendar only | 3,488 M | 3.11 M an event |
+| `daily 10000`: one daily event in a zone, 10,000 occurrences | 869 M | 48,900 an occurrence |
+| `yearly 100`: the first Friday of 100 years, zone included | 516 M | 1.36 M a year |
+| `events 1000`: 1,000 weekly events, 9,000 occurrences | 7,729 M | 4.23 M an event, without the parse |
+| `parse 1000`: build and parse that calendar only | 3,494 M | 3.11 M an event |
+
+A calendar of 100, 300 and 600 zones, each with one event 224 years before the window and so
+resolved over eight steps, takes 2,261 M, 6,089 M and 11,830 M with its parse: 19 M a zone. Searching
+the calendar again for every step took 16,267 M for 100 zones.
 
 On a loaded machine, so only indicative: 0.60 s for `daily 10000` and 1.99 s for
 `events 1000`, of which 1.07 s is parsing; peak RSS 36 to 40 MB. Selecting days in

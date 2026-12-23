@@ -41,29 +41,42 @@ pure zone(tzid: Str, first: Str, second: Str) -> Str {
     + "END:VTIMEZONE\r\n"
 }
 
+# The start, end and local time of each occurrence.
+pure times(components: Str) -> List[List[Int]] {
+  let found = occurrences.expand(source(components), FROM, TO) ?? []
+  [[occurrence.start, occurrence.end, occurrence.wall] for occurrence in found]
+}
+
+pure onset(name: Str, month: Int, before: Str, after: Str) -> Str {
+  f"BEGIN:{name}\r\nTZOFFSETFROM:{before}\r\nTZOFFSETTO:{after}\r\nDTSTART:2010{month:02}01T030000\r\n"
+    + f"RRULE:FREQ=YEARLY\r\nEND:{name}\r\n"
+}
+
+pure wrapped(onsets: Str) -> Str { "BEGIN:VTIMEZONE\r\nTZID:M\r\n" + onsets + "END:VTIMEZONE\r\n" }
+
 # Printed by reference/occurrences.c for the agenda.ics case of `dev/oracle xical`,
-# as component, start and end. The night of March 10 has no 02:30, so the fifth
-# backup is on March 12.
+# as component, start, end and local time. The night of March 10 has no 02:30, so
+# the fifth backup is on March 12.
 test the_agenda_matches_libical { |ctx|
   let input = (ctx.core_dir / p"fixtures/agenda.ics").read_bytes()?
   let parsed = calendar.parse(input) ?? calendar.Calendar([])
   let found = occurrences.expand(parsed, 1709078400, 1710720000) ?? []
-  assert [[item.component, item.start, item.end] for item in found] == [
-    [4, 1709129700, 1709130600],
-    [10, 1709164800, 1709251200],
-    [8, 1709222400, 1709226000],
-    [4, 1709302500, 1709303400],
-    [4, 1709561700, 1709562600],
-    [4, 1709734500, 1709735400],
-    [7, 1709796600, 1709799300],
-    [9, 1709856000, 1710460800],
-    [7, 1709883000, 1709885700],
-    [7, 1709969400, 1709972100],
-    [7, 1710138600, 1710141300],
-    [5, 1710180000, 1710181800],
-    [7, 1710225000, 1710227700],
-    [4, 1710508500, 1710509400],
-    [8, 1710518400, 1710522000],
+  assert [[item.component, item.start, item.end, item.wall] for item in found] == [
+    [4, 1709129700, 1709130600, 1709111700],
+    [10, 1709164800, 1709251200, 1709164800],
+    [8, 1709222400, 1709226000, 1709222400],
+    [4, 1709302500, 1709303400, 1709284500],
+    [4, 1709561700, 1709562600, 1709543700],
+    [4, 1709734500, 1709735400, 1709716500],
+    [7, 1709796600, 1709799300, 1709778600],
+    [9, 1709856000, 1710460800, 1709856000],
+    [7, 1709883000, 1709885700, 1709865000],
+    [7, 1709969400, 1709972100, 1709951400],
+    [7, 1710138600, 1710141300, 1710124200],
+    [5, 1710180000, 1710181800, 1710165600],
+    [7, 1710225000, 1710227700, 1710210600],
+    [4, 1710508500, 1710509400, 1710494100],
+    [8, 1710518400, 1710522000, 1710518400],
   ]
 }
 
@@ -85,7 +98,13 @@ test unsupported_and_invalid_rules_are_named {
   }
 
   assert rule_refusal("FREQ=YEARLY;BYMONTHDAY=5") == "unsupported-rule:BYMONTHDAY in u"
-  assert rule_refusal("FREQ=DAILY;INTERVAL=1025") == "unsupported-rule:INTERVAL in u"
+  assert rule_refusal("FREQ=DAILY;INTERVAL=1025") == "rule-limit:INTERVAL in u"
+  # Valid by the RFC grammar, but above this library's limits.
+  assert rule_refusal("FREQ=DAILY;INTERVAL=1000000") == "rule-limit:INTERVAL in u"
+  assert rule_refusal("FREQ=DAILY;COUNT=1000000") == "rule-limit:COUNT in u"
+  assert rule_refusal("FREQ=DAILY;COUNT=99999999999999999999") == "rule-limit:COUNT in u"
+  assert rule_refusal("FREQ=DAILY;COUNT=999999") == "362 occurrences"
+  assert rule_refusal("FREQ=DAILY;INTERVAL=1024") == "1 occurrences"
   let invalid: Map[Str] = {
     "BYDAY=FR": "FREQ",
     "FREQ=OFTEN": "FREQ",
@@ -147,9 +166,14 @@ test unsupported_event_properties_are_named {
     "RECURRENCE-ID:20240105T090000Z\r\nRRULE:FREQ=DAILY\r\n": "unsupported-property:RECURRENCE-ID with RRULE",
     "RECURRENCE-ID:20240105T090000Z\r\nRDATE:20240106T090000Z\r\n": "unsupported-property:RECURRENCE-ID with RDATE",
     "DURATION:P3661D\r\n": "too-long",
+    "DURATION:P3660DT1S\r\n": "too-long",
+    "DURATION:P3660DT87840H\r\n": "too-long",
+    "DURATION:PT87840H0M1S\r\n": "too-long",
+    "DURATION:P3660D\r\n": "1 occurrences",
+    "DURATION:P3659DT24H\r\n": "1 occurrences",
   }
   for {key, value} in cases {
-    let expected = if value.starts_with("missing-zone") { value } else { value + " in u" }
+    let expected = if value.starts_with("missing-zone") or value == "1 occurrences" { value } else { value + " in u" }
     assert refusal(event("u", START + key)) == expected
   }
 }
@@ -169,6 +193,37 @@ test overrides_replace_and_cancel_instances {
   assert refusal(master + moved + moved) == "repeated-override in u"
   let dated = event("u", "RECURRENCE-ID;VALUE=DATE:20240106\r\nDTSTART:20240106T120000Z\r\n")
   assert refusal(master + dated) == "mismatched-type:RECURRENCE-ID in u"
+}
+
+# A cancelled event is not expanded, so its rule cannot exceed a limit.
+test a_cancelled_event_costs_no_occurrences {
+  let endless = event("u", START + "RRULE:FREQ=DAILY\r\nSTATUS:CANCELLED\r\n")
+  let other = event("other", START)
+  assert refusal(endless + other, limit: 1) == "1 occurrences"
+  let distant = event("u", "DTSTART:10000105T090000Z\r\nRRULE:FREQ=DAILY;COUNT=900000\r\nSTATUS:CANCELLED\r\n")
+  assert refusal(distant + other) == "1 occurrences"
+  let moved = event("u", "RECURRENCE-ID:20240106T090000Z\r\nDTSTART:20240106T120000Z\r\n")
+  assert starts(endless + moved, limit: 1) == [1704542400]
+  assert starts(moved + endless, limit: 1) == [1704542400]
+}
+
+# Printed by reference/occurrences.c for these events, as start, end and local time.
+test an_rdate_is_stated_in_the_zone_of_its_event {
+  let north = zone("N", "20240310T020000", "20241103T020000")
+  let start = "DTSTART;TZID=N:20240301T090000\r\nDURATION:P1D\r\n"
+  # Days from a UTC time have 24 hours; those from a local time follow the clock.
+  assert times(north + event("u", start + "RDATE:20240309T140000Z,20241102T130000Z\r\n")) == [
+    [1709301600, 1709388000, 1709283600],
+    [1709992800, 1710079200, 1709974800],
+    [1730552400, 1730638800, 1730538000],
+  ]
+  assert times(north + event("u", start + "RDATE;TZID=N:20240309T090000,20241102T090000\r\n")) == [
+    [1709301600, 1709388000, 1709283600],
+    [1709992800, 1710075600, 1709974800],
+    [1730552400, 1730642400, 1730538000],
+  ]
+  let utc = times(north + event("u", START + "RDATE;TZID=N:20240701T090000\r\n"))
+  assert [item[0] - item[2] for item in utc] == [0, 0]
 }
 
 test windows_are_half_open {
@@ -200,4 +255,24 @@ test expansion_is_bounded {
   assert refusal(north + ancient) == "zone-span:N"
   let hasty = zone("N", "20240310T020000", "20240311T020000")
   assert refusal(hasty + event("u", "DTSTART;TZID=N:20240105T090000\r\n")) == "close-changes:N"
+}
+
+test a_calendar_with_many_zones_is_expanded {
+  let count = 300
+  let many = [zone(f"Z{index}", "20240310T020000", "20241103T020000") for index in range(count)]
+  let events = [event(f"{index}", f"DTSTART;TZID=Z{index}:20240105T090000\r\n") for index in range(count)]
+  assert refusal(many.join("") + events.join("")) == "300 occurrences"
+  let twice = zone("Z0", "20240310T020000", "20241103T020000")
+  assert refusal(many.join("") + twice + events[1]) == "1 occurrences"
+  assert refusal(many.join("") + twice + events[0]) == "repeated-zone:Z0"
+}
+
+# Two changes a year fit any span up to 248 years, and four a year do not.
+test a_zone_has_at_most_64_changes_in_31_years {
+  let twice = onset("DAYLIGHT", 3, "+0000", "+0100") + onset("STANDARD", 6, "+0100", "+0000")
+  let more = onset("DAYLIGHT", 8, "+0000", "+0100") + onset("STANDARD", 10, "+0100", "+0000")
+  let daily = event("u", "DTSTART;TZID=M:20110103T090000\r\n")
+  let far = 5000000000
+  assert refusal(wrapped(twice) + daily, from: far, to: far + 1) == "0 occurrences"
+  assert refusal(wrapped(twice + more) + daily, from: far, to: far + 1) == "too-many-transitions"
 }

@@ -13,12 +13,15 @@
  *   and ends one without a length at the epoch. The property itself is read right.
  * - A RECURRENCE-ID event replaces the instance it names.
  *
+ * The local time of an occurrence is the one libical gives in the zone of DTSTART.
+ *
  * icalcomponent_foreach_recurrence is called for each event as well. It must agree
  * unless the event has one of the first three causes. Each is counted. */
 
 struct occurrence {
-    long long start, end;
+    long long start, end, wall;
     int order;
+    size_t place; /* Where the list held it, so that sorting keeps equal starts in order. */
     const char *name;
 };
 
@@ -29,23 +32,25 @@ struct occurrences {
 
 static struct {
     size_t cases, events, occurrences, skipped, late_ends, misplaced, agreed, dropped, overridden, cancelled;
-    size_t excluded, added;
+    size_t excluded, added, listed, moved, elsewhere;
 } tally;
 
-static void add_occurrence(struct occurrences *list, long long start, long long end, int order,
+static void add_occurrence(struct occurrences *list, long long start, long long end, long long wall, int order,
                            const char *name) {
     if (list->used == list->size) {
         list->size = list->size ? list->size * 2 : 256;
         list->items = realloc(list->items, list->size * sizeof(*list->items));
         if (!list->items) fail("out of memory");
     }
-    list->items[list->used++] = (struct occurrence){start, end, order, name};
+    list->items[list->used] = (struct occurrence){start, end, wall, order, list->used, name};
+    ++list->used;
 }
 
 static int by_start(const void *left, const void *right) {
     const struct occurrence *a = left, *b = right;
     if (a->start != b->start) return a->start < b->start ? -1 : 1;
-    return a->order - b->order;
+    if (a->order != b->order) return a->order - b->order;
+    return a->place < b->place ? -1 : a->place > b->place;
 }
 
 static int in_window(long long start, long long end, long long from, long long to) {
@@ -59,6 +64,19 @@ static int is_skipped(struct icaltimetype time) {
     return back.hour != time.hour || back.minute != time.minute || back.day != time.day;
 }
 
+/* Whether two zoned or UTC times are written in different zones. */
+static int other_zone(struct icaltimetype left, struct icaltimetype right) {
+    const char *a = icaltime_get_tzid(left), *b = icaltime_get_tzid(right);
+    return strcmp(a ? a : "", b ? b : "") != 0;
+}
+
+/* The local time of an occurrence in the zone of DTSTART, counted as if it were UTC. */
+static long long wall_of(struct icaltimetype time, struct icaltimetype start) {
+    if (!other_zone(time, start)) return as_utc(time);
+    ++tally.moved;
+    return as_utc(icaltime_convert_to_zone(time, (icaltimezone *)start.zone));
+}
+
 /* The end of an occurrence: days on the local date, then elapsed seconds. */
 static long long end_of(struct icaltimetype start, struct icaldurationtype length) {
     struct icaldurationtype days = length;
@@ -69,7 +87,7 @@ static long long end_of(struct icaltimetype start, struct icaldurationtype lengt
 
 static void collect_raw(icalcomponent *event, const struct icaltime_span *span, void *data) {
     (void)event;
-    add_occurrence(data, (long long)span->start, (long long)span->end, 0, "");
+    add_occurrence(data, (long long)span->start, (long long)span->end, 0, 0, "");
 }
 
 /* One event's recurrence set inside the window, before overrides. */
@@ -101,24 +119,35 @@ static void event_set(icalcomponent *event, long long from, long long to, int or
                 ++tally.excluded;
                 continue;
             }
-            add_occurrence(&own, at, end_of(time, length), order, name);
+            add_occurrence(&own, at, end_of(time, length), wall_of(time, start), order, name);
         }
         icalrecur_iterator_free(iterator);
         icalrecurrencetype_unref(recur);
     } else if (!icalproperty_recurrence_is_excluded(event, &start, &start)) {
-        add_occurrence(&own, instant_of(start), end_of(start, length), order, name);
+        add_occurrence(&own, instant_of(start), end_of(start, length), as_utc(start), order, name);
     }
     size_t dates = 0;
+    int zoned = 0;
     struct icaltimetype listed[64];
     for (icalproperty *date = icalcomponent_get_first_property(event, ICAL_RDATE_PROPERTY); date;
          date = icalcomponent_get_next_property(event, ICAL_RDATE_PROPERTY)) {
         if (dates == 64) fail("too many RDATE values");
-        listed[dates++] = icalproperty_get_datetime_with_component(date, event);
+        /* The parser makes one property of each value in a list. */
+        listed[dates] = icalproperty_get_datetime_with_component(date, event);
+        if (icaltime_is_null_time(listed[dates])) fail("%s: libical cannot read an RDATE", name);
+        zoned |= listed[dates].zone && !icaltime_is_utc(listed[dates]);
+        ++dates;
     }
     for (size_t i = 0; i < dates; ++i) {
         if (icalproperty_recurrence_is_excluded(event, &start, &listed[i])) continue;
-        add_occurrence(&own, instant_of(listed[i]), end_of(listed[i], length), order, name);
+        add_occurrence(&own, instant_of(listed[i]), end_of(listed[i], length), wall_of(listed[i], start), order, name);
         ++tally.added;
+    }
+    for (icalproperty *date = icalcomponent_get_first_property(event, ICAL_EXDATE_PROPERTY); date;
+         date = icalcomponent_get_next_property(event, ICAL_EXDATE_PROPERTY)) {
+        struct icaltimetype value = icalproperty_get_datetime_with_component(date, event);
+        if (icaltime_is_null_time(value)) fail("%s: libical cannot read an EXDATE", name);
+        tally.elsewhere += other_zone(value, start);
     }
     qsort(own.items, own.used, sizeof(*own.items), by_start);
     size_t kept = 0;
@@ -144,7 +173,7 @@ static void event_set(icalcomponent *event, long long from, long long to, int or
     }
     starts += own.used != raw.used;
     /* A listed date that libical places as if its TZID were UTC, or ends in 1970. */
-    int misplaced = dates && ((start.zone && !icaltime_is_utc(start)) || icaldurationtype_is_null_duration(length));
+    int misplaced = dates && (zoned || icaldurationtype_is_null_duration(length));
     if (skipped) {
         ++tally.skipped;
     } else if (misplaced && (starts || ends)) {
@@ -156,7 +185,9 @@ static void event_set(icalcomponent *event, long long from, long long to, int or
     } else {
         ++tally.agreed;
     }
-    for (size_t i = 0; i < own.used; ++i) add_occurrence(out, own.items[i].start, own.items[i].end, order, name);
+    for (size_t i = 0; i < own.used; ++i) {
+        add_occurrence(out, own.items[i].start, own.items[i].end, own.items[i].wall, order, name);
+    }
     free(own.items);
     free(raw.items);
 }
@@ -198,7 +229,7 @@ static void expected_occurrences(icalcomponent *root, const char *line, long lon
     qsort(all.items, all.used, sizeof(*all.items), by_start);
     fprintf(out, "%s\n", line);
     for (size_t i = 0; i < all.used; ++i) {
-        fprintf(out, "%s %lld %lld\n", all.items[i].name, all.items[i].start, all.items[i].end);
+        fprintf(out, "%s %lld %lld %lld\n", all.items[i].name, all.items[i].start, all.items[i].end, all.items[i].wall);
     }
     tally.occurrences += all.used;
     ++tally.cases;
@@ -308,6 +339,25 @@ static void begin_event(FILE *out, const char *uid) {
     fprintf(out, "BEGIN:VEVENT\r\nUID:%s\r\nDTSTAMP:20240101T000000Z\r\nSUMMARY:e%zu\r\n", uid, event_number++);
 }
 
+/* Give an event a DTEND, a DURATION or neither. */
+static void write_length(FILE *out, const struct form *form, struct icaltimetype start, size_t pick) {
+    int shape = (int)(pick % 5);
+    if (start.is_date) {
+        struct icaltimetype end = start;
+        icaltime_adjust(&end, shape, 0, 0, 0);
+        if (shape == 1 || shape == 2) time_text(out, "DTEND", form, end);
+        if (shape == 3) fprintf(out, "DURATION:P1W\r\n");
+        if (shape == 4) fprintf(out, "DURATION:P2D\r\n");
+    } else {
+        struct icaltimetype end = start;
+        icaltime_adjust(&end, 1, 1, 0, 0);
+        if (shape == 1) time_text(out, "DTEND", form, end);
+        if (shape == 2) fprintf(out, "DURATION:PT30M\r\n");
+        if (shape == 3) fprintf(out, "DURATION:P1DT1H30M\r\n");
+        if (shape == 4) fprintf(out, "DURATION:P1D\r\n");
+    }
+}
+
 /* Write one event of the grid, or return 0 when the rule has no instance to start at. */
 static int write_event(FILE *out, icalcomponent *zones, const char *rule, const struct form *form,
                        struct icaltimetype from, int ending, size_t pick) {
@@ -336,21 +386,7 @@ static int write_event(FILE *out, icalcomponent *zones, const char *rule, const 
     snprintf(uid, sizeof(uid), "u%zu", event_number);
     begin_event(out, uid);
     time_text(out, "DTSTART", form, start);
-    int shape = (int)(pick % 5);
-    if (start.is_date) {
-        struct icaltimetype end = start;
-        icaltime_adjust(&end, shape, 0, 0, 0);
-        if (shape == 1 || shape == 2) time_text(out, "DTEND", form, end);
-        if (shape == 3) fprintf(out, "DURATION:P1W\r\n");
-        if (shape == 4) fprintf(out, "DURATION:P2D\r\n");
-    } else {
-        struct icaltimetype end = start;
-        icaltime_adjust(&end, 1, 1, 0, 0);
-        if (shape == 1) time_text(out, "DTEND", form, end);
-        if (shape == 2) fprintf(out, "DURATION:PT30M\r\n");
-        if (shape == 3) fprintf(out, "DURATION:P1DT1H30M\r\n");
-        if (shape == 4) fprintf(out, "DURATION:P1D\r\n");
-    }
+    write_length(out, form, start, pick);
     fprintf(out, "RRULE:%s\r\n", text);
     if (pick % 3 == 0) {
         for (size_t i = pick % 4; i < known && i < 24 && times[i].year < 2100; i += 5) time_text(out, "EXDATE", form, times[i]);
@@ -377,6 +413,98 @@ static int write_event(FILE *out, icalcomponent *zones, const char *rule, const 
         }
     }
     return 1;
+}
+
+/* Several values in one property. */
+static void time_list(FILE *out, const char *name, const struct form *form, const struct icaltimetype *times,
+                      size_t count) {
+    fprintf(out, "%s%s:", name, form->parameter);
+    for (size_t i = 0; i < count; ++i) {
+        const char *text = icaltime_as_ical_string(times[i]);
+        fprintf(out, "%s%s%s", i ? "," : "", text, *form->suffix && !strchr(text, 'Z') ? "Z" : "");
+    }
+    fprintf(out, "\r\n");
+    tally.listed += count;
+}
+
+/* Write an event whose RDATE and EXDATE hold lists, in another zone where DTSTART has one. */
+static int write_lists(FILE *out, icalcomponent *zones, const char *rule, const struct form *form,
+                       struct icaltimetype from, size_t pick) {
+    static const struct form elsewhere[] = {
+        {";TZID=XICAL/North", "", "XICAL/North", 2, 30},
+        {";TZID=XICAL/South", "", "XICAL/South", 2, 45},
+        {"", "Z", "UTC", 14, 0},
+    };
+    /* A skipped and a repeated time in each of the zones above, and two plain ones. */
+    static const int changes[][2][2] = {{{3, 10}, {11, 3}}, {{10, 6}, {4, 7}}, {{3, 9}, {11, 2}}};
+    struct icaltimetype times[64], values[4];
+    char uid[32];
+    if (!rule_times(rule, from, times, 1) || times[0].year > 2105) {
+        ++tally.dropped;
+        return 0;
+    }
+    struct icaltimetype start = times[0];
+    size_t known = rule_times(rule, start, times, 64), other = pick % 3, used = 0;
+    const struct form *target = form;
+    if (form->zone) {
+        if (!strcmp(elsewhere[other].zone, form->zone)) other = (other + 1) % 3;
+        target = &elsewhere[other];
+    }
+    struct icaltimetype model = in_form(target, zones, 2024, 1, 1);
+    snprintf(uid, sizeof(uid), "u%zu", event_number);
+    begin_event(out, uid);
+    time_text(out, "DTSTART", form, start);
+    write_length(out, form, start, pick);
+    fprintf(out, "RRULE:%s", rule);
+    if (pick % 4 == 3) fprintf(out, ";COUNT=%zu", pick % 60 + 1);
+    fprintf(out, "\r\n");
+    if (pick % 7) {
+        /* Instances of the rule, each at the same instant in the other zone. */
+        for (size_t i = pick % 3; i < known && used < 3 && times[i].year < 2100; i += 2) {
+            values[used++] = form->zone ? icaltime_convert_to_zone(times[i], (icaltimezone *)model.zone) : times[i];
+        }
+        if (used) time_list(out, "EXDATE", target, values, used);
+    }
+    /* A time on a clock change, one that another EXDATE or instance may name, and a repeat. */
+    used = 0;
+    for (size_t i = 0; i < 2; ++i) {
+        values[used] = model;
+        values[used].month = changes[other][(i + pick) % 2][0];
+        values[used++].day = changes[other][(i + pick) % 2][1];
+    }
+    if (known > 3 && times[3].year < 2100) {
+        values[used++] = form->zone ? icaltime_convert_to_zone(times[3], (icaltimezone *)model.zone) : times[3];
+    }
+    values[used] = values[0];
+    ++used;
+    time_list(out, "RDATE", target, values, used);
+    fprintf(out, "END:VEVENT\r\n");
+    return 1;
+}
+
+/* Events for questions RFC 5545 leaves open; PARITY.md names the answers.
+ * The second Sunday of March 2024, and the 02:30 of that day, fall in a gap. */
+static const char *const open_questions[] = {
+    /* A position counts the days of the month, also one whose time is skipped. */
+    "DTSTART;TZID=XICAL/North:20240114T023000\r\nRRULE:FREQ=MONTHLY;BYDAY=SU;BYSETPOS=2\r\n",
+    "DTSTART;TZID=XICAL/North:20240121T023000\r\nRRULE:FREQ=MONTHLY;BYDAY=SU;BYSETPOS=3\r\n",
+    "DTSTART;TZID=XICAL/North:20240121T023000\r\nRRULE:FREQ=MONTHLY;BYDAY=SU;BYSETPOS=3,-4;COUNT=9\r\n",
+    /* A day from a UTC time has 24 hours, also where DTSTART's zone changes its clock. */
+    "DTSTART;TZID=XICAL/North:20240301T090000\r\nDURATION:P1D\r\nRDATE:20240309T140000Z,20241102T130000Z\r\n",
+    "DTSTART;TZID=XICAL/North:20240301T090000\r\nDURATION:P1D\r\n"
+    "RDATE;TZID=XICAL/North:20240309T090000,20241102T090000\r\n",
+    /* A cancelled event without an end, and an override of it that is not cancelled. */
+    "DTSTART:20240105T090000Z\r\nRRULE:FREQ=DAILY\r\nSTATUS:CANCELLED\r\n",
+    "RECURRENCE-ID:20240106T090000Z\r\nDTSTART:20240106T100000Z\r\n",
+};
+
+static void write_open_questions(FILE *out) {
+    char uid[32];
+    for (size_t i = 0; i < sizeof(open_questions) / sizeof(open_questions[0]); ++i) {
+        if (strncmp(open_questions[i], "RECURRENCE-ID", 13)) snprintf(uid, sizeof(uid), "u%zu", event_number);
+        begin_event(out, uid);
+        fprintf(out, "%sEND:VEVENT\r\n", open_questions[i]);
+    }
 }
 
 static long long day_start(int year, int month, int day) {
@@ -428,11 +556,18 @@ static const struct {
     {"RDATE;VALUE=PERIOD:20240110T090000Z/PT1H", "unsupported-property:RDATE", 2},
     {"RRULE:FREQ=DAILY;COUNT=5\r\nEXRULE:FREQ=DAILY;INTERVAL=2;COUNT=2", "unsupported-property:EXRULE", 3},
     {"RECURRENCE-ID;RANGE=THISANDFUTURE:20240105T090000Z", "unsupported-property:RECURRENCE-ID;RANGE", 1},
+    {"RRULE:FREQ=DAILY;COUNT=1000000", "rule-limit:COUNT", 87},
+    {"RRULE:FREQ=DAILY;INTERVAL=1025", "rule-limit:INTERVAL", 1},
+    {"RRULE:FREQ=DAILY;INTERVAL=1000000", "rule-limit:INTERVAL", 1},
+    {"RRULE:FREQ=DAILY;UNTIL=20240101T000000Z", "invalid-rule:UNTIL", 0},
+    {"DURATION:P3660DT87840H", "too-long", 1},
 };
 #define REFUSED (sizeof(refused) / sizeof(refused[0]))
 
-static void write_refused(FILE *expected, FILE *cases) {
+/* Returns how many of them libical finds occurrences of. */
+static size_t write_refused(FILE *expected, FILE *cases) {
     long long from = day_start(2024, 1, 1), to = day_start(2024, 4, 1);
+    size_t expanded = 0;
     for (size_t i = 0; i < REFUSED; ++i) {
         char name[64];
         snprintf(name, sizeof(name), "refused-%zu.ics", i);
@@ -454,10 +589,12 @@ static void write_refused(FILE *expected, FILE *cases) {
         if (raw.used != refused[i].libical) {
             fail("%s: libical gives %zu occurrences, not %zu", refused[i].lines, raw.used, refused[i].libical);
         }
+        expanded += raw.used > 0;
         free(raw.items);
         icalcomponent_free(root);
         free(text);
     }
+    return expanded;
 }
 
 static void compare_occurrences(const char *project) {
@@ -516,6 +653,23 @@ static void compare_occurrences(const char *project) {
         }
     }
     close_calendar(out, expected, cases, name, narrow, 48);
+    /* Lists of RDATE and EXDATE values, in other zones than DTSTART's. */
+    held = pick = 0;
+    open_calendar(&out, ++file, name, sizeof(name));
+    for (size_t r = 0; r < GRID_RULES; ++r) {
+        for (size_t f = 0; f < FORMS; ++f) {
+            for (size_t s = 0; s < 2; ++s) {
+                struct icaltimetype from = in_form(&forms[f], zones, seeds[s][0], seeds[s][1], seeds[s][2]);
+                held += write_lists(out, zones, grid_rules[r], &forms[f], from, pick++);
+                if (held < 120) continue;
+                close_calendar(out, expected, cases, name, general, 1);
+                open_calendar(&out, ++file, name, sizeof(name));
+                held = 0;
+            }
+        }
+    }
+    write_open_questions(out);
+    close_calendar(out, expected, cases, name, general, 1);
     /* The calendar the agenda demo and the native tests read. */
     char *agenda;
     snprintf(command, sizeof(command), "%s/fixtures/agenda.ics", project);
@@ -528,7 +682,7 @@ static void compare_occurrences(const char *project) {
     icalcomponent *root = parse_clean("agenda.ics");
     expected_occurrences(root, agenda_case, 1709078400, 1710720000, expected);
     icalcomponent_free(root);
-    write_refused(expected, cases);
+    size_t expanded = write_refused(expected, cases);
     fclose(expected);
     fclose(cases);
     icalcomponent_free(zones);
@@ -543,13 +697,16 @@ static void compare_occurrences(const char *project) {
     compare_text("occurrences", left, right);
     printf("libical matched %zu occurrences of %zu events (%zu written, %zu without a possible start) in %zu windows\n",
            tally.occurrences, tally.events, event_number, tally.dropped, tally.cases);
-    printf("  %zu events refused by name that libical expands\n", REFUSED);
+    printf("  %zu more events refused by name; libical finds occurrences of %zu\n", REFUSED, expanded);
     printf("  %zu excluded by EXDATE, %zu RDATE values, %zu replaced by an override, %zu cancelled\n",
            tally.excluded, tally.added, tally.overridden, tally.cancelled);
+    printf("  %zu values written in lists; %zu occurrences from an RDATE in another zone than DTSTART, %zu EXDATE values in one\n",
+           tally.listed, tally.moved, tally.elsewhere);
     printf("  icalcomponent_foreach_recurrence agreed for %zu events; %zu more meet a skipped time, %zu a repeated end "
            "and %zu a misplaced RDATE\n",
            tally.agreed, tally.skipped, tally.late_ends, tally.misplaced);
-    if (!tally.skipped || !tally.late_ends || !tally.misplaced || !tally.overridden || !tally.cancelled || !tally.excluded) {
+    if (!tally.skipped || !tally.late_ends || !tally.misplaced || !tally.overridden || !tally.cancelled || !tally.excluded ||
+        !tally.listed || !tally.moved || !tally.elsewhere) {
         fail("the grid no longer reaches every case");
     }
     free(left);

@@ -37,8 +37,8 @@ cli main(directory: Path, cases: Path) [fs, error] {
     ) {
       Err(error) => print f"refused {occurrences.describe(error)}"
       Ok(found) => {
-        for {component, start, end} in found {
-          print f"{names[component]} {start} {end}"
+        for {component, start, end, wall} in found {
+          print f"{names[component]} {start} {end} {wall}"
         }
       }
     }
