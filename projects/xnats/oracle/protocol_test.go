@@ -23,9 +23,10 @@ func exchange(t *testing.T, broker brokerProcess, sent string, length int) (stri
 	if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "INFO ") {
 		t.Fatalf("unexpected greeting %q: %v", line, err)
 	}
-	if _, err := conn.Write([]byte(sent)); err != nil {
-		t.Fatal(err)
-	}
+	// A broker that refuses a message can close while the rest is on its way.
+	// The write fails then, which macOS reports more often, and the reader says
+	// what came before and that the connection is closed.
+	go conn.Write([]byte(sent))
 	var got []byte
 	part := make([]byte, 64*1024)
 	for {

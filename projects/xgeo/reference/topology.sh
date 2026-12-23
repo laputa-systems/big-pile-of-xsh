@@ -12,7 +12,7 @@ mkdir -p "$out"
 static=
 if [ "$(uname -s)" = Linux ]; then static=-static; fi
 compile() {
-    "${CC:-cc}" $static -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O3 -I"$h3/src/h3lib/include" \
+    "${CC:-cc}" $static -std=c11 -ffp-contract=off -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O3 -I"$h3/src/h3lib/include" \
         "reference/$1.c" "$h3/lib/libh3.a" -lm -o "$out/$1"
 }
 # Print a line with the seconds since the last one.
