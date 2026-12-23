@@ -464,9 +464,9 @@ pure overridden(plans: List[Plan], clocks: Map[Clock]) -> Result[Map[List[Int]],
 ##
 ## An occurrence overlaps when it starts before `to` and ends after `from`; one
 ## without a length must start in the window. A RECURRENCE-ID event replaces the
-## instance it names, and cancelled events and instances are left out. An event
-## that cannot be expanded exactly is an error that names it, and so is a result of
-## more than `limit` occurrences.
+## instance it names, and cancelled events and instances are left out; a cancelled
+## event is read but not expanded. An event that cannot be expanded exactly is an
+## error that names it, and so is a result of more than `limit` occurrences.
 export pure expand(
   source: calendar.Calendar,
   from: Int,
@@ -483,6 +483,8 @@ export pure expand(
   var periods = 0
   for unmeasured in plans {
     let plan = with_length(unmeasured, clocks)?
+    # Overrides of a cancelled event are plans of their own and stay.
+    continue when plan.cancelled
     var hidden: Map[Int, Bool] = {[instant_of(clocks, value)]: true for value in plan.removed}
     if plan.original == null and plan.uid in moved {
       for at in moved[plan.uid] { hidden[at] = true }
@@ -517,7 +519,6 @@ export pure expand(
       own = own |> where .start not in hidden |> collect()
     }
 
-    continue when plan.cancelled
     return Err(TooManyOccurrences) when found.len() + own.len() > limit
     found += own
   }

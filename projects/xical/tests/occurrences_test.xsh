@@ -182,6 +182,18 @@ test overrides_replace_and_cancel_instances {
   assert refusal(master + dated) == "mismatched-type:RECURRENCE-ID in u"
 }
 
+# A cancelled event is not expanded, so its rule cannot exceed a limit.
+test a_cancelled_event_costs_no_occurrences {
+  let endless = event("u", START + "RRULE:FREQ=DAILY\r\nSTATUS:CANCELLED\r\n")
+  let other = event("other", START)
+  assert refusal(endless + other, limit: 1) == "1 occurrences"
+  let distant = event("u", "DTSTART:10000105T090000Z\r\nRRULE:FREQ=DAILY;COUNT=900000\r\nSTATUS:CANCELLED\r\n")
+  assert refusal(distant + other) == "1 occurrences"
+  let moved = event("u", "RECURRENCE-ID:20240106T090000Z\r\nDTSTART:20240106T120000Z\r\n")
+  assert starts(endless + moved, limit: 1) == [1704542400]
+  assert starts(moved + endless, limit: 1) == [1704542400]
+}
+
 test windows_are_half_open {
   let hour = event("u", START + "DURATION:PT1H\r\n")
   assert starts(hour, from: 1704448799, to: 1704448800).len() == 1
