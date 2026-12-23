@@ -1,11 +1,7 @@
-##! L0 probe and regression cases for current XSH HTTP/2 exposure.
-##
-## The only server-side HTTP request parser exposed by `net` is
-## `net.parse_request_head`, which documents HTTP/1.1 input. These fixed,
-## local probes show that the HTTP/2 client connection preface (RFC 9113
-## section 3.5) and a binary HTTP/2 frame header are rejected as malformed,
-## while an HTTP/1.1 gRPC-shaped head still parses. When a generic HTTP/2
-## transport is exposed, update this probe and PARITY.md/FEEDBACK.md F-01.
+##! `net.parse_request_head` reads HTTP/1.1. The client preface (RFC 9113
+##! section 3.5) and a binary frame header are malformed input to it, so a server
+##! that takes both protocols can tell them apart. HTTP/2 itself is behind
+##! `TcpConnection.http2_server`.
 
 use bytes
 use net

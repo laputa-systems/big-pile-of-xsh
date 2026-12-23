@@ -1,11 +1,9 @@
 # xgrpc — gRPC and Protocol Buffers in XSH
 
 Native protobuf wire codec, typed messages driven by a `protoc` descriptor
-set, a bounded FileDescriptorProto metadata decoder, gRPC length-prefixed message framing
-and HTTP/2 frame-header helpers. No HTTP/2 state machine, no `.proto`
-parsing, no code generation and no RPC runtime. This is not a gRPC
-implementation — see
-`PARITY.md` for the frozen denominator and explicit gaps.
+set, a bounded FileDescriptorProto metadata decoder, and gRPC calls over XSH's
+own HTTP/2 connections, as client and as server. There is no `.proto` parsing
+and no code generation. `PARITY.md` has the frozen denominator and the gaps.
 
 ## Layout
 
@@ -31,12 +29,16 @@ implementation — see
   oneof, source info and Editions are rejected explicitly.
 - `src/xgrpc/frame.xsh` — gRPC message framing (1-byte flag + 4-byte
   big-endian length) and HTTP/2 9-byte frame headers.
-- `tests/` — 87 tests: typed messages and their JSON against Go goldens, golden vectors from the Go protobuf oracle,
+- `src/xgrpc/rpc.xsh` — metadata, status, deadlines and the messages of a
+  call, for both sides, and `call`, which runs one client call to its end.
+- `tests/` — 93 tests: calls between two XSH processes, typed messages and their JSON against Go goldens, golden vectors from the Go protobuf oracle,
   descriptorpb FileDescriptorProto goldens, roundtrips, packed/unpacked
   equivalence, packed fixed-width goldens and malformed lengths, IEEE
   binary32/binary64 boundary and rounding regressions, negative cases, and
-  `tests/http2_exposure.xsh` (HTTP/1.1 head parser rejects the HTTP/2
-  client preface and a binary SETTINGS frame header; see FEEDBACK.md F-01).
+  `tests/http2_exposure.xsh` (the HTTP/1.1 head parser rejects HTTP/2 input).
+- `fixtures/rpc_client.xsh`, `fixtures/rpc_server.xsh` — a client and a server
+  with a unary call, a stream each way and many two-way calls at once. The
+  comparison runs them against gRPC for Go in all four pairings.
 - `fixtures/conformance.xsh` — testee for upstream's conformance protocol,
   with Protobuf or JSON as input and output. PARITY.md has the results and says which runner was used.
 - `reference.lock.json` — pins and golden-oracle provenance.
@@ -78,6 +80,28 @@ let again = typed.decode(pool, "xgrpc.lane2.Point", data)?
 needed. `decode`, `merge` and `encode` take limits, by default 4 MiB and 100
 nested levels.
 
+## Calls
+
+```xsh
+use net
+use xgrpc.rpc
+
+let connection = net.connect("127.0.0.1", 50051, timeout: 5s)?
+let http2 = connection.http2_client()?
+let reply = rpc.call(http2, "127.0.0.1:50051", "/shapes.Shapes/Move", [data], timeout_ms: 2000)?
+let answer = reply.messages[0]
+```
+
+For TLS, call `tls_connect` with `alpn: ["h2"]` before `http2_client`. A
+status other than OK is `RpcError.Refused` with its code, message and trailers.
+`call` takes one call at a time. A program with several, and every server,
+takes the events of `next_event` itself and uses the pure half of the module, as
+`fixtures/rpc_server.xsh` does.
+
+A server knows that its last answers left when `next_event` returns `Closed` with
+code 0 after `finish`. If the connection ended with anything unsent, the same call
+fails instead. That a client received an answer only the client can say.
+
 ## Design notes
 
 - **Unsigned 64-bit values are (hi, lo) pairs.** XSH `Int` is signed
@@ -97,10 +121,9 @@ nested levels.
 ## Status
 
 Implemented: wire codec, flat schema codec, typed messages for proto2,
-proto3 and edition 2023 descriptor sets, MessageSet on the wire, their JSON form, a conformance testee, FileDescriptorProto metadata decoder and framing
-helpers.
+proto3 and edition 2023 descriptor sets, MessageSet on the wire, their JSON form, a conformance testee, a FileDescriptorProto metadata decoder, and unary and
+streaming calls over HTTP/2 with metadata, status, deadlines and cancellation.
 Not supported (see PARITY.md): editions other than 2023, extension values as typed fields,
 default values, the text format, `.proto` parsing and code
-generation, HTTP/2 transport (current XSH exposure audit in FEEDBACK.md F-01),
-metadata/status/trailers, TLS, compression, deadlines/cancellation, and any
-RPC client/server.
+generation, compressed messages, and what gRPC libraries add on top of a call:
+name resolution, load balancing, retries, health checks and reflection.
