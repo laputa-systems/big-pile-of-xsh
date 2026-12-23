@@ -1,4 +1,4 @@
-# Compares every lane with its pinned reference on both Linux architectures. The
+# Compares every lane with its pinned reference on both Linux architectures and macOS. The
 # comparisons take minutes and download the references, so they run only when a
 # reference, a comparison or the tool pin changes, or by hand.
 name: oracles
@@ -81,3 +81,47 @@ jobs:
               ln -s /usr/bin/jq /usr/local/bin/jaq
               command -v ninja || ln -s /usr/bin/samu /usr/local/bin/ninja
               PATH=/tools:$PATH dev/oracle xgeo'
+
+  # One job for all lanes, because Mac runners are few. A lane that fails does not
+  # stop the others.
+  mac:
+    name: all lanes (xcode-27)
+    runs-on: xcode-27
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.5
+          cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
+          enable-cache: false
+      - name: Install the reference build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install --quiet bison cmake coreutils flex jq ninja
+          uv python install 3.14.11
+          mkdir "$RUNNER_TEMP/bin"
+          ln -s "$(command -v jq)" "$RUNNER_TEMP/bin/jaq"
+          command -v python3.14 || ln -s "$(uv python find 3.14.11)" "$RUNNER_TEMP/bin/python3.14"
+          command -v sha256sum || ln -s "$(brew --prefix coreutils)/bin/gsha256sum" "$RUNNER_TEMP/bin/sha256sum"
+          printf '%s\n' "$(brew --prefix flex)/bin" "$(brew --prefix bison)/bin" "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Compare every lane with its reference
+        run: |
+          tools=$(dev/acquire)
+          failed=
+          for lane in xnats xarrow xgrpc xpg xwasm xcrdt xical xgeo; do
+            echo "::group::$lane"
+            if PATH="$tools:$PATH" dev/oracle "$lane"; then result=ok; else result=FAILED; failed="$failed $lane"; fi
+            echo "::endgroup::"
+            echo "$lane: $result"
+          done
+          test -z "$failed" || { echo "failed:$failed"; exit 1; }

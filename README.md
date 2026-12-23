@@ -22,7 +22,7 @@ directory. A direct `xsht test` also discovers all eight test roots.
 
 ## External qualification
 
-Run `dev/check qualification` manually on macOS arm64 or Linux x86_64. The eight
+Run `dev/check qualification` manually on macOS arm64 or Linux. The eight
 `oracle-<lane>` profiles can also run independently, for example
 `dev/check oracle-xpg`. Each runs its native suite before the reference.
 A failed prerequisite fails that run. The default profile stays offline
@@ -40,17 +40,14 @@ The locks name the NATS server digest, PyArrow wheel and protoc archive for
 each target, and a host without an entry fails with an error that names it.
 
 - **macOS arm64:** with Homebrew, prepend `/opt/homebrew/opt/bison/bin` to PATH.
-  Install the [pinned NATS server](projects/xnats/reference.lock.json) with the
-  recorded Go command. Set NATS_SERVER to its absolute path if it is outside the
-  default Go bin directory.
 - **Linux:** use a glibc host, because the reference tools are glibc builds. The
-  XSH under test stays the static musl release. The launcher builds the NATS
-  server itself. It also needs `musl-gcc` (Ubuntu `musl-tools`): H3 is built
+  XSH under test stays the static musl release. It also needs `musl-gcc` (Ubuntu `musl-tools`): H3 is built
   against musl so that both sides use the
   [same libm](projects/xgeo/PARITY.md#the-reference-libm).
 
-Linux arm64 entries are pinned but have not run. The native profile runs on
-all three supported platforms.
+The launcher builds the NATS server and checks its digest. The
+[oracles workflow](.github/workflows/oracles.yml) runs all eight comparisons on Linux
+x86_64 and arm64 and on macOS arm64 when a reference or a tool pin changes.
 
 ## Performance
 
@@ -300,9 +297,9 @@ Foreign tools stay outside the production import path.
 |---|---:|---|
 | [xnats](projects/xnats/PARITY.md) | 99 | Pinned nats-server and nats.go: raw protocol inputs, headers, delivery limits, queues, request/reply and draining answered alike; sessions that reconnect, refuse oversized messages and report lost ones as nats.go does; healthy delivery while one subscriber stalls. 7 inputs refused by xnats alone |
 | [xarrow](projects/xarrow/PARITY.md) | 92 | PyArrow 26.0.1 in both directions: all integer and float widths, dates, times, timestamps, durations, text, binary, lists and structs, as streams and files, with dictionaries read. 12,978 values read alike, 346 rewritten inputs compared, 82 refused ones, 48 of which PyArrow refuses too |
-| [xgrpc](projects/xgrpc/PARITY.md) | 79 | Typed messages from a protoc descriptor set against Go and pure-Python Protobuf: 112 named cases, 2,000 seeded messages, 66 descriptor sets judged by Go and protoc, and the official conformance cases: 2,999 of 4,274 pass, 1,274 are skipped for a named reason and 1 recommended case fails. No RPC transport |
+| [xgrpc](projects/xgrpc/PARITY.md) | 87 | Typed messages from a protoc descriptor set against Go and pure-Python Protobuf: 112 named cases, 2,000 seeded messages, 66 descriptor sets judged by Go and protoc, and the official conformance cases: 6,287 of 6,358 pass, JSON included, 68 are skipped for a named reason and 3 recommended cases fail. 1,500 seeded messages written as JSON alike. No RPC transport |
 | [xpg](projects/xpg/PARITY.md) | 52 | PostgreSQL 16.16 baseline and pinned 20devel. pgx and XSH run the same 166 steps of prepared statements, typed values, arrays, portals, limits, cancellation and errors with equal transcripts. No SCRAM or TLS |
-| [xwasm](projects/xwasm/PARITY.md) | 164 | Pinned WABT: 1,266 execution results including 191 traps, 68 WAT validation cases, 155 raw modules, 52 modules that use later features. Of the official test suite 6,406 commands pass, 36,175 need a feature named as unsupported and none fail |
+| [xwasm](projects/xwasm/PARITY.md) | 168 | Pinned WABT: 4,225 execution results including float bits, 206 raw modules, 57 modules that use later features. Of the official test suite 35,294 commands pass, 7,287 need a feature named as unsupported and none fail |
 | [xcrdt](projects/xcrdt/PARITY.md) | 59 | Automerge 3.6.0 in both directions: nested maps, lists, text, counters and concurrent edits. 742 list and 401 document changes from seeded histories are byte-identical, damaged changes are refused or reload in Automerge, and every state agrees |
 | [xical](projects/xical/PARITY.md) | 71 | Pinned libical: 1,025 fields of 14 calendars, parsed and emitted, 103 refused files, 31,351 time conversions in zones a calendar defines, and 174,726 occurrences of 10,913 events |
 | [xgeo](projects/xgeo/PARITY.md) | 56 | H3 C: IDs, point-to-cell and cell centers at resolutions 0-15, 3,178,980 hierarchy rows, 82,076 boundaries, 229,227 disk, ring and neighbor rows, 113,553 distance and path rows and 5,624 polygon coverage rows, all matching |
