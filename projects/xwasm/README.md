@@ -3,8 +3,8 @@
 WebAssembly binary decoder, validator, encoder and reference
 interpreter in native XSH. Scoped core only: integer arithmetic,
 control flow, linear memory, globals, funcref tables, calls, segments, start
-functions, bulk memory and traps. No imports, SIMD, GC, multi-memory, WASI, or
-float arithmetic (see `PARITY.md` for the denominator and exclusions).
+functions, bulk memory, float arithmetic and traps. No imports, SIMD, GC,
+multi-memory or WASI (see `PARITY.md` for the denominator and exclusions).
 
 ## Layout
 
@@ -14,7 +14,7 @@ float arithmetic (see `PARITY.md` for the denominator and exclusions).
 - `src/float.xsh` — float operations on bit patterns.
 - `src/validate.xsh` — module indices + stack-type validator.
 - `src/interp.xsh` — fuel-bounded reference interpreter
-  (integer, memory, bulk, control, global, table, call and trap subset).
+  (integer, float, memory, bulk, control, global, table, call and trap subset).
 - `src/encode.xsh` — module re-encoder (decode→encode round-trip).
 - `src/main.xsh` — inspector CLI: decode + validate + summarize; names an
   unsupported feature.
@@ -74,16 +74,14 @@ executed by any test — only controlled fixtures and synthetic instructions.
 
 ## Status
 
-119 of 177 one-byte opcodes and the 15 bulk and saturating instructions execute.
-1,767 results of multi-function calls, loops, globals, tables, segments, a start
-function, numeric, memory and bulk operations and traps match the pinned WABT
-interpreter. The other 58
-are float instructions: they decode and validate, and trap as unsupported when
-executed. Store cost does not depend on memory size.
+All 177 one-byte opcodes and the 15 bulk and saturating instructions execute.
+4,211 results of multi-function calls, loops, globals, tables, segments, a start
+function, integer, float, memory and bulk operations and traps match the pinned WABT
+interpreter. Store cost does not depend on memory size.
 
 Of 42,581 commands in the official core scripts without SIMD and the memory64
-scripts, 22,591 pass, 19,990 are unsupported, and none fails. Most of
-the unsupported ones need float instructions or imports. `PARITY.md` has
+scripts, 34,795 pass, 7,786 are unsupported, and none fails. Most of
+the unsupported ones need imports or 64-bit memories and tables. `PARITY.md` has
 the counts by reason.
 
 The two official memory-limit fixtures match the pinned WABT validator. So do

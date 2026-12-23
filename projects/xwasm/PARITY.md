@@ -169,11 +169,11 @@ these exact binaries. These are the two official corpus cases compared.
 | Memory load/store (i32/i64/f32/f64, sub-byte widths, offset) | yes | done | All 14 loads and 9 stores match WABT at 14 addresses each: aligned, across words and chunks, the last address that fits, one past it, and sums above 2^32, which trap instead of wrapping. `memory` in [execution cases](#execution-cases). |
 | Calls (nested, depth-capped) | yes | done | `reference/calls.wat`: recursion, mutual recursion, argument order, memory shared both ways between caller and callee, writes kept after a trap. The depth cap of 64 callers is lower than WABT's, so only unbounded recursion is compared. |
 | Globals, funcref tables, `call_indirect`, segments, start, `memory.grow` | yes | done | 35 results in [state.wat](reference/state.wat): type mismatch, empty slot and out-of-range index traps, overlapping segments, a write kept after a trap, growth to and past the maximum. Growth stops at 1024 pages. A segment out of bounds or a trap in the start function makes `instantiate` fail: `a_trap_while_starting_is_reported`. |
-| Traps: unreachable, div-by-zero, overflow, memory bounds, call depth, fuel exhaustion, bad export, bad arguments | yes | done | 218 of the 1,767 WABT cases trap and the class matches. Fuel, bad exports and bad arguments have no WABT counterpart: `fuel_is_shared_with_callees`, `bad_export`, `arguments_must_match_the_function_type` |
+| Traps: unreachable, div-by-zero, overflow, memory bounds, call depth, fuel exhaustion, bad export, bad arguments | yes | done | 416 of the 4,211 WABT cases trap and the class matches. Fuel, bad exports and bad arguments have no WABT counterpart: `fuel_is_shared_with_callees`, `bad_export`, `arguments_must_match_the_function_type` |
 | Bulk memory and table instructions: `memory.init/copy/fill`, `data.drop`, `table.init/copy`, `elem.drop` | yes | done | 61 results in [bulk.wat](reference/bulk.wat): overlapping copies in both directions, chunk edges, zero lengths at and past the end, dropped, active and declarative segments, null slots, and no write before a trap. `table.get/set/grow/size/fill` are excluded with the reference types. |
 | Saturating float-to-integer conversions | yes | done | All eight on 52 single or 58 double patterns: `float` in [execution cases](#execution-cases) |
 | Fuel (instruction) budget | yes | done | One budget for a call and everything it calls: `fuel_is_shared_with_callees`, `spin_fuel_exhausted`. A bulk instruction also costs one unit for every eight bytes or for every table slot, so fuel still bounds the work: `bulk_instructions_spend_fuel_by_size` |
-| Float arithmetic (f32/f64 ops, trunc/convert) | L3 scoped | **explicitly unsupported** | Decoder accepts the opcodes; interpreter returns `Unsupported(opcode)` traps. Raw float constants now round-trip through the WABT `float_bits.wat` fixture, including negative NaN payloads. Arithmetic still requires guest rounding and trap semantics. See FEEDBACK.md. |
+| Float arithmetic, comparisons, rounding and conversions (f32, f64) | yes | done | 2,444 results in `float`, [execution cases](#execution-cases), plus every float command of the [official scripts](#official-scripts) that needs no other missing feature. A computed NaN is always the positive canonical one, which the specification allows for `nan:canonical` and `nan:arithmetic`; `abs`, `neg`, `copysign`, loads, stores and reinterpretations keep the bits of a NaN. |
 | Imports, SIMD, GC, reference types, typed function references, tail calls, exception handling, threads, multi-memory, 64-bit memories, table initializers, multi-value blocks | no | excluded | The decoder or validator rejects them. `decode.unsupported` and `validate.unsupported` name the feature, and give null for a defect. See [named features](#named-features). |
 
 ## Execution cases
@@ -192,16 +192,19 @@ the class is compared. The WABT output is stored as `fixtures/*.expected`, so
 | `bulk` | [bulk.wat](reference/bulk.wat) | 61 | 27 |
 | `numeric` | [operations.xsh](reference/operations.xsh) | 842 | 18 |
 | `memory` | [operations.xsh](reference/operations.xsh) | 359 | 161 |
-| `float` | [operations.xsh](reference/operations.xsh) | 440 | 0 |
+| `float` | [operations.xsh](reference/operations.xsh) | 2884 | 198 |
 
 The cases were written for this lane. The official files are in the next section.
-Operand pairs and addresses are fixed lists, not exhaustive.
+Operand pairs and addresses are fixed lists, not exhaustive. The specification leaves the
+sign and payload of a computed NaN open, so the `float` module replaces each one by the
+canonical NaN before the comparison.
 
-Of 177 one-byte opcodes (the 1.0 core and the five sign extensions), 119
-execute and are compared with WABT. The other 58 are float comparisons,
-arithmetic, rounding and conversions. They decode and validate, and trap as
-`Unsupported` when executed. `opcode_inventory_is_complete` checks all 256 byte
-values. After the prefix 0xfc, the 15 instructions 0 to 14 execute as well.
+On 2026-12-23 five generated modules of 20,000 random float cases each also gave the
+same output as WABT. The generator is not kept here.
+
+All 177 one-byte opcodes (the 1.0 core and the five sign extensions) and the 15
+instructions 0 to 14 after the prefix 0xfc execute and are compared with WABT.
+`opcode_inventory_is_complete` checks all 256 byte values.
 
 
 Writing these cases exposed errors that earlier tests did not cover, now fixed:
@@ -245,17 +248,16 @@ allows; the table counts them as unsupported.
 | `assert_exhaustion` | 14 | 3 |
 | `assert_malformed` | 489 | 1072 |
 | `module` | 1187 | 427 |
-| `assert_return` | 16627 | 15477 |
-| `assert_trap` | 2429 | 2169 |
+| `assert_return` | 28754 | 3350 |
+| `assert_trap` | 2504 | 2094 |
 | `assert_uninstantiable` | 19 | 15 |
 | `assert_unlinkable` | 0 | 206 |
 | `assert_invalid` | 1657 | 470 |
-| `action` | 169 | 124 |
-| total | 22591 | 19990 |
+| `action` | 171 | 122 |
+| total | 34795 | 7786 |
 
 | Reason | Commands |
 |---|---:|
-| float instructions | 12190 |
 | imports | 3716 |
 | 64-bit memories and tables | 1976 |
 | reference types | 776 |
@@ -265,7 +267,6 @@ allows; the table counts them as unsupported.
 | reference instructions | 22 |
 | calls longer than 400,000 instructions | 22 |
 | results that depend on a module with imports | 15 |
-| results that depend on a call stopped at a float instruction | 14 |
 | encodings that WABT accepts too | 10 |
 | multiple memories | 9 |
 | calls nested more than 64 deep | 8 |
@@ -273,9 +274,9 @@ allows; the table counts them as unsupported.
 | vector instructions | 4 |
 | memories above 1024 pages | 1 |
 
-A script keeps one instance of a module over many commands. When a call stops at a
-float instruction, or a module with imports would have written to a registered module,
-the memory, table or globals may differ from the script's. A wrong result
+A script keeps one instance of a module over many commands. When a module with imports
+would have written to a registered module, the memory, table or globals may differ from
+the script's. A wrong result
 after that counts as unsupported, not as failed; a right one counts as passed.
 The main module of `br_table.wast` uses reference types, so of that script only the 24
 `assert_invalid` commands pass.
@@ -286,9 +287,8 @@ A refusal for an unsupported feature counts as unsupported. Trap classes are com
 
 One 64-bit table keeps the main module of `call_indirect.wast` from loading. The
 script `call_indirect-derived` changes the three lines that use it to a 32-bit
-table; WABT passes it too. There 88 `assert_return`, 18 `assert_trap`, 2
-`assert_exhaustion`, 22 `assert_invalid` and 3 modules pass, 23 results need float
-instructions, 4 need calls nested more than 64 deep, and 11 are text. It is in the ledger but
+table; WABT passes it too. There 111 `assert_return`, 18 `assert_trap`, 2
+`assert_exhaustion`, 22 `assert_invalid` and 3 modules pass, 4 results need calls nested more than 64 deep, and 11 are text. It is in the ledger but
 not in the totals.
 
 ## Decoding cost
@@ -363,14 +363,25 @@ into a chunk copies that chunk, because the instance still holds the old one.
 Reproduce a row with `fixtures/memory_work.sh PAGES COUNT STRIDE OUT.wasm` and
 `fixtures/memory_work.xsh OUT.wasm`; the old interpreter is at `a1a50fe`.
 
+Bulk memory, more tables per call and float instructions enlarge the interpreter's
+loop. The integer path did not get slower. XSH `6a1d52c9`, 1 page, stride 8:
+
+| Version | COUNT 0 (M) | COUNT 400 (M) | Difference (M) |
+|---|---:|---:|---:|
+| `e88bf8d` | 1,180 | 2,836 | 1,656 |
+| with bulk memory and floats | 1,468 | 3,114 | 1,645 |
+
+A run without work costs more because the sources that XSH checks first are longer.
+
 ## Denominator freeze
 
 L1: decoder/encoder + inspection. L2: validation as above. L3: integer
-arithmetic, control flow, memory, calls, traps, bounded fuel. Excluded
+and float arithmetic, control flow, memory, calls, traps, bounded fuel. Excluded
 from the denominator: SIMD, GC, multi-memory, component model, WASI,
-float arithmetic execution, imports. Tables, globals, segments and
+imports. Tables, globals, segments and
 start functions were excluded at first and are now required, because the
-roadmap's W2 and W3 name them. Bulk memory was excluded too and is now supported. Newer stable features get
+roadmap's W2 and W3 name them. Bulk memory and float execution were excluded too and
+are now supported. Newer stable features get
 explicit `Unsupported` diagnostics rather than silent acceptance.
 
 ## Module encoding benchmark

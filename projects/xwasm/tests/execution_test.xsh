@@ -7,10 +7,6 @@ use validate
 # Inclusive opcode ranges. Every one-byte opcode of the 1.0 core plus the five
 # sign extensions, 177 in all, and the prefix 0xfc.
 const ASSIGNED = [[0, 5], [11, 17], [26, 27], [32, 36], [40, 196], [252, 252]]
-# These 58 decode and then trap as unsupported: float
-# comparisons and arithmetic, and conversions between integers and floats or
-# between float types.
-const NOT_EXECUTED = [[91, 102], [139, 166], [168, 171], [174, 187]]
 
 # Goldens are WABT output, regenerated and compared by reference/execution.sh.
 proc matches(root: Path, name: Str, count: Int) [fs, error] {
@@ -40,7 +36,7 @@ proc matches(root: Path, name: Str, count: Int) [fs, error] {
 
 test bulk_operations_match_wabt { |ctx| matches(ctx.core_dir, "bulk", 61) }
 
-test float_operations_match_wabt { |ctx| matches(ctx.core_dir, "float", 440) }
+test float_operations_match_wabt { |ctx| matches(ctx.core_dir, "float", 2884) }
 
 test calls_loops_and_traps_match_wabt { |ctx| matches(ctx.core_dir, "calls", 30) }
 
@@ -202,17 +198,25 @@ test opcode_inventory_is_complete {
           globals: [interp.I32(0)],
           tables: [interp.Table(1, {})],
         }
+        # The body is not validated: `call 0` recurses until the fuel is spent, and
+        # there is no local 0. Any other surprise would show as another trap.
         let trap = interp.call(instance, "f", [], 10).trap
-        let unsupported = trap == interp.Unsupported(op)
-        assert unsupported == in_ranges(op, NOT_EXECUTED), f"{op}"
-        supported += 1 unless unsupported
+        let expected = [
+          interp.Unreachable,
+          interp.IntegerDivideByZero,
+          interp.UninitializedElement,
+          interp.FuelExhausted,
+          interp.BadLocalIndex(0),
+        ]
+        assert trap == null or trap in expected, f"{op}"
+        supported += 1
       } else {
         test.fail(f"opcode {op} did not decode")
       }
     }
   }
 
-  assert supported == 120
+  assert supported == 178
 }
 
 test memory_size_and_grow_name_only_memory_zero {

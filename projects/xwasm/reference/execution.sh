@@ -34,7 +34,7 @@ for part in numeric memory float; do
 done
 compare numeric 842
 compare memory 359
-compare float 440
+compare float 2884
 # PAGES COUNT STRIDE; the same shapes fixtures/memory_work.sh measures.
 for shape in '1 4 8' '1 200 8' '16 200 8' '1024 200 8' '1024 200 16384'; do
     set -- $shape

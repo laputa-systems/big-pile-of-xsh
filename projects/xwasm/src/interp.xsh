@@ -23,7 +23,6 @@ export enum Trap {
     OutOfBoundsMemoryAccess,
     StackOverflow,
     FuelExhausted,
-    Unsupported(Int),
     BadFuncIndex(Int),
     BadLocalIndex(Int),
     BadExport(Str),
@@ -219,6 +218,15 @@ pure divide_unsigned(a: Int, b: Int) -> Result[Division, Trap] {
 
 pure rem_s64(a: Int, b: Int) -> Result[Int, Trap] {
   if b == 0 { Err(IntegerDivideByZero) } else if b == -1 { Ok(0) } else { Ok(a % b) }
+}
+
+# The integer part of a double as an integer type of `width` bits.
+pure truncate(bits: Int, width: Int, signed: Bool) -> Result[Int, Trap] {
+  match float.to_integer(bits, width, signed) {
+    float.Whole(value) => Ok(value)
+    float.NotANumber => Err(InvalidConversionToInteger)
+    else => Err(IntegerOverflow)
+  }
 }
 
 # Leading zero bits of the low `bits` bits of `value`.
@@ -1183,30 +1191,102 @@ pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallRe
         let p = pop_val(stack)
         stack = push_val(p.stack, I32(if p.value == 0 { 1 } else { 0 }))
       }
-      decode.F32Add => return halt(Unsupported(146), chunks, size, remaining, globals, tables, segments)
-      decode.F32Sub => return halt(Unsupported(147), chunks, size, remaining, globals, tables, segments)
-      decode.F32Mul => return halt(Unsupported(148), chunks, size, remaining, globals, tables, segments)
-      decode.F32Div => return halt(Unsupported(149), chunks, size, remaining, globals, tables, segments)
-      decode.F32Min => return halt(Unsupported(150), chunks, size, remaining, globals, tables, segments)
-      decode.F32Max => return halt(Unsupported(151), chunks, size, remaining, globals, tables, segments)
-      decode.F32Abs => return halt(Unsupported(139), chunks, size, remaining, globals, tables, segments)
-      decode.F32Neg => return halt(Unsupported(140), chunks, size, remaining, globals, tables, segments)
-      decode.F64Add => return halt(Unsupported(160), chunks, size, remaining, globals, tables, segments)
-      decode.F64Sub => return halt(Unsupported(161), chunks, size, remaining, globals, tables, segments)
-      decode.F64Mul => return halt(Unsupported(162), chunks, size, remaining, globals, tables, segments)
-      decode.F64Div => return halt(Unsupported(163), chunks, size, remaining, globals, tables, segments)
-      decode.F64Min => return halt(Unsupported(164), chunks, size, remaining, globals, tables, segments)
-      decode.F64Max => return halt(Unsupported(165), chunks, size, remaining, globals, tables, segments)
-      decode.F64Abs => return halt(Unsupported(153), chunks, size, remaining, globals, tables, segments)
-      decode.F64Neg => return halt(Unsupported(154), chunks, size, remaining, globals, tables, segments)
+      decode.F32Add => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F32(float.arithmetic(.Add, p.a, p.b, true)))
+      }
+      decode.F32Sub => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F32(float.arithmetic(.Sub, p.a, p.b, true)))
+      }
+      decode.F32Mul => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F32(float.arithmetic(.Mul, p.a, p.b, true)))
+      }
+      decode.F32Div => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F32(float.arithmetic(.Div, p.a, p.b, true)))
+      }
+      decode.F32Min => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F32(float.least(p.a, p.b, true)))
+      }
+      decode.F32Max => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F32(float.greatest(p.a, p.b, true)))
+      }
+      decode.F32Abs => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.absolute(p.value, true)))
+      }
+      decode.F32Neg => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.negate(p.value, true)))
+      }
+      decode.F64Add => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F64(float.arithmetic(.Add, p.a, p.b, false)))
+      }
+      decode.F64Sub => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F64(float.arithmetic(.Sub, p.a, p.b, false)))
+      }
+      decode.F64Mul => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F64(float.arithmetic(.Mul, p.a, p.b, false)))
+      }
+      decode.F64Div => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F64(float.arithmetic(.Div, p.a, p.b, false)))
+      }
+      decode.F64Min => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F64(float.least(p.a, p.b, false)))
+      }
+      decode.F64Max => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F64(float.greatest(p.a, p.b, false)))
+      }
+      decode.F64Abs => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.absolute(p.value, false)))
+      }
+      decode.F64Neg => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.negate(p.value, false)))
+      }
       decode.I32WrapI64 => {
         let p = pop_val(stack)
         stack = push_val(p.stack, I32(s32(p.value)))
       }
-      decode.I32TruncF32S => return halt(Unsupported(168), chunks, size, remaining, globals, tables, segments)
-      decode.I32TruncF32U => return halt(Unsupported(169), chunks, size, remaining, globals, tables, segments)
-      decode.I32TruncF64S => return halt(Unsupported(170), chunks, size, remaining, globals, tables, segments)
-      decode.I32TruncF64U => return halt(Unsupported(171), chunks, size, remaining, globals, tables, segments)
+      decode.I32TruncF32S => {
+        let p = pop_val(stack)
+        match truncate(float.widen(p.value), 32, true) {
+          Ok(v) => stack = push_val(p.stack, I32(s32(v)))
+          Err(t) => return halt(t, chunks, size, remaining, globals, tables, segments)
+        }
+      }
+      decode.I32TruncF32U => {
+        let p = pop_val(stack)
+        match truncate(float.widen(p.value), 32, false) {
+          Ok(v) => stack = push_val(p.stack, I32(s32(v)))
+          Err(t) => return halt(t, chunks, size, remaining, globals, tables, segments)
+        }
+      }
+      decode.I32TruncF64S => {
+        let p = pop_val(stack)
+        match truncate(p.value, 32, true) {
+          Ok(v) => stack = push_val(p.stack, I32(s32(v)))
+          Err(t) => return halt(t, chunks, size, remaining, globals, tables, segments)
+        }
+      }
+      decode.I32TruncF64U => {
+        let p = pop_val(stack)
+        match truncate(p.value, 32, false) {
+          Ok(v) => stack = push_val(p.stack, I32(s32(v)))
+          Err(t) => return halt(t, chunks, size, remaining, globals, tables, segments)
+        }
+      }
       decode.I64ExtendI32S => {
         let p = pop_val(stack)
         stack = push_val(p.stack, I64(p.value))
@@ -1215,20 +1295,74 @@ pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallRe
         let p = pop_val(stack)
         stack = push_val(p.stack, I64(u32(p.value)))
       }
-      decode.I64TruncF32S => return halt(Unsupported(174), chunks, size, remaining, globals, tables, segments)
-      decode.I64TruncF32U => return halt(Unsupported(175), chunks, size, remaining, globals, tables, segments)
-      decode.I64TruncF64S => return halt(Unsupported(176), chunks, size, remaining, globals, tables, segments)
-      decode.I64TruncF64U => return halt(Unsupported(177), chunks, size, remaining, globals, tables, segments)
-      decode.F32ConvertI32S => return halt(Unsupported(178), chunks, size, remaining, globals, tables, segments)
-      decode.F32ConvertI32U => return halt(Unsupported(179), chunks, size, remaining, globals, tables, segments)
-      decode.F32ConvertI64S => return halt(Unsupported(180), chunks, size, remaining, globals, tables, segments)
-      decode.F32ConvertI64U => return halt(Unsupported(181), chunks, size, remaining, globals, tables, segments)
-      decode.F64ConvertI32S => return halt(Unsupported(183), chunks, size, remaining, globals, tables, segments)
-      decode.F64ConvertI32U => return halt(Unsupported(184), chunks, size, remaining, globals, tables, segments)
-      decode.F64ConvertI64S => return halt(Unsupported(185), chunks, size, remaining, globals, tables, segments)
-      decode.F64ConvertI64U => return halt(Unsupported(186), chunks, size, remaining, globals, tables, segments)
-      decode.F32DemoteF64 => return halt(Unsupported(182), chunks, size, remaining, globals, tables, segments)
-      decode.F64PromoteF32 => return halt(Unsupported(187), chunks, size, remaining, globals, tables, segments)
+      decode.I64TruncF32S => {
+        let p = pop_val(stack)
+        match truncate(float.widen(p.value), 64, true) {
+          Ok(v) => stack = push_val(p.stack, I64(v))
+          Err(t) => return halt(t, chunks, size, remaining, globals, tables, segments)
+        }
+      }
+      decode.I64TruncF32U => {
+        let p = pop_val(stack)
+        match truncate(float.widen(p.value), 64, false) {
+          Ok(v) => stack = push_val(p.stack, I64(v))
+          Err(t) => return halt(t, chunks, size, remaining, globals, tables, segments)
+        }
+      }
+      decode.I64TruncF64S => {
+        let p = pop_val(stack)
+        match truncate(p.value, 64, true) {
+          Ok(v) => stack = push_val(p.stack, I64(v))
+          Err(t) => return halt(t, chunks, size, remaining, globals, tables, segments)
+        }
+      }
+      decode.I64TruncF64U => {
+        let p = pop_val(stack)
+        match truncate(p.value, 64, false) {
+          Ok(v) => stack = push_val(p.stack, I64(v))
+          Err(t) => return halt(t, chunks, size, remaining, globals, tables, segments)
+        }
+      }
+      decode.F32ConvertI32S => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.from_integer(p.value, true, true)))
+      }
+      decode.F32ConvertI32U => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.from_integer(u32(p.value), true, true)))
+      }
+      decode.F32ConvertI64S => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.from_integer(p.value, true, true)))
+      }
+      decode.F32ConvertI64U => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.from_integer(p.value, false, true)))
+      }
+      decode.F64ConvertI32S => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.from_integer(p.value, true, false)))
+      }
+      decode.F64ConvertI32U => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.from_integer(u32(p.value), true, false)))
+      }
+      decode.F64ConvertI64S => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.from_integer(p.value, true, false)))
+      }
+      decode.F64ConvertI64U => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.from_integer(p.value, false, false)))
+      }
+      decode.F32DemoteF64 => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.demote(p.value)))
+      }
+      decode.F64PromoteF32 => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.promote(p.value)))
+      }
       decode.I32ReinterpretF32 => {
         let p = pop_val(stack)
         stack = push_val(p.stack, I32(s32(p.value)))
@@ -1335,30 +1469,114 @@ pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallRe
         let p = pop2(stack)
         stack = push_val(p.stack, I64(rotate_left(p.a, 64 - p.b.word_and(63), 64)))
       }
-      decode.F32Eq => return halt(Unsupported(91), chunks, size, remaining, globals, tables, segments)
-      decode.F32Ne => return halt(Unsupported(92), chunks, size, remaining, globals, tables, segments)
-      decode.F32Lt => return halt(Unsupported(93), chunks, size, remaining, globals, tables, segments)
-      decode.F32Gt => return halt(Unsupported(94), chunks, size, remaining, globals, tables, segments)
-      decode.F32Le => return halt(Unsupported(95), chunks, size, remaining, globals, tables, segments)
-      decode.F32Ge => return halt(Unsupported(96), chunks, size, remaining, globals, tables, segments)
-      decode.F64Eq => return halt(Unsupported(97), chunks, size, remaining, globals, tables, segments)
-      decode.F64Ne => return halt(Unsupported(98), chunks, size, remaining, globals, tables, segments)
-      decode.F64Lt => return halt(Unsupported(99), chunks, size, remaining, globals, tables, segments)
-      decode.F64Gt => return halt(Unsupported(100), chunks, size, remaining, globals, tables, segments)
-      decode.F64Le => return halt(Unsupported(101), chunks, size, remaining, globals, tables, segments)
-      decode.F64Ge => return halt(Unsupported(102), chunks, size, remaining, globals, tables, segments)
-      decode.F32Ceil => return halt(Unsupported(141), chunks, size, remaining, globals, tables, segments)
-      decode.F32Floor => return halt(Unsupported(142), chunks, size, remaining, globals, tables, segments)
-      decode.F32Trunc => return halt(Unsupported(143), chunks, size, remaining, globals, tables, segments)
-      decode.F32Nearest => return halt(Unsupported(144), chunks, size, remaining, globals, tables, segments)
-      decode.F32Sqrt => return halt(Unsupported(145), chunks, size, remaining, globals, tables, segments)
-      decode.F32Copysign => return halt(Unsupported(152), chunks, size, remaining, globals, tables, segments)
-      decode.F64Ceil => return halt(Unsupported(155), chunks, size, remaining, globals, tables, segments)
-      decode.F64Floor => return halt(Unsupported(156), chunks, size, remaining, globals, tables, segments)
-      decode.F64Trunc => return halt(Unsupported(157), chunks, size, remaining, globals, tables, segments)
-      decode.F64Nearest => return halt(Unsupported(158), chunks, size, remaining, globals, tables, segments)
-      decode.F64Sqrt => return halt(Unsupported(159), chunks, size, remaining, globals, tables, segments)
-      decode.F64Copysign => return halt(Unsupported(166), chunks, size, remaining, globals, tables, segments)
+      decode.F32Eq => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, true)
+        stack = push_val(p.stack, I32(if order == .Equal { 1 } else { 0 }))
+      }
+      decode.F32Ne => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, true)
+        stack = push_val(p.stack, I32(if order != .Equal { 1 } else { 0 }))
+      }
+      decode.F32Lt => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, true)
+        stack = push_val(p.stack, I32(if order == .Less { 1 } else { 0 }))
+      }
+      decode.F32Gt => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, true)
+        stack = push_val(p.stack, I32(if order == .Greater { 1 } else { 0 }))
+      }
+      decode.F32Le => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, true)
+        stack = push_val(p.stack, I32(if order == .Less or order == .Equal { 1 } else { 0 }))
+      }
+      decode.F32Ge => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, true)
+        stack = push_val(p.stack, I32(if order == .Greater or order == .Equal { 1 } else { 0 }))
+      }
+      decode.F64Eq => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, false)
+        stack = push_val(p.stack, I32(if order == .Equal { 1 } else { 0 }))
+      }
+      decode.F64Ne => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, false)
+        stack = push_val(p.stack, I32(if order != .Equal { 1 } else { 0 }))
+      }
+      decode.F64Lt => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, false)
+        stack = push_val(p.stack, I32(if order == .Less { 1 } else { 0 }))
+      }
+      decode.F64Gt => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, false)
+        stack = push_val(p.stack, I32(if order == .Greater { 1 } else { 0 }))
+      }
+      decode.F64Le => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, false)
+        stack = push_val(p.stack, I32(if order == .Less or order == .Equal { 1 } else { 0 }))
+      }
+      decode.F64Ge => {
+        let p = pop2(stack)
+        let order = float.compare(p.a, p.b, false)
+        stack = push_val(p.stack, I32(if order == .Greater or order == .Equal { 1 } else { 0 }))
+      }
+      decode.F32Ceil => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.round_integral(p.value, .Up, true)))
+      }
+      decode.F32Floor => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.round_integral(p.value, .Down, true)))
+      }
+      decode.F32Trunc => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.round_integral(p.value, .Zero, true)))
+      }
+      decode.F32Nearest => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.round_integral(p.value, .Nearest, true)))
+      }
+      decode.F32Sqrt => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F32(float.square_root(p.value, true)))
+      }
+      decode.F32Copysign => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F32(float.copy_sign(p.a, p.b, true)))
+      }
+      decode.F64Ceil => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.round_integral(p.value, .Up, false)))
+      }
+      decode.F64Floor => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.round_integral(p.value, .Down, false)))
+      }
+      decode.F64Trunc => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.round_integral(p.value, .Zero, false)))
+      }
+      decode.F64Nearest => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.round_integral(p.value, .Nearest, false)))
+      }
+      decode.F64Sqrt => {
+        let p = pop_val(stack)
+        stack = push_val(p.stack, F64(float.square_root(p.value, false)))
+      }
+      decode.F64Copysign => {
+        let p = pop2(stack)
+        stack = push_val(p.stack, F64(float.copy_sign(p.a, p.b, false)))
+      }
       decode.I32TruncSatF32S => {
         let p = pop_val(stack)
         stack = push_val(p.stack, I32(s32(float.saturate(float.widen(p.value), 32, true))))

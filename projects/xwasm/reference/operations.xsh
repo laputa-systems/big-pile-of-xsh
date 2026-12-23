@@ -97,6 +97,87 @@ const DOUBLES = [
   "0x7ff8000000000000",
   "0x7ff4000000000001",
 ]
+# Pairs for the binary operations, as positions in SINGLES or DOUBLES and a sign for each.
+const PAIRS = [
+  [0, 1, 0, 1],
+  [0, 1, 0, -1],
+  [0, -1, 0, 1],
+  [7, 1, 0, 1],
+  [7, 1, 0, -1],
+  [0, 1, 7, -1],
+  [7, 1, 7, 1],
+  [7, 1, 7, -1],
+  [7, 1, 1, 1],
+  [7, -1, 9, 1],
+  [8, 1, 10, -1],
+  [6, 1, 4, 1],
+  [11, 1, 8, -1],
+  [1, 1, 1, 1],
+  [1, 1, 5, 1],
+  [2, 1, 1, 1],
+  [2, -1, 9, 1],
+  [3, 1, 9, 1],
+  [3, 1, 10, -1],
+  [1, 1, 22, 1],
+  [13, 1, 12, -1],
+  [15, 1, 6, 1],
+  [22, 1, 22, 1],
+  [22, 1, 9, 1],
+  [22, -1, 5, 1],
+  [7, 1, 14, 1],
+  [9, 1, 11, 1],
+]
+
+# The last four patterns of each list: largest, infinity, quiet and signaling NaN.
+const SPECIAL = [[-4, -3], [-3, -4], [-3, -3], [7, -3], [-3, 0], [7, -2], [-2, 7], [-1, 0], [-2, -1]]
+
+const WORDS = [
+  "0",
+  "1",
+  "-1",
+  "0x7fffffff",
+  "0x80000000",
+  "0x7fffffbf",
+  "0x7fffffc0",
+  "0x1000001",
+  "0x1000002",
+  "0x1000003",
+  "-0x1000001",
+  "-0x1000003",
+  "0xffffff7f",
+  "0xffffff80",
+]
+const LONGS = [
+  "0",
+  "1",
+  "-1",
+  "0x1000003",
+  "0x7fffffffffffffff",
+  "0x8000000000000000",
+  "0x20000000000001",
+  "0x20000000000003",
+  "-0x20000000000001",
+  "-0x20000000000003",
+  "0x7ffffffffffffdff",
+  "0x7ffffffffffffe00",
+  "0x80000000000003ff",
+  "0x8000000000000400",
+  "0x8000000000000401",
+  "0x8000000000000c00",
+  "0xfffffffffffffbff",
+  "0xfffffffffffffc00",
+  "0x7fffffbfffffffff",
+  "0x7fffffc000000000",
+  "0x4000004000000000",
+  "0x4000004000000001",
+  "0x8000008000000000",
+  "0x8000008000000001",
+  "0x7fffff4000000001",
+  "-0x4000004000000001",
+  "-0x4000004000000000",
+  "0xffffff7fffffffff",
+  "0xffffff8000000000",
+]
 const BINARY = "add sub mul div_s div_u rem_s rem_u and or xor shl shr_s shr_u rotl rotr eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u"
 const FIRST_COMPARISON = 15
 
@@ -163,9 +244,64 @@ pure operands(kind: Str) -> List[Str] {
   }
 }
 
+# A float result is shown as its bits. The specification leaves the sign and payload
+# of a computed NaN open, so \$f32 and \$f64 replace every NaN by the canonical one.
 proc float() {
+  print "  (func \$f32 (param f32) (result i32) (select (i32.const 0x7fc00000) (i32.reinterpret_f32 (local.get 0)) (f32.ne (local.get 0) (local.get 0))))"
+  print "  (func \$f64 (param f64) (result i64) (select (i64.const 0x7ff8000000000000) (i64.reinterpret_f64 (local.get 0)) (f64.ne (local.get 0) (local.get 0))))"
   for kind in ["f32", "f64"] {
     let values = operands(kind)
+    let bits = if kind == "f32" { "i32" } else { "i64" }
+    # The operand without its sign is at an even position, the negative one after it.
+    let pairs = collect {
+      for p in PAIRS { yield [p[0] * 2 + (1 - p[1]) / 2, p[2] * 2 + (1 - p[3]) / 2] }
+      for p in SPECIAL { yield [(p[0] * 2 + values.len()) % values.len(), (p[1] * 2 + values.len()) % values.len()] }
+    }
+    for name in "add sub mul div min max copysign eq ne lt gt le ge".split(" ") {
+      let op = f"{kind}.{name}"
+      for n in range(pairs.len()) {
+        let call = f"({op} {values[pairs[n][0]]} {values[pairs[n][1]]})"
+        if name.byte_len() == 2 {
+          emit(f"{op}/{n}", "i32", call)
+        } else {
+          emit(f"{op}/{n}", bits, f"(call \${kind} {call})")
+        }
+      }
+    }
+
+    for name in "abs neg ceil floor trunc nearest sqrt".split(" ") {
+      let op = f"{kind}.{name}"
+      for n in range(values.len()) { emit(f"{op}/{n}", bits, f"(call \${kind} ({op} {values[n]}))") }
+    }
+
+    # Only the sign bit of a NaN may change here.
+    for name in ["abs", "neg"] {
+      let op = f"{kind}.{name}"
+      for n in range(values.len() - 4, values.len()) {
+        emit(f"{op}/bits-{n}", bits, f"({bits}.reinterpret_{kind} ({op} {values[n]}))")
+      }
+    }
+
+    for target in ["i32", "i64"] {
+      for sign in ["s", "u"] {
+        let op = f"{target}.trunc_{kind}_{sign}"
+        for n in range(values.len()) { emit(f"{op}/{n}", target, f"({op} {values[n]})") }
+
+        let integers = if target == "i32" { WORDS } else { LONGS }
+        let convert = f"{kind}.convert_{target}_{sign}"
+        for value in integers {
+          emit(f"{convert}/{value}", bits, f"(call \${kind} ({convert} ({target}.const {value})))")
+        }
+      }
+    }
+
+    let resize = if kind == "f32" { "f64.promote_f32" } else { "f32.demote_f64" }
+    let other = if kind == "f32" { "f64" } else { "f32" }
+    let other_bits = if kind == "f32" { "i64" } else { "i32" }
+    for n in range(values.len()) {
+      emit(f"{resize}/{n}", other_bits, f"(call \${other} ({resize} {values[n]}))")
+    }
+
     for target in ["i32", "i64"] {
       for sign in ["s", "u"] {
         let op = f"{target}.trunc_sat_{kind}_{sign}"
