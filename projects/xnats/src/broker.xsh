@@ -13,27 +13,37 @@ use options
 export const POLL_IDLE_MS = 2
 
 ## One live connection: owned socket, the start of a frame that is not complete
-## yet, whether it has sent CONNECT, and what that asked for.
+## yet, whether it has sent CONNECT, and what that asked for. `info` is the
+## second INFO, which follows the first PONG after CONNECT, or empty after that.
 export type ConnState = {
   id: Int,
   conn: TcpConnection,
   buf: Bytes,
   connected: Bool,
   options: options.Options,
+  info: Bytes = b"",
 }
 
-## One subscription record. `delivered` counts deliveries so far and
-## `max_msgs` is an absolute delivery limit (0 means unlimited).
+## One subscription record. The client chose `sid`, which may be any token. `delivered` counts deliveries so far and
+## `max_msgs` is an absolute delivery limit (0 means unlimited). `turn` is the
+## number of the last publication it was chosen for.
 export type Sub = {
   conn_id: Int,
-  sid: Int,
+  sid: Str,
   subject: Str,
   queue: Str?,
   delivered: Int,
   max_msgs: Int,
+  turn: Int = 0,
 }
 
-## Broker routing state (local to the broker process).
+## Most subjects whose matches are remembered. XSH walks every list inside a
+## record that is rebuilt, so remembering more would cost each message more.
+export const MAX_ROUTES = 8
+
+## Broker routing state (local to the broker process). `routes` has the positions
+## in `subs` that match a subject lately published, and starts afresh whenever
+## `subs` changes its order or length.
 export type BrokerState = {
   next_conn_id: Int,
   subs: List[Sub],
@@ -41,12 +51,12 @@ export type BrokerState = {
   published: Int,
   delivered: Int,
   pinged: Int,
-  queue_cursors: Map[Int],
+  routes: Map[Str, List[Int]] = {},
 }
 
 ## Creates the empty broker state.
 export pure broker_init() -> BrokerState {
-  {next_conn_id: 1, subs: [], conns: [], published: 0, delivered: 0, pinged: 0, queue_cursors: {}}
+  {next_conn_id: 1, subs: [], conns: [], published: 0, delivered: 0, pinged: 0, routes: {}}
 }
 
 pure has_empty_token(subject: Str) -> Bool {
@@ -94,52 +104,28 @@ export pure subject_matches(pattern: Str, subject: Str) -> Bool {
   si == stoks.len()
 }
 
-pure subscription_key(sub: Sub) -> Str {
-  f"{sub.conn_id}/{sub.sid}"
-}
-
-pure prune_cursors(subs: List[Sub], cursors: Map[Int]) -> Map[Int] {
-  var live: Map[Int] = {}
-  for sub in subs {
-    if sub.queue != null {
-      let key = subscription_key(sub)
-      if let Ok(turn) = cursors.get(key) { live = live.set(key, turn) }
-    }
-  }
-
-  live
-}
-
 ## Removes all subscriptions belonging to a connection.
 export pure drop_subs_for(state: BrokerState, conn_id: Int) -> BrokerState {
   var subs: List[Sub] = [s for s in state.subs if s.conn_id != conn_id]
   {
-    next_conn_id: state.next_conn_id,
+    ...state,
     subs: subs,
-    conns: state.conns,
-    published: state.published,
-    delivered: state.delivered,
-    pinged: state.pinged,
-    queue_cursors: prune_cursors(subs, state.queue_cursors),
+    routes: {},
   }
 }
 
 ## Removes one subscription by sid on one connection.
-export pure drop_sub(state: BrokerState, conn_id: Int, sid: Int) -> BrokerState {
+export pure drop_sub(state: BrokerState, conn_id: Int, sid: Str) -> BrokerState {
   var subs: List[Sub] = [s for s in state.subs if s.conn_id != conn_id or s.sid != sid]
   {
-    next_conn_id: state.next_conn_id,
+    ...state,
     subs: subs,
-    conns: state.conns,
-    published: state.published,
-    delivered: state.delivered,
-    pinged: state.pinged,
-    queue_cursors: prune_cursors(subs, state.queue_cursors),
+    routes: {},
   }
 }
 
 ## Whether a connection has a subscription with this sid.
-export pure has_sub(state: BrokerState, conn_id: Int, sid: Int) -> Bool {
+export pure has_sub(state: BrokerState, conn_id: Int, sid: Str) -> Bool {
   for sub in state.subs {
     return true when sub.conn_id == conn_id and sub.sid == sid
   }
@@ -148,10 +134,10 @@ export pure has_sub(state: BrokerState, conn_id: Int, sid: Int) -> Bool {
 }
 
 ## Adds a subscription; returns the new state and the assigned sid.
-export type SubResult = {state: BrokerState, sid: Int}
+export type SubResult = {state: BrokerState, sid: Str}
 
 ## Adds a subscription; returns the new state and the assigned sid.
-export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?, sid: Int) -> SubResult {
+export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?, sid: Str) -> SubResult {
   for sub in state.subs {
     return {state: state, sid: sid} when sub.conn_id == conn_id and sub.sid == sid
   }
@@ -159,13 +145,9 @@ export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?,
   let new_sub: Sub = Sub(conn_id:, sid:, subject:, queue:, delivered: 0, max_msgs: 0)
   {
     state: {
-      next_conn_id: state.next_conn_id,
+      ...state,
       subs: state.subs.push(new_sub),
-      conns: state.conns,
-      published: state.published,
-      delivered: state.delivered,
-      pinged: state.pinged,
-      queue_cursors: state.queue_cursors,
+      routes: {},
     },
     sid: sid,
   }
@@ -175,7 +157,7 @@ export pure add_sub(state: BrokerState, conn_id: Int, subject: Str, queue: Str?,
 ## greater than the subscription's delivered count sets an absolute delivery
 ## limit; otherwise the subscription is removed immediately. Repeated requests
 ## replace the limit, and unknown subscriptions are ignored.
-export pure unsub(state: BrokerState, conn_id: Int, sid: Int, max_msgs: Int) -> BrokerState {
+export pure unsub(state: BrokerState, conn_id: Int, sid: Str, max_msgs: Int) -> BrokerState {
   var found = false
   var delivered = 0
   for sub in state.subs {
@@ -190,27 +172,16 @@ export pure unsub(state: BrokerState, conn_id: Int, sid: Int, max_msgs: Int) -> 
   let updated: List[Sub] = collect {
     for sub in state.subs {
       if sub.conn_id == conn_id and sub.sid == sid {
-        yield Sub(
-          conn_id: sub.conn_id,
-          sid: sub.sid,
-          subject: sub.subject,
-          queue: sub.queue,
-          delivered: sub.delivered,
-          max_msgs:,
-        )
+        yield {...sub, max_msgs: max_msgs}
       } else {
         yield sub
       }
     }
   }
   {
-    next_conn_id: state.next_conn_id,
+    ...state,
     subs: updated,
-    conns: state.conns,
-    published: state.published,
-    delivered: state.delivered,
-    pinged: state.pinged,
-    queue_cursors: state.queue_cursors,
+    routes: {},
   }
 }
 
@@ -219,14 +190,29 @@ export pure remove_conn(state: BrokerState, conn_id: Int) -> BrokerState {
   let dropped = drop_subs_for(state, conn_id)
   var conns: List[ConnState] = [c for c in state.conns if c.id != conn_id]
   {
-    next_conn_id: state.next_conn_id,
+    ...state,
     subs: dropped.subs,
+    routes: {},
     conns: conns,
-    published: state.published,
-    delivered: state.delivered,
-    pinged: state.pinged,
-    queue_cursors: dropped.queue_cursors,
   }
+}
+
+## The sid under which a connection itself hears `subject` outside any queue
+## group, or null. That is where it learns that nobody answers its request.
+export pure sid_for(state: BrokerState, conn_id: Int, subject: Str) -> Str? {
+  return null when has_empty_token(subject)
+  for sub in state.subs {
+    return sub.sid when sub.conn_id == conn_id and sub.queue == null and subject_matches(sub.subject, subject)
+  }
+
+  null
+}
+
+pure matches(subs: List[Sub], subject: Str) -> List[Int] {
+  [item.index for item in subs |> enumerate() if item.value.subject == subject or subject_matches(
+    item.value.subject,
+    subject,
+  )]
 }
 
 ## Recipients selected for one published message plus the updated state.
@@ -239,69 +225,55 @@ export type RouteResult = {state: BrokerState, targets: List[Sub]}
 ## A subject with an empty token reaches nobody. Subscriptions of connection
 ## `except` are passed over; that is a publisher that asked for no echo.
 export pure select_deliveries(state: BrokerState, subject: Str, except = 0) -> RouteResult {
-  var targets: List[Sub] = []
+  let published = state.published + 1
+  return {state: {...state, published: published}, targets: []} when has_empty_token(subject)
+  # Positions in `subs`, and where each queue group has its place among them.
+  var chosen = []
   var slots: Map[Int] = {}
-  var cursors = state.queue_cursors
-  let nowhere = has_empty_token(subject)
-  for sub in state.subs {
-    break when nowhere
+  let subs = state.subs
+  let known = state.routes.get(subject)
+  let places = known ?? matches(subs, subject)
+  var ended = false
+  for index in places {
+    let sub = subs[index]
     continue when sub.conn_id == except
-    continue when sub.max_msgs > 0 and sub.delivered >= sub.max_msgs
-    guard subject_matches(sub.subject, subject) else { continue }
+    if sub.max_msgs > 0 and sub.delivered + 1 >= sub.max_msgs { ended = true }
     if sub.queue != null {
-      let q = sub.queue
-      if let Ok(slot) = slots.get(q) {
-        let best = cursors.get(subscription_key(targets[slot])) ?? 0
-        let turn = cursors.get(subscription_key(sub)) ?? 0
-        if turn < best { targets[slot] = sub }
+      let group = sub.queue
+      if let Ok(slot) = slots.get(group) {
+        if sub.turn < subs[chosen[slot]].turn { chosen[slot] = index }
         continue
       }
 
-      slots = slots.set(q, targets.len())
+      slots = slots.set(group, chosen.len())
     }
 
-    targets += [sub]
+    chosen += [index]
   }
 
-  let published = state.published + 1
-  for sub in targets {
-    if sub.queue != null {
-      cursors = cursors.set(subscription_key(sub), published)
-    }
-  }
-
-  var deliveries: Map[Int] = {}
-  for sub in targets {
-    let key = subscription_key(sub)
-    deliveries = deliveries.set(key, (deliveries.get(key) ?? 0) + 1)
-  }
-
-  let live_subs: List[Sub] = collect {
-    for sub in state.subs {
-      let count = deliveries.get(subscription_key(sub)) ?? 0
-      let delivered = sub.delivered + count
-      continue when sub.max_msgs > 0 and delivered >= sub.max_msgs
-      yield Sub(
-        conn_id: sub.conn_id,
-        sid: sub.sid,
-        subject: sub.subject,
-        queue: sub.queue,
-        delivered:,
-        max_msgs: sub.max_msgs,
-      )
-    }
+  var next = subs
+  for at in chosen {
+    next[at].delivered += 1
+    next[at].turn = published
   }
 
   {
     state: {
-      next_conn_id: state.next_conn_id,
-      subs: live_subs,
-      conns: state.conns,
+      ...state,
+      subs: if ended {
+        [sub for sub in next if sub.max_msgs == 0 or sub.delivered < sub.max_msgs]
+      } else {
+        next
+      },
       published: published,
-      delivered: state.delivered,
-      pinged: state.pinged,
-      queue_cursors: prune_cursors(live_subs, cursors),
+      routes: if ended {
+        {}
+      } else if known is Ok(_) {
+        state.routes
+      } else {
+        (if state.routes.len() < MAX_ROUTES { state.routes } else { {} }).set(subject, places)
+      },
     },
-    targets: targets,
+    targets: [subs[at] for at in chosen],
   }
 }

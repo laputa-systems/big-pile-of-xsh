@@ -14,10 +14,13 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Memory section (limits flags 0/1) | yes | done | `decode_mem_section` |
 | Export section (func/table/mem/global kinds) | yes | done | `decode_add_export` |
 | Code section (locals, all scoped opcodes, memargs) | yes | done | `decode_add_body`, `decode_sum_body` |
+| Table, global, start, element, data and data count sections | yes | done | funcref tables, constant initializers and active segments. `reference/malformed.txt`, `wabt_modules_encode_back_to_the_same_bytes`. |
+| Custom sections | yes | partial | Accepted anywhere when the name is valid; the content is ignored and re-encoding drops them |
+| Import section | no | excluded | Accepted only when empty |
 | Section order / duplicate / unknown-section rejection | yes | done | `decode_out_of_order`, `decode_duplicate_section`, `decode_unknown_section` |
 | Encoder: decode→encode byte round-trip | yes | done | `tests/encode_test.xsh` (5 round-trips + empty-module decode) |
 | Inspector CLI (`src/main.xsh`) | yes | done | run on all 5 fixtures: `valid` |
-| Cross-check vs WABT / wasm-tools | yes | partial | 68 WAT cases, 100 raw modules and the memory maximum cases below. wasm-tools remains open. |
+| Cross-check vs WABT / wasm-tools | yes | partial | 68 WAT cases, 155 raw modules, 52 feature cases and the memory maximum cases below. wasm-tools remains open. |
 
 ## L2 — validation
 
@@ -26,7 +29,8 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Module indices (types, funcs, bodies, exports, memory limits) | yes | done | `validate_add/sum/mem/div/spin` |
 | Stack-type discipline, control frames, block results | yes | done | `tests/control_flow_test.xsh` covers block/loop/if/else frames, label and end types, exact frame heights, branch/return operand types and unreachable polymorphism; five valid programs plus `tests/body_test.xsh`. `local.get/set/tee` resolve parameter and declared-local types; `select` checks the two operand types and preserves the result type. Memory instructions reject alignment exponents above their natural width (`alignment_*`), including on unreachable paths. |
 | Local/call/branch index checks | yes | done | `unknown_local`, `unknown_local_set`, `unknown_local_tee`, `unknown_local_declared_bound`, `unknown_function`, `unknown_label` cover out-of-range operands. Branches now include the implicit function label (`control_branch_to_function_label`, `control_branch_from_block_to_function_label`) and reject out-of-range depths (`control_branch_index_out_of_range`). |
-| Negative validation cases | yes | partial | Missing operands, extra results, missing end, missing memory, wrong store types and local type mismatches/underflows plus control-flow regressions: if without else, duplicate/stray else, stray end, extra block values, branch/return type and underflow errors, malformed block-type decode, invalid memory alignments including unreachable `i32.load align=8`, and unsupported table/global exports (`unsupported_table_export`, `unsupported_global_export`). Bad type index remains open. |
+| Negative validation cases | yes | partial | Missing operands, extra results, missing end, missing memory, wrong store types and local type mismatches/underflows plus control-flow regressions: if without else, duplicate/stray else, stray end, extra block values, branch/return type and underflow errors, malformed block-type decode, invalid memory alignments including unreachable `i32.load align=8`, and exports of a table or global that does not exist (`table_and_global_exports_need_a_definition`). Bad type index remains open. |
+| Globals, tables, segments, start function, `br_table`, `call_indirect` | yes | done | Index, type, mutability and constant checks compared with WABT in [malformed modules](#malformed-modules) and the [official scripts](#official-scripts). A constant expression is one `const`; `global.get` and the extended integer forms are refused. |
 
 Local validation resolves the function-type parameters first, then the body's
 declared locals. `local.get` pushes that concrete value type, `local.set`
@@ -57,16 +61,16 @@ See [choose.wat](reference/choose.wat).
 
 ### Malformed modules
 
-[malformed.txt](reference/malformed.txt) holds 100 modules as bytes, for errors
+[malformed.txt](reference/malformed.txt) holds 155 modules as bytes, for errors
 that WAT cannot express. `reference/malformed.sh`, which `dev/oracle xwasm` runs,
 writes each one to a file and gives that file to WABT's `wasm-validate` and to
 xwasm. `tests/malformed_test.xsh` checks the same rows without WABT.
 
 | Verdict | Rows | Meaning |
 |---|---:|---|
-| valid | 27 | Both accept |
-| invalid | 63 | Both reject |
-| refused | 10 | WABT accepts, xwasm rejects |
+| valid | 41 | Both accept |
+| invalid | 100 | Both reject |
+| refused | 14 | WABT accepts, xwasm rejects |
 
 The rows cover LEB128 lengths and ranges up to 2^63 - 1 for sizes, counts,
 offsets, limits, indices and constants; value types; export names that are not
@@ -82,10 +86,25 @@ xwasm refuses these on purpose:
 - a value type written in more than one byte. The specification defines one
   byte; WABT reads a signed LEB128 number.
 - a block type that is a type index
-- custom sections, like the other sections listed under
-  [execution cases](#execution-cases)
+- tables of `externref` and tables with 64-bit indices
+- passive segments
+- integer arithmetic in a constant expression
 - more than 1,000,000 locals in all functions together. A body of seven bytes can
   declare 50,000 locals, so the limit for one function does not bound memory.
+
+### Named features
+
+[features.txt](reference/features.txt) holds 52 modules. WABT accepts 36 of them with
+all features enabled, and xwasm refuses each and names the feature. WABT rejects the
+other 16, which resemble an unsupported feature, and xwasm names none.
+`reference/features.sh`, which `dev/oracle xwasm` runs, compares both and checks the
+last line of `src/main.xsh` for three modules; `tests/malformed_test.xsh` checks
+the same rows without WABT.
+
+Decoding stops at the first use of a feature, so a defect later in the module is not
+seen. These refusals name nothing: a value type written in more than one byte, more
+than 1,000,000 locals, and custom page sizes, whose limits flag the official
+`binary.wast` calls malformed.
 
 ### Structured control-flow WAT differential vectors (bounded)
 
@@ -145,14 +164,15 @@ these exact binaries. These are the two official corpus cases compared.
 
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
-| i32/i64 arithmetic, wrapping, signed/unsigned div/rem traps | yes | partial | Every operation the interpreter supports matches WABT on 14 operand pairs (`numeric` in [execution cases](#execution-cases)). `reference/integers.wat` and `reference/words.wat` hold older boundary cases. clz, ctz, popcnt, rotl and rotr are not decoded. |
-| Control flow: block/loop/br/br_if/if/else/end/return | yes | done | `sum_to_*` (loop + br_if break), `spin_fuel_exhausted`, plus execution regressions `if_else_result_false_adds_else_arm`, `if_else_result_true_adds_then_arm`, `nested_if_else_matches_arms`, `br_to_function_label_zero_frames`, `br_if_to_function_label_zero_frames`, `br_to_function_label_from_block`, `br_result_takes_stack_top`, `br_if_result_takes_stack_top`, `loop_backedge_keeps_zero_values` |
+| i32/i64 arithmetic, wrapping, signed/unsigned div/rem traps | yes | partial | Every operation the interpreter supports matches WABT on 14 operand pairs, or 9 values for the unary ones (`numeric` in [execution cases](#execution-cases)). `reference/integers.wat` and `reference/words.wat` hold older boundary cases. |
+| Control flow: block/loop/br/br_if/br_table/if/else/end/return | yes | done | `sum_to_*` (loop + br_if break), `spin_fuel_exhausted`, plus execution regressions `if_else_result_false_adds_else_arm`, `if_else_result_true_adds_then_arm`, `nested_if_else_matches_arms`, `br_to_function_label_zero_frames`, `br_if_to_function_label_zero_frames`, `br_to_function_label_from_block`, `br_result_takes_stack_top`, `br_if_result_takes_stack_top`, `loop_backedge_keeps_zero_values` |
 | Memory load/store (i32/i64/f32/f64, sub-byte widths, offset) | yes | done | All 14 loads and 9 stores match WABT at 14 addresses each: aligned, across words and chunks, the last address that fits, one past it, and sums above 2^32, which trap instead of wrapping. `memory` in [execution cases](#execution-cases). |
-| Calls (nested, depth-capped) | yes | done | `reference/calls.wat`: recursion, mutual recursion, argument order, memory shared both ways between caller and callee, writes kept after a trap. The depth cap of 64 callers is lower than WABT's, so only unbounded recursion is compared. No `call_indirect`. |
-| Traps: unreachable, div-by-zero, overflow, memory bounds, call depth, fuel exhaustion, bad export, bad arguments | yes | done | 183 of the 1,109 WABT cases trap and the class matches. Fuel, bad exports and bad arguments have no WABT counterpart: `fuel_is_shared_with_callees`, `bad_export`, `arguments_must_match_the_function_type` |
+| Calls (nested, depth-capped) | yes | done | `reference/calls.wat`: recursion, mutual recursion, argument order, memory shared both ways between caller and callee, writes kept after a trap. The depth cap of 64 callers is lower than WABT's, so only unbounded recursion is compared. |
+| Globals, funcref tables, `call_indirect`, segments, start, `memory.grow` | yes | done | 35 results in [state.wat](reference/state.wat): type mismatch, empty slot and out-of-range index traps, overlapping segments, a write kept after a trap, growth to and past the maximum. Growth stops at 1024 pages. A segment out of bounds or a trap in the start function makes `instantiate` fail: `a_trap_while_starting_is_reported`. |
+| Traps: unreachable, div-by-zero, overflow, memory bounds, call depth, fuel exhaustion, bad export, bad arguments | yes | done | 191 of the 1,266 WABT cases trap and the class matches. Fuel, bad exports and bad arguments have no WABT counterpart: `fuel_is_shared_with_callees`, `bad_export`, `arguments_must_match_the_function_type` |
 | Fuel (instruction) budget | yes | done | One budget for a call and everything it calls: `fuel_is_shared_with_callees`, `spin_fuel_exhausted` |
 | Float arithmetic (f32/f64 ops, trunc/convert) | L3 scoped | **explicitly unsupported** | Decoder accepts the opcodes; interpreter returns `Unsupported(opcode)` traps. Raw float constants now round-trip through the WABT `float_bits.wat` fixture, including negative NaN payloads. Arithmetic still requires guest rounding and trap semantics. See FEEDBACK.md. |
-| Tables, globals, memory.grow, SIMD, GC, reference types, multi-memory | no | excluded | Decoder rejects unknown sections; validator rejects global ops; interpreter traps `Unsupported`. Explicit dispositions, no silent success. |
+| Imports, bulk memory and table instructions, SIMD, GC, reference types, typed function references, tail calls, exception handling, threads, multi-memory, 64-bit memories, table initializers, multi-value blocks | no | excluded | The decoder or validator rejects them. `decode.unsupported` and `validate.unsupported` name the feature, and give null for a defect. See [named features](#named-features). |
 
 ## Execution cases
 
@@ -166,29 +186,19 @@ class is compared. The WABT output is stored as `fixtures/*.expected`, so
 | Module | Source | Results | Traps |
 |---|---|---:|---:|
 | `calls` | [calls.wat](reference/calls.wat) | 30 | 4 |
-| `numeric` | [operations.xsh](reference/operations.xsh) | 720 | 18 |
+| `state` | [state.wat](reference/state.wat) | 35 | 8 |
+| `numeric` | [operations.xsh](reference/operations.xsh) | 842 | 18 |
 | `memory` | [operations.xsh](reference/operations.xsh) | 359 | 161 |
 
-The cases were written for this lane in the style of the official
-`test/core` files. They are not those files, which need `wast` scripts, globals
-and tables that the lane does not support. Operand pairs and addresses are
-fixed lists, not exhaustive.
+The cases were written for this lane. The official files are in the next section.
+Operand pairs and addresses are fixed lists, not exhaustive.
 
-Of 177 one-byte opcodes (the 1.0 core and the five sign extensions), 104
-execute and are compared with WABT. The other 73 are refused:
+Of 177 one-byte opcodes (the 1.0 core and the five sign extensions), 119
+execute and are compared with WABT. The other 58 are float comparisons,
+arithmetic, rounding and conversions. They decode and validate, and trap as
+`Unsupported` when executed. `opcode_inventory_is_complete` checks all 256 byte
+values.
 
-- 36 are not decoded (`BadOpcode`): `br_table`, `call_indirect`, 12 float
-  comparisons, clz, ctz, popcnt, rotl and rotr for both widths, and ceil,
-  floor, trunc, nearest, sqrt and copysign for both float types.
-- 37 decode and trap as `Unsupported`: `global.get`, `global.set`,
-  `memory.grow`, 16 float arithmetic operations, and 18 conversions between
-  integers and floats or between float types. The validator rejects the two
-  global operations first.
-
-`opcode_inventory_is_complete` checks all 256 byte values against these lists.
-Sections 0, 2, 4, 6, 8, 9, 11 and 12 are rejected as unknown, so custom
-sections, imports, globals, tables, start functions, elements and data are
-unsupported.
 
 Writing these cases exposed errors that earlier tests did not cover, now fixed:
 
@@ -200,6 +210,110 @@ Writing these cases exposed errors that earlier tests did not cover, now fixed:
   `i32.wrap_i64` unreachable and swapped two reinterpretations. Round trips
   did not notice because both sides had the same error.
 - Fuel spent in a callee was not charged to the caller.
+
+## Official scripts
+
+`reference/spec.sh`, which `dev/oracle xwasm` runs, converts the official `.wast`
+scripts with `wast2json`, runs each command with `reference/spec.xsh` and runs the
+same files with WABT's `spectest-interp`. The expected results are the scripts'
+own. WABT passes every command counted here, and both sides must count the same
+number of commands in each file. `reference/spec.expected` lists the outcome per file and reason, so a
+command that moves from passed to unsupported fails the run.
+
+The scripts are the core files of the
+[official test suite](https://github.com/WebAssembly/testsuite/tree/d76759e746f3564a03f6106ae19679742f2a1831)
+at the commit WABT pins as its submodule `third_party/testsuite`, `memory.wast` of
+the pinned specification, and the 29 files of the memory64 proposal's suite in
+WABT's `test/old-spec`. Those 29 repeat some core files, so the suite's rows in the
+ledger start with `core-`. Left out are the suite's 57 `simd_*` files, its
+`proposals` directory, and `test/spec-new/wide-arithmetic.wast` in WABT.
+`wast2json` cannot read `table.wast` of the memory64 suite.
+
+WABT enables multiple memories and 64-bit memories, so it accepts some modules that
+the core scripts call malformed or invalid. The ledger lists each such line as
+"disputed by WABT". In all other commands counted here WABT passes. xwasm accepts ten
+of the disputed modules, which write an index or a size in more bytes than the script
+allows; the table counts them as unsupported.
+
+| Command | Passed | Unsupported |
+|---|---:|---:|
+| `register` | 0 | 27 |
+| `assert_exhaustion` | 14 | 3 |
+| `assert_malformed` | 473 | 1088 |
+| `module` | 880 | 734 |
+| `assert_return` | 3416 | 28688 |
+| `assert_trap` | 438 | 4160 |
+| `assert_uninstantiable` | 19 | 15 |
+| `assert_unlinkable` | 0 | 206 |
+| `assert_invalid` | 1125 | 1002 |
+| `action` | 41 | 252 |
+| total | 6406 | 36175 |
+
+| Reason | Commands |
+|---|---:|
+| 0xfc instructions (bulk memory, tables, saturating conversions) | 15149 |
+| float instructions | 11855 |
+| imports | 3716 |
+| 64-bit memories and tables | 1976 |
+| passive, declarative and expression segments | 1394 |
+| reference types | 773 |
+| text format | 681 |
+| block types given by a type index | 499 |
+| vector types | 41 |
+| reference instructions | 18 |
+| results that depend on a module with imports | 15 |
+| results that depend on a call stopped at a float instruction | 14 |
+| encodings that WABT accepts too | 10 |
+| multiple memories | 9 |
+| calls nested more than 64 deep | 8 |
+| constant expressions other than one const | 6 |
+| calls longer than 400,000 instructions | 6 |
+| vector instructions | 4 |
+| memories above 1024 pages | 1 |
+
+A script keeps one instance of a module over many commands. When a call stops at a
+float instruction, or a module with imports would have written to a registered module,
+the memory, table or globals may differ from the script's. A wrong result
+after that counts as unsupported, not as failed; a right one counts as passed.
+The main module of `br_table.wast` uses reference types, so of that script only the 24
+`assert_invalid` commands pass.
+
+"Passed" for `assert_invalid` and `assert_malformed` means that the decoder or
+validator rejected the module for a defect. The script's message is not compared.
+A refusal for an unsupported feature counts as unsupported. Trap classes are compared.
+
+One 64-bit table keeps the main module of `call_indirect.wast` from loading. The
+script `call_indirect-derived` changes the three lines that use it to a 32-bit
+table; WABT passes it too. There 88 `assert_return`, 18 `assert_trap`, 2
+`assert_exhaustion`, 22 `assert_invalid` and 3 modules pass, 23 results need float
+instructions, 4 need calls nested more than 64 deep, and 11 are text. It is in the ledger but
+not in the totals.
+
+## Decoding cost
+
+Callgrind instructions in millions, XSH `fefd5975`, Linux x86_64, for
+`fixtures/decode_work.xsh KIND COUNT`, minus the same run with `--then build`,
+which stops before decoding. "Before" is `41f4341`.
+
+| List | Before, 2,000 | Before, 4,000 | After, 2,000 | After, 4,000 | After, ratio |
+|---|---:|---:|---:|---:|---:|
+| types | 598 | 1,194 | 648 | 1,294 | 2.00 |
+| exports | 625 | 1,247 | 647 | 1,292 | 2.00 |
+| instructions | 127 | 251 | 125 | 246 | 1.97 |
+
+The lists were reported as quadratic to decode. They were not on this release:
+`list = list + [item]` in a loop appends in place, and CPU time also doubles from
+40,000 to 80,000 types. The decoder now uses `collect`, which costs about the same.
+
+What was quadratic is the validator's check for duplicate export names. Decoding
+and validating 2,000 exports took 1.6 s of CPU time and 4,000 took 6.1 s, one run
+each on a shared machine. The check now uses a set: 52 million instructions for
+2,000 exports and 107 million for 4,000.
+
+Checking global initializers was quadratic too, because each one copied the list of
+earlier globals. `decode_work.xsh globals COUNT --then validate`, minus building:
+3,054 million instructions for 2,000 globals and 10,430 million for 4,000 before, and
+893 and 1,783 million now.
 
 ## Memory cost
 
@@ -252,7 +366,9 @@ Reproduce a row with `fixtures/memory_work.sh PAGES COUNT STRIDE OUT.wasm` and
 L1: decoder/encoder + inspection. L2: validation as above. L3: integer
 arithmetic, control flow, memory, calls, traps, bounded fuel. Excluded
 from the denominator: SIMD, GC, multi-memory, component model, WASI,
-float arithmetic execution, tables/globals. Newer stable features get
+float arithmetic execution, imports, bulk memory. Tables, globals, segments and
+start functions were excluded at first and are now required, because the
+roadmap's W2 and W3 name them. Newer stable features get
 explicit `Unsupported` diagnostics rather than silent acceptance.
 
 ## Module encoding benchmark

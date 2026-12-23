@@ -14,6 +14,8 @@ compute event times from it.
   `event_component` builds a VEVENT from typed values.
 - `zones`: resolve a TZID from the calendar's own VTIMEZONE and compute the
   instants an event starts and ends at.
+- `rules`: parse an RRULE and compute the days each of its periods selects.
+- `occurrences`: expand the events of a calendar within a window of UTC time.
 - `timezone` and `recurrence`: the earlier explicit-transition model.
 
 ```xsh
@@ -71,12 +73,65 @@ for that. Two different changes at one instant are refused at any time up to the
 end of the window. Properties a component should not have, such as EXDATE, are ignored.
 
 A zone covers at most 31 UTC years and 64 changes, and a time outside its years
-is `OutsideWindow`. A TZID without a VTIMEZONE in the same calendar is
+is `OutsideWindow`. `zones.definitions` reads the TZIDs of a calendar once, and
+`resolve_defined` takes them, for a caller that resolves many zones. A TZID without a
+VTIMEZONE in the same calendar is
 `MissingZone`: neither the host's zones nor any tzdata release is consulted.
 
 `event_instants` moves the local date by the weeks and days of a DURATION and
 then adds hours, minutes and seconds as elapsed time. Floating and DATE events
 have no instants.
+
+## Occurrences
+
+`occurrences.expand(source, from, to, limit)` returns every occurrence of the
+calendar's events that overlaps the UTC seconds from `from` up to but not including
+`to`, ordered by start. Each has the index of its component, its UTC start and end,
+and its start as local time in the zone of DTSTART, also for an RDATE written in another
+zone. Times of DATE and floating events are counted as if they were UTC; the
+component's DTSTART says which kind it is.
+
+- RRULE: `FREQ` DAILY, WEEKLY, MONTHLY or YEARLY with INTERVAL, COUNT or UNTIL,
+  WKST, BYMONTH, BYMONTHDAY, BYDAY with or without ordinals, and BYSETPOS.
+- RDATE and EXDATE, also lists and in a zone other than DTSTART's.
+- RECURRENCE-ID events replace the instance they name. Cancelled events and
+  instances are left out. A cancelled event must still be one this library can read,
+  but its rule is not expanded, so an endless one counts towards no limit and a
+  DTSTART its rule does not give is not noticed. An override that is not cancelled
+  itself stays when its event is.
+- DTEND gives every instance the same exact length; DURATION moves the local date by
+  its days first, then adds elapsed time. The days of an RDATE in UTC have 24 hours.
+- A rule instance at a local time its zone skips is left out and not counted. A
+  DTSTART or RDATE at such a time uses the offset before the gap.
+
+Refused with an error that names the event: BYHOUR, BYMINUTE, BYSECOND, BYWEEKNO,
+BYYEARDAY, RSCALE, SKIP and FREQ below DAILY; BYMONTHDAY in a yearly rule without
+BYMONTH, which can be read in two ways; combinations section 3.3.10 forbids; a DTSTART its rule does
+not give; a second RRULE; EXRULE; RDATE periods; an EXDATE, RDATE or RECURRENCE-ID of another value
+type than DTSTART; RANGE; an override with an RRULE or RDATE; two events or two
+overrides that claim the same place; and events longer than 3,660 days, counting the
+days and the time of a DURATION together. Also refused although RFC 5545 allows them:
+INTERVAL above 1,024 and COUNT above 999,999 (`rule-limit`), an UNTIL before DTSTART,
+numbers in a rule with more than six digits because of leading zeros, and rule text over
+1,024 octets (all `invalid-rule`). One refused
+event refuses the calendar. An override whose original instance does not exist is kept
+at its own time. VTODO and VJOURNAL are ignored.
+
+A call returns at most `limit` occurrences (10,000 by default, 100,000 at most) and
+examines at most 200,000 days, weeks, months or years. Without COUNT it starts near
+the window; with COUNT it counts from DTSTART.
+
+The changes of a zone are computed from the year before the first time that names it to
+11 years after the last such time or the end of the window, whichever is later; the RDATEs
+of an event that starts in the zone count too. That span may be 248 years. It is resolved in
+steps of 31 years with at most 64 changes each, so a zone with two changes a year fits
+and one with more than two a year may be refused as `too-many-transitions`. Changes must be at least two days apart.
+
+`fixtures/agenda.xsh` prints an agenda. In this directory:
+
+```sh
+xsh fixtures/agenda.xsh fixtures/agenda.ics 2024-02-28 2024-03-18
+```
 
 ## Earlier modules
 

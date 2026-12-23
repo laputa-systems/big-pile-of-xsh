@@ -9,7 +9,7 @@
     "commit": "c85a50a9dfb5eb930cf9a28ae26b36ce17d089a9",
     "archive": "https://codeload.github.com/libical/libical/tar.gz/c85a50a9dfb5eb930cf9a28ae26b36ce17d089a9",
     "sha256": "ae0f4472f5b0607d4309594fdd9a94227e2e6015ba0ccc34cb5599010bd7ee9f",
-    "status": "C library built locally; 11 content-line round trips, 5 malformed rejections, 18 synthetic recurrence cases (67 occurrences), 14 calendars with both emitted copies, 100 invalid calendars and 30,757 VTIMEZONE conversions matched; disagreements are listed in PARITY.md"
+    "status": "C library built locally; 11 content-line round trips, 5 malformed rejections, 18 synthetic recurrence cases (67 occurrences), 174,726 occurrences of generated recurring events with 19 refusals, 14 calendars with both emitted copies, 103 invalid calendars and 31,351 VTIMEZONE conversions matched; disagreements are listed in PARITY.md"
   },
   "tzdata": {
     "status": "Not selected; zones come from VTIMEZONE components in synthetic calendars"

@@ -355,7 +355,7 @@ test exported_references_still_need_history {
   }
 }
 
-test invalid_states_are_reported {
+test invalid_states_are_reported { |ctx|
   let base = change.create_list(change.empty(), 5, "items", NOW)?.state
   let first = change.insert_at(base, 6, "items", 0, ["a", "b"], NOW)?
   let scalar = change.encode_first(1, "x", "v", NOW)?
@@ -368,39 +368,183 @@ test invalid_states_are_reported {
   let record = good.changes.get(hash)?
   let entries = change.list(good, "items").inserts
   let write = change.register(good, "x").writes[0]
+  # States whose parts agree, but where a change refers to something that its
+  # dependencies do not lead to: a list, a value it replaces, and its own history.
+  let created = change.heads(base)[0]
+  let scalar_hash = change.decode(scalar)?.hash
+  let branches = [
+    fixture(ctx.core_dir, f"{name}.bin")?
+    for name in ["single_first", "single_second", "branch_left", "branch_right", "resolved"]
+  ]
+  let covered = change.import_changes(change.empty(), branches)?
+  let over_hash = change.heads(covered)[0]
+  let over_record = covered.changes.get(over_hash)?
+  let own = change.import_changes(change.empty(), [scalar, change.encode_overwrite(scalar, 1, "w", NOW)?])?
+  let own_hash = change.heads(own)[0]
+  let loose_own = document.Document(
+    [
+      document.Write(actor: 1, counter: 1, value: "v", predecessors: []),
+      document.Write(actor: 1, counter: 2, value: "w", predecessors: []),
+    ],
+  )
+  let second = change.encode_first(3, "y", "v", NOW)?
+  let second_hash = change.decode(second)?.hash
+  let with_second = change.import_change(own, second)?
   let absent = "00".repeat(32)?
   let broken: List[change.State] = [
-    {...good, heads: []},
-    {...good, heads: [absent]},
-    {...good, changes: {}},
-    {...good, changes: good.changes.set(hash, {...record, seq: 2})},
-    {...good, changes: good.changes.set(hash, {...record, actor: 7})},
-    {...good, changes: good.changes.set(hash, {...record, start_op: 1})},
-    {...good, changes: good.changes.set(hash, {...record, op_count: 3})},
-    {...good, changes: good.changes.set(hash, {...record, op_count: 0})},
-    {...good, changes: good.changes.set(hash, {...record, key: "x"})},
-    {...good, changes: good.changes.set(hash, {...record, dependencies: [absent]})},
-    {...good, changes: good.changes.set("not a hash", record)},
-    {...good, actor_seqs: {}},
-    {...good, actor_seqs: good.actor_seqs.set("9:1", hash)},
-    {...good, actor_latest: good.actor_latest.set("6", 2)},
-    {...good, lists: {}},
-    {...good, lists: good.lists.set("more", document.empty_list())},
-    {...good, lists: good.lists.set("items", document.ListDocument([entries[1], entries[0]]))},
-    {...good, lists: good.lists.set("items", document.ListDocument([entries[0], entries[0]]))},
-    {...good, lists: good.lists.set("items", document.ListDocument([entries[0]]))},
-    {...good, list_objects: {}},
-    {...good, list_objects: {["5:1"]: hash}},
-    {...good, list_inserts: {}},
-    {...good, list_inserts: good.list_inserts.set("6:2", absent)},
-    {...edited, list_edits: {}},
-    {...edited, list_edits: edited.list_edits.set("6:4", hash)},
-    {...edited, lists: good.lists},
-    {...good, list_edits: edited.list_edits},
-    {...good, registers: {}},
-    {...good, registers: good.registers.set("items", document.Document([write]))},
-    {...good, registers: good.registers.set("y", document.Document([write]))},
-    {...good, registers: good.registers.set("x", document.Document([{...write, actor: 2}]))},
+    {
+      ...good,
+      changes: good.changes.set(hash, {...record, dependencies: [scalar_hash]}),
+      heads: [
+        created,
+        hash,
+      ] |> sort,
+    },
+    {
+      ...covered,
+      changes: covered.changes.set(over_hash, {...over_record, dependencies: []}),
+      heads: [
+        scalar_hash,
+        over_hash,
+      ] |> sort,
+    },
+    {
+      ...with_second,
+      registers: with_second.registers.set("x", loose_own),
+      changes: with_second.changes.set(own_hash, {...own.changes.get(own_hash)?, dependencies: [second_hash]}),
+      heads: [
+        scalar_hash,
+        own_hash,
+      ] |> sort,
+    },
+    {
+      ...good,
+      heads: [],
+    },
+    {
+      ...good,
+      heads: [
+        absent,
+      ],
+    },
+    {
+      ...good,
+      changes: {},
+    },
+    {
+      ...good,
+      changes: good.changes.set(hash, {...record, seq: 2}),
+    },
+    {
+      ...good,
+      changes: good.changes.set(hash, {...record, actor: 7}),
+    },
+    {
+      ...good,
+      changes: good.changes.set(hash, {...record, start_op: 1}),
+    },
+    {
+      ...good,
+      changes: good.changes.set(hash, {...record, op_count: 3}),
+    },
+    {
+      ...good,
+      changes: good.changes.set(hash, {...record, op_count: 0}),
+    },
+    {
+      ...good,
+      changes: good.changes.set(hash, {...record, key: "x"}),
+    },
+    {
+      ...good,
+      changes: good.changes.set(hash, {...record, dependencies: [absent]}),
+    },
+    {
+      ...good,
+      changes: good.changes.set("not a hash", record),
+    },
+    {
+      ...good,
+      actor_seqs: {},
+    },
+    {
+      ...good,
+      actor_seqs: good.actor_seqs.set("9:1", hash),
+    },
+    {
+      ...good,
+      actor_latest: good.actor_latest.set("6", 2),
+    },
+    {
+      ...good,
+      lists: {},
+    },
+    {
+      ...good,
+      lists: good.lists.set("more", document.empty_list()),
+    },
+    {
+      ...good,
+      lists: good.lists.set("items", document.ListDocument([entries[1], entries[0]])),
+    },
+    {
+      ...good,
+      lists: good.lists.set("items", document.ListDocument([entries[0], entries[0]])),
+    },
+    {
+      ...good,
+      lists: good.lists.set("items", document.ListDocument([entries[0]])),
+    },
+    {
+      ...good,
+      list_objects: {},
+    },
+    {
+      ...good,
+      list_objects: {
+        ["5:1"]: hash,
+      },
+    },
+    {
+      ...good,
+      list_inserts: {},
+    },
+    {
+      ...good,
+      list_inserts: good.list_inserts.set("6:2", absent),
+    },
+    {
+      ...edited,
+      list_edits: {},
+    },
+    {
+      ...edited,
+      list_edits: edited.list_edits.set("6:4", hash),
+    },
+    {
+      ...edited,
+      lists: good.lists,
+    },
+    {
+      ...good,
+      list_edits: edited.list_edits,
+    },
+    {
+      ...good,
+      registers: {},
+    },
+    {
+      ...good,
+      registers: good.registers.set("items", document.Document([write])),
+    },
+    {
+      ...good,
+      registers: good.registers.set("y", document.Document([write])),
+    },
+    {
+      ...good,
+      registers: good.registers.set("x", document.Document([{...write, actor: 2}])),
+    },
   ]
   for bad in broken {
     assert change.validate(bad) is Err(_)
@@ -409,6 +553,19 @@ test invalid_states_are_reported {
     assert change.create_list(bad, 8, "new", NOW) is Err(_)
     assert change.insert_at(bad, 8, "items", 0, ["v"], NOW) is Err(_)
   }
+}
+
+# Automerge 3.6.0 made these bytes with the same edits.
+test updating_to_the_shown_value_deletes_what_conflicts_with_it {
+  let created = change.create_list(change.empty(), 1, "l", 0)?
+  let base = change.insert_at(created.state, 1, "l", 0, ["z"], 0)?.state
+  let left = change.edit_list(base, 2, "l", [.Update(0, "x")], 0)?
+  let right = change.edit_list(base, 3, "l", [.Update(0, "y")], 0)?
+  let both = change.import_change(left.state, right.change)?
+  let {state, change: made} = change.edit_list(both, 4, "l", [.Update(0, "y")], 0)?
+  assert made.hex() == "856f4a83177f96310174021f792103bae03d20d16e85444e1eb968e0f33b5d780fea59859776236c53c01e26f41f46336607afbf251767ea5e1d7b88fc5dfcc066127b776af6035413487b01040104000002010101020a01020202110213023401420256027002710273027f017f017f017f02017f037f007f017f027f03"
+  assert change.list_values(state, "l") == ["y"]
+  assert change.edit_list(state, 4, "l", [.Update(0, "y")], 0) is Err(_)
 }
 
 test operation_counters_stop_at_the_reference_limit {

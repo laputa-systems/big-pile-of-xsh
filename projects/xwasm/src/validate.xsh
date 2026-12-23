@@ -27,6 +27,12 @@ export enum ValidateError {
     BadMemoryLimit,
     BadExportIndex(Int),
     DuplicateExport(Str),
+    MultipleMemories,
+    TableIndex(Int),
+    BadTableLimit,
+    GlobalImmutable(Int),
+    NotConstant,
+    BadStart(Int),
 }
 
 ## Stack entry: a concrete value type or Unknown (any).
@@ -50,56 +56,117 @@ export type ControlFrame = {
 ## Result of popping one stack value.
 export type StackPop = {stack: List[StackVal], val: StackVal}
 
+# Limits of a memory or table: at most `cap`, and the minimum not above the maximum.
+pure within_limits(flags: Int, min: Int, max: Int, cap: Int) -> Bool {
+  min <= cap and (flags == 0 or (max <= cap and min <= max))
+}
+
+# A constant expression is one `const` instruction. The specification also allows
+# `global.get` and integer arithmetic here; those are refused as unsupported.
+# Only the first `visible` globals may be named.
+pure check_constant(
+  init: List[decode.Instr],
+  globals: List[decode.GlobalDef],
+  visible: Int,
+  want: decode.ValType,
+) -> Result[Unit, ValidateError] {
+  var refused = -1
+  var last: decode.ValType? = null
+  for ins in init {
+    match ins {
+      decode.I32Const(_) => last = .I32
+      decode.I64Const(_) => last = .I64
+      decode.F32Const(_) => last = .F32
+      decode.F64Const(_) => last = .F64
+      decode.GlobalGet(idx) => {
+        return Err(GlobalIndex(idx)) when idx >= visible
+        return Err(NotConstant) when globals[idx].mutable
+        refused = 35
+      }
+      decode.I32Add => refused = 106
+      decode.I32Sub => refused = 107
+      decode.I32Mul => refused = 108
+      decode.I64Add => refused = 124
+      decode.I64Sub => refused = 125
+      decode.I64Mul => refused = 126
+      else => return Err(NotConstant)
+    }
+  }
+
+  return Err(Unsupported(refused)) when refused >= 0
+  return Err(StackTypeMismatch) when init.len() != 1 or last != want
+
+  Ok(())
+}
+
+# Checks everything outside function bodies that refers to an index or a constant.
+pure validate_segments(m: decode.WasmModule) -> Result[Unit, ValidateError] {
+  for i in range(m.globals.len()) {
+    check_constant(m.globals[i].init, m.globals, i, m.globals[i].vt)
+  }
+
+  for element in m.elements {
+    return Err(TableIndex(element.table)) when element.table >= m.tables.len()
+    check_constant(element.offset, m.globals, m.globals.len(), .I32)
+    for func in element.funcs {
+      return Err(CallIndex(func)) when func >= m.func_types.len()
+    }
+  }
+
+  for segment in m.data {
+    return Err(MemoryIndex(segment.memory)) when segment.memory >= m.memories.len()
+    check_constant(segment.offset, m.globals, m.globals.len(), .I32)
+  }
+
+  if let func = m.start {
+    return Err(CallIndex(func)) when func >= m.func_types.len()
+    let ft = m.types[m.func_types[func]]
+    return Err(BadStart(func)) unless ft.params.is_empty() and ft.results.is_empty()
+  }
+
+  Ok(())
+}
+
+pure validate_exports(m: decode.WasmModule) -> Result[Unit, ValidateError] {
+  var names: Set[Str] = set.empty()
+  for e in m.exports {
+    let count = match e.kind {
+      decode.Func => m.bodies.len(),
+      decode.Table => m.tables.len(),
+      decode.Mem => m.memories.len(),
+      decode.Global => m.globals.len(),
+    }
+    return Err(BadExportIndex(e.index)) when e.index < 0 or e.index >= count
+    return Err(DuplicateExport(e.name)) when e.name in names
+
+    names = names.add(e.name)
+  }
+
+  Ok(())
+}
+
 ## Validates a decoded module structurally.
 export pure validate_module(m: decode.WasmModule) -> Result[Unit, ValidateError] {
-  var i: Int = 0
-  while i < m.func_types.len() {
-    if m.func_types[i] < 0 or m.func_types[i] >= m.types.len() {
-      return Err(FuncTypeIndex(m.func_types[i]))
-    }
-
-    i = i + 1
+  for index in m.func_types {
+    return Err(FuncTypeIndex(index)) when index < 0 or index >= m.types.len()
   }
 
   if m.func_types.len() != m.bodies.len() {
     return Err(BodyCount(m.func_types.len(), m.bodies.len()))
   }
 
-  return Err(BadMemoryLimit) when m.memories.len() > 1
-
-  var j: Int = 0
-  while j < m.memories.len() {
-    if m.memories[j].flags == 1 and m.memories[j].min > m.memories[j].max {
-      return Err(BadMemoryLimit)
-    }
-
-    return Err(BadMemoryLimit) when m.memories[j].min > 65536
-
-    return Err(BadMemoryLimit) when m.memories[j].flags == 1 and m.memories[j].max > 65536
-
-    j = j + 1
+  for memory in m.memories {
+    return Err(BadMemoryLimit) unless within_limits(memory.flags, memory.min, memory.max, 65536)
   }
 
-  var k: Int = 0
-  while k < m.exports.len() {
-    let e = m.exports[k]
-    match e.kind {
-      decode.Func => return Err(BadExportIndex(e.index)) when e.index < 0 or e.index >= m.bodies.len()
-      decode.Table => return Err(Unsupported(1))
-      decode.Mem => return Err(BadExportIndex(e.index)) when e.index < 0 or e.index >= m.memories.len()
-      decode.Global => return Err(Unsupported(3))
-    }
+  return Err(MultipleMemories) when m.memories.len() > 1
 
-    var q: Int = 0
-    while q < k {
-      return Err(DuplicateExport(e.name)) when m.exports[q].name == e.name
-
-      q = q + 1
-    }
-
-    k = k + 1
+  for table in m.tables {
+    return Err(BadTableLimit) unless within_limits(table.flags, table.min, table.max, 4294967295)
   }
 
+  validate_exports(m)
+  validate_segments(m)
   var f: Int = 0
   while f < m.bodies.len() {
     validate_body(m, f)
@@ -107,6 +174,15 @@ export pure validate_module(m: decode.WasmModule) -> Result[Unit, ValidateError]
   }
 
   Ok(())
+}
+
+## The unsupported feature behind a validation error, or null when the module is invalid.
+export pure unsupported(e: ValidateError) -> Str? {
+  match e {
+    Unsupported(_) => "constant expressions other than one const"
+    MultipleMemories => "multiple memories"
+    else => null
+  }
 }
 
 pure local_count(m: decode.WasmModule, func: Int) -> Int {
@@ -138,36 +214,15 @@ pure push_vals(st: List[StackVal], types: List[decode.ValType]) -> List[StackVal
 }
 
 pure drop_last(st: List[StackVal]) -> List[StackVal] {
-  var out: List[StackVal] = []
-  var i: Int = 0
-  while i < st.len() - 1 {
-    out = out + [st[i]]
-    i = i + 1
-  }
-
-  out
+  st[..st.len() - 1]
 }
 
 pure trim_to(st: List[StackVal], height: Int) -> List[StackVal] {
-  var out: List[StackVal] = []
-  var i: Int = 0
-  while i < height and i < st.len() {
-    out = out + [st[i]]
-    i = i + 1
-  }
-
-  out
+  if st.len() <= height { st } else { st[..height] }
 }
 
 pure drop_last_frames(fr: List[ControlFrame]) -> List[ControlFrame] {
-  var out: List[ControlFrame] = []
-  var i: Int = 0
-  while i < fr.len() - 1 {
-    out = out + [fr[i]]
-    i = i + 1
-  }
-
-  out
+  fr[..fr.len() - 1]
 }
 
 pure new_frame(
@@ -341,6 +396,23 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
         stack = pop_vals(stack, frames, target.label_types)?
         stack = push_vals(stack, target.label_types)
       }
+      decode.BrTable(targets, default) => {
+        stack = pop_expect(stack, frames, .I32)?
+        return Err(BrIndex(default)) when default >= frames.len()
+        let arity = frames[frames.len() - 1 - default].label_types.len()
+        for d in targets {
+          return Err(BrIndex(d)) when d < 0 or d >= frames.len()
+          let labels = frames[frames.len() - 1 - d].label_types
+          return Err(StackTypeMismatch) when labels.len() != arity
+          let _ = pop_vals(stack, frames, labels)?
+        }
+
+        let labels = frames[frames.len() - 1 - default].label_types
+        let _ = pop_vals(stack, frames, labels)?
+        let top: ControlFrame = frames[-1]
+        stack = trim_to(stack, top.frame.height)
+        frames = drop_last_frames(frames) + [with_unreachable(top)]
+      }
       decode.Return => {
         stack = pop_vals(stack, frames, ft.results)?
         let top: ControlFrame = frames[-1]
@@ -350,15 +422,16 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
       decode.Call(idx) => {
         return Err(CallIndex(idx)) when idx < 0 or idx >= m.func_types.len()
         let cft = m.types[m.func_types[idx]]
-        var a: Int = cft.params.len() - 1
-        while a >= 0 {
-          stack = pop_expect(stack, frames, cft.params[a])?
-          a = a - 1
-        }
-
-        for rt in cft.results {
-          stack = push(stack, Known(rt))
-        }
+        stack = pop_vals(stack, frames, cft.params)?
+        stack = push_vals(stack, cft.results)
+      }
+      decode.CallIndirect(type_index, table) => {
+        return Err(TableIndex(table)) when table >= m.tables.len()
+        return Err(TypeIndex(type_index)) when type_index >= m.types.len()
+        stack = pop_expect(stack, frames, .I32)?
+        let cft = m.types[type_index]
+        stack = pop_vals(stack, frames, cft.params)?
+        stack = push_vals(stack, cft.results)
       }
       decode.Drop => stack = pop_any(stack, frames)?
       decode.Select => {
@@ -387,8 +460,15 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
         stack = pop_expect(stack, frames, lt)?
         stack = push(stack, Known(lt))
       }
-      decode.GlobalGet(_) => return Err(Unsupported(35))
-      decode.GlobalSet(_) => return Err(Unsupported(36))
+      decode.GlobalGet(idx) => {
+        return Err(GlobalIndex(idx)) when idx >= m.globals.len()
+        stack = push(stack, Known(m.globals[idx].vt))
+      }
+      decode.GlobalSet(idx) => {
+        return Err(GlobalIndex(idx)) when idx >= m.globals.len()
+        return Err(GlobalImmutable(idx)) unless m.globals[idx].mutable
+        stack = pop_expect(stack, frames, m.globals[idx].vt)?
+      }
       decode.I32Const(_) => stack = push(stack, Known(.I32))
       decode.I64Const(_) => stack = push(stack, Known(.I64))
       decode.F32Const(_) => stack = push(stack, Known(.F32))
@@ -519,6 +599,40 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
         stack = pop_expect(stack, frames, .I32)?
         stack = push(stack, Known(.I32))
       }
+      decode.I32Clz => stack = unop(stack, frames, .I32, .I32)?
+      decode.I32Ctz => stack = unop(stack, frames, .I32, .I32)?
+      decode.I32Popcnt => stack = unop(stack, frames, .I32, .I32)?
+      decode.I32Rotl => stack = binop(stack, frames, .I32, .I32)?
+      decode.I32Rotr => stack = binop(stack, frames, .I32, .I32)?
+      decode.I64Clz => stack = unop(stack, frames, .I64, .I64)?
+      decode.I64Ctz => stack = unop(stack, frames, .I64, .I64)?
+      decode.I64Popcnt => stack = unop(stack, frames, .I64, .I64)?
+      decode.I64Rotl => stack = binop(stack, frames, .I64, .I64)?
+      decode.I64Rotr => stack = binop(stack, frames, .I64, .I64)?
+      decode.F32Eq => stack = cmpop(stack, frames, .F32)?
+      decode.F32Ne => stack = cmpop(stack, frames, .F32)?
+      decode.F32Lt => stack = cmpop(stack, frames, .F32)?
+      decode.F32Gt => stack = cmpop(stack, frames, .F32)?
+      decode.F32Le => stack = cmpop(stack, frames, .F32)?
+      decode.F32Ge => stack = cmpop(stack, frames, .F32)?
+      decode.F64Eq => stack = cmpop(stack, frames, .F64)?
+      decode.F64Ne => stack = cmpop(stack, frames, .F64)?
+      decode.F64Lt => stack = cmpop(stack, frames, .F64)?
+      decode.F64Gt => stack = cmpop(stack, frames, .F64)?
+      decode.F64Le => stack = cmpop(stack, frames, .F64)?
+      decode.F64Ge => stack = cmpop(stack, frames, .F64)?
+      decode.F32Ceil => stack = unop(stack, frames, .F32, .F32)?
+      decode.F32Floor => stack = unop(stack, frames, .F32, .F32)?
+      decode.F32Trunc => stack = unop(stack, frames, .F32, .F32)?
+      decode.F32Nearest => stack = unop(stack, frames, .F32, .F32)?
+      decode.F32Sqrt => stack = unop(stack, frames, .F32, .F32)?
+      decode.F32Copysign => stack = binop(stack, frames, .F32, .F32)?
+      decode.F64Ceil => stack = unop(stack, frames, .F64, .F64)?
+      decode.F64Floor => stack = unop(stack, frames, .F64, .F64)?
+      decode.F64Trunc => stack = unop(stack, frames, .F64, .F64)?
+      decode.F64Nearest => stack = unop(stack, frames, .F64, .F64)?
+      decode.F64Sqrt => stack = unop(stack, frames, .F64, .F64)?
+      decode.F64Copysign => stack = binop(stack, frames, .F64, .F64)?
     }
 
     pc = pc + 1

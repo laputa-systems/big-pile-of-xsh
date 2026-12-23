@@ -75,7 +75,7 @@ func open(t *testing.T) *reference {
 	set := filepath.Join(t.TempDir(), "set.binpb")
 	run(t, filepath.Join(work, "source"), protoc, "-Isrc", "-I"+typed, "--include_imports", "--descriptor_set_out="+set,
 		"src/google/protobuf/test_messages_proto2.proto", "src/google/protobuf/test_messages_proto3.proto",
-		filepath.Join(typed, "lane2.proto"), filepath.Join(typed, "lane3.proto"))
+		filepath.Join(typed, "lane2.proto"), filepath.Join(typed, "lane3.proto"), filepath.Join(typed, "lane2023.proto"))
 	files, sets := load(t, set)
 	return &reference{set: set, files: files, sets: sets, work: work}
 }
@@ -312,8 +312,8 @@ func (r *reference) golang(t *testing.T, item row) result {
 	return result{ok: true, data: data, text: dump(m, nanPlain)}
 }
 
-// python parses and re-encodes every row with upstream's conformance testee.
-func (r *reference) python(t *testing.T, rows []row) []result {
+// pythonTestee prepares the command that runs upstream's conformance testee.
+func (r *reference) pythonTestee(t *testing.T) *exec.Cmd {
 	t.Helper()
 	source := filepath.Join(r.work, "source")
 	args := []string{"-Isrc", "-I.", "--experimental_editions", "--python_out=python",
@@ -328,7 +328,15 @@ func (r *reference) python(t *testing.T, rows []row) []result {
 	if err := os.WriteFile(unused, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	cmd := exec.Command("python3.14", "conformance/conformance_python.py")
+	cmd.Dir = source
+	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(source, "python"), "PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python")
+	return cmd
+}
 
+// python parses and re-encodes every row with upstream's conformance testee.
+func (r *reference) python(t *testing.T, rows []row) []result {
+	t.Helper()
 	var input bytes.Buffer
 	for _, item := range rows {
 		request := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), item.data)
@@ -337,9 +345,7 @@ func (r *reference) python(t *testing.T, rows []row) []result {
 		input.Write(binary.LittleEndian.AppendUint32(nil, uint32(len(request))))
 		input.Write(request)
 	}
-	cmd := exec.Command("python3.14", "conformance/conformance_python.py")
-	cmd.Dir = source
-	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(source, "python"), "PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python")
+	cmd := r.pythonTestee(t)
 	cmd.Stdin = &input
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -604,8 +610,11 @@ func (r *reference) againstPython(t *testing.T, item row, got, want result) stri
 
 func official(kind string) bool { return kind == allTypes2 || kind == allTypes3 }
 
-func TestTypedSchemas(t *testing.T) {
-	r := open(t)
+func TestTypedSchemas(t *testing.T) { open(t).compareSchemas(t) }
+
+// compareSchemas checks every type of r.set against r.files.
+func (r *reference) compareSchemas(t *testing.T) {
+	t.Helper()
 	var lines []string
 	add := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 	messages, enums, services := map[string]protoreflect.MessageDescriptor{}, map[string]protoreflect.EnumDescriptor{}, map[string]protoreflect.ServiceDescriptor{}
@@ -861,7 +870,7 @@ func (r *reference) generated(t *testing.T, s some, kind string) []byte {
 	return out
 }
 
-var generatedKinds = []string{allTypes3, allTypes2, "xgrpc.lane3.Presence", "xgrpc.lane2.Shape"}
+var generatedKinds = []string{allTypes3, allTypes2, presence, shape, tree}
 
 // The ways in which a reference may differ from XSH. Every other
 // difference fails the test.
@@ -881,6 +890,9 @@ const (
 	nesting = "nesting above 100 levels"
 	// Python counts one level more than XSH for unknown groups.
 	deepGroup = "unknown group at level 100"
+	// A tag fits 32 bits, so upstream's suite requires a parser to reject one of
+	// six bytes or more (BadTag_OverlongVarint). Go and Python read it.
+	longTag = "tag above five bytes"
 	// Python reads any tag number. Go rejects it as XSH does.
 	largeNumber = "field number above 536870911"
 	// Go keeps the bits of a NaN. Python writes the canonical one as XSH does.
@@ -928,6 +940,8 @@ func (r *reference) classify(t *testing.T, item row, got result, python *result,
 		return proto2Text, ""
 	case !got.ok && goOK && pythonDiff == "" && strings.HasPrefix(got.text, "error TypedError.TooDeep"):
 		return nesting, ""
+	case !got.ok && goOK && strings.HasPrefix(got.text, "error Wire.WireError.TooLong"):
+		return longTag, ""
 	case !got.ok && goDiff == "" && strings.HasPrefix(got.text, "error Wire.WireError.TooLong"):
 		return wideVarint, ""
 	case !got.ok && goDiff == "" && strings.HasPrefix(got.text, "error Wire.WireError.BadFieldNumber"):
@@ -1041,6 +1055,7 @@ func nestedGroups(depth int) string {
 const (
 	presence = "xgrpc.lane3.Presence"
 	shape    = "xgrpc.lane2.Shape"
+	tree     = "xgrpc.lane2023.Tree"
 )
 
 type typedCase struct {
@@ -1126,6 +1141,9 @@ var typedCases = []typedCase{
 	{"eleven byte varint", allTypes3, "088080808080808080808001", false, ""},
 	{"wide varint", allTypes3, "08ffffffffffffffffff02", false, wideVarint},
 	{"long form tag", allTypes3, "88800001", true, ""},
+	{"tag of five bytes", allTypes3, "888080800001", true, ""},
+	{"tag of six bytes", allTypes3, "88808080800001", false, longTag},
+	{"unknown tag of six bytes in a group", allTypes3, "cbb802888080808000" + "01ccb802", false, longTag},
 	{"long form zero", allTypes2, "08808000", true, ""},
 	{"proto3 text", allTypes3, "7201ff", false, ""},
 	{"proto3 surrogate", allTypes3, "7203eda080", false, ""},
@@ -1148,6 +1166,17 @@ var typedCases = []typedCase{
 	{"enum alias", shape, "0a01612203000100", true, ""},
 	{"optional enum zero", presence, "48005000", true, ""},
 	{"oneof enum zero", presence, "60057000", true, ""},
+	{"edition implicit zero", tree, "080010001800", true, ""},
+	{"edition closed enum", tree, "2003", true, closedEnum},
+	{"edition closed enum in packed", tree, "2a03010302", true, closedEnum},
+	{"edition open enum", tree, "1863", true, ""},
+	{"edition required missing", tree, "4344", false, ""},
+	{"edition required present", tree, "43080144", true, ""},
+	{"edition message with a length", tree, "42020801", true, ""},
+	{"edition framed message", tree, "52020801", true, ""},
+	{"edition framed message as a group", tree, "53080154", true, ""},
+	{"edition map value", tree, "5a070a016112020801", true, ""},
+	{"edition delimited oneof member merges", tree, "630801646313080214" + "080364", true, ""},
 }
 
 // The bytes that XSH writes for the cases with unrecognized numbers: known
@@ -1263,7 +1292,7 @@ func TestTypedGoldens(t *testing.T) {
 	r := open(t)
 	typed := filepath.Join(project(t), "fixtures", "typed")
 	set := filepath.Join(t.TempDir(), "lane.binpb")
-	run(t, typed, filepath.Join(r.work, "bin", "protoc"), "-I.", "--include_imports", "--descriptor_set_out="+set, "lane2.proto", "lane3.proto")
+	run(t, typed, filepath.Join(r.work, "bin", "protoc"), "-I.", "--include_imports", "--descriptor_set_out="+set, "lane2.proto", "lane3.proto", "lane2023.proto")
 	descriptors, err := os.ReadFile(set)
 	if err != nil {
 		t.Fatal(err)
@@ -1292,6 +1321,7 @@ func TestTypedGoldens(t *testing.T) {
 	for range 20 {
 		add(row{presence, r.generated(t, s, presence)})
 		add(row{shape, r.generated(t, s, shape)})
+		add(row{tree, r.generated(t, s, tree)})
 	}
 	for name, want := range map[string][]byte{"lane.binpb": descriptors, "goldens.txt": []byte(lines.String())} {
 		path := filepath.Join(typed, name)
@@ -1330,7 +1360,7 @@ func inOneof(field *descriptorpb.FieldDescriptorProto) *descriptorpb.FieldDescri
 }
 
 // TestTypedRejectedSchemas compares verdicts on descriptor sets that protoc
-// would not write.
+// would not write. schema_test.go has more, with protoc's own verdict.
 func TestTypedRejectedSchemas(t *testing.T) {
 	const optional, required = descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL, descriptorpb.FieldDescriptorProto_LABEL_REQUIRED
 	type file = descriptorpb.FileDescriptorProto
@@ -1343,6 +1373,8 @@ func TestTypedRejectedSchemas(t *testing.T) {
 	alias := enumType("E", enumValue("A", 0), enumValue("B", 0))
 	alias.Options = &descriptorpb.EnumOptions{AllowAlias: proto.Bool(true)}
 	oneof := []*descriptorpb.OneofDescriptorProto{{Name: proto.String("o")}}
+	groupField := intField("a", 1, optional)
+	groupField.Type, groupField.TypeName = descriptorpb.FieldDescriptorProto_TYPE_GROUP.Enum(), proto.String(".M")
 	reserved := []*descriptorpb.DescriptorProto_ReservedRange{{Start: proto.Int32(1), End: proto.Int32(2)}}
 	for _, c := range []struct {
 		name, syntax string
@@ -1361,10 +1393,10 @@ func TestTypedRejectedSchemas(t *testing.T) {
 		{"proto3 enum from one", "proto3", &file{EnumType: enums(enumType("E", enumValue("A", 1), enumValue("B", 0)))}, false, false},
 		{"alias not allowed", "proto2", &file{EnumType: enums(enumType("E", enumValue("A", 0), enumValue("B", 0)))}, false, false},
 		{"empty oneof", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{OneofDecl: oneof})}, false, false},
-		// Not checked by xgrpc.schema, see PARITY.md.
-		{"oneof with a gap", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(inOneof(intField("a", 1, optional)), intField("b", 2, optional), inOneof(intField("c", 3, optional))), OneofDecl: oneof})}, false, true},
-		{"reserved number", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional)), ReservedRange: reserved})}, false, true},
-		{"reserved name", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional)), ReservedName: []string{"a"}})}, false, true},
+		{"oneof with a gap", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(inOneof(intField("a", 1, optional)), intField("b", 2, optional), inOneof(intField("c", 3, optional))), OneofDecl: oneof})}, false, false},
+		{"reserved number", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional)), ReservedRange: reserved})}, false, false},
+		{"proto3 group", "proto3", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(groupField)})}, false, false},
+		{"reserved name", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional)), ReservedName: []string{"a"}})}, false, false},
 	} {
 		c.file.Name, c.file.Syntax = proto.String("f.proto"), &c.syntax
 		set := &descriptorpb.FileDescriptorSet{File: []*file{c.file}}

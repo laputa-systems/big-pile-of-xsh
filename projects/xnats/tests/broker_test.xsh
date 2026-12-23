@@ -4,7 +4,7 @@ use broker
 type Trace = {state: broker.BrokerState, routes: List[List[Int]]}
 
 pure add_sub(state: broker.BrokerState, conn_id: Int, subject: Str, queue: Str?, sid: Int) -> broker.BrokerState {
-  broker.add_sub(state, conn_id, subject, queue, sid).state
+  broker.add_sub(state, conn_id, subject, queue, f"{sid}").state
 }
 
 pure trace_conns(state: broker.BrokerState, subject: Str, n: Int) -> Trace {
@@ -50,7 +50,7 @@ test plain_subscriptions_fanout_by_connection_and_sid {
   state = add_sub(state, 2, "jobs", null, 1)
   let route = broker.select_deliveries(state, "jobs")
   assert [sub.conn_id for sub in route.targets] == [1, 1, 2]
-  assert [sub.sid for sub in route.targets] == [1, 2, 1]
+  assert [sub.sid for sub in route.targets] == ["1", "2", "1"]
 }
 
 test queue_cursor_advances_only_for_matching_group {
@@ -79,7 +79,7 @@ test unsub_removes_member_and_preserves_rotation {
   state = add_sub(state, 3, "jobs", "workers", 3)
   let first = broker.select_deliveries(state, "jobs")
   assert [sub.conn_id for sub in first.targets] == [1]
-  state = broker.drop_sub(first.state, 2, 2)
+  state = broker.drop_sub(first.state, 2, "2")
   assert [sub.conn_id for sub in state.subs] == [1, 3]
   let tr = trace_conns(state, "jobs", 4)
   assert tr.routes == [[3], [1], [3], [1]]
@@ -91,11 +91,11 @@ test removing_last_group_member_resets_cursor {
   state = add_sub(state, 2, "jobs", "workers", 2)
   let first = broker.select_deliveries(state, "jobs")
   assert [sub.conn_id for sub in first.targets] == [1]
-  state = broker.drop_sub(first.state, 1, 1)
+  state = broker.drop_sub(first.state, 1, "1")
   let second = broker.select_deliveries(state, "jobs")
   assert [sub.conn_id for sub in second.targets] == [2]
-  state = broker.drop_sub(second.state, 2, 2)
-  assert state.queue_cursors.is_empty()
+  state = broker.drop_sub(second.state, 2, "2")
+  assert state.subs.is_empty()
   state = add_sub(state, 4, "jobs", "workers", 4)
   state = add_sub(state, 5, "jobs", "workers", 5)
   let tr = trace_conns(state, "jobs", 3)
@@ -123,7 +123,7 @@ test plain_unsub_removes_only_that_subscriber {
   state = add_sub(state, 3, "jobs", null, 1)
   let first = broker.select_deliveries(state, "jobs")
   assert [sub.conn_id for sub in first.targets] == [1, 2, 3]
-  state = broker.drop_sub(first.state, 2, 1)
+  state = broker.drop_sub(first.state, 2, "1")
   let tr = trace_conns(state, "jobs", 2)
   assert tr.routes == [[1, 3], [1, 3]]
 }
@@ -134,7 +134,7 @@ test interleaved_subjects_in_one_queue {
   state = add_sub(state, 1, "jobs.a", "workers", 2)
   state = add_sub(state, 2, "jobs.b", "workers", 1)
   state = add_sub(state, 2, "jobs.b", "workers", 2)
-  for expected in [1, 2, 1, 2] {
+  for expected in ["1", "2", "1", "2"] {
     for subject in ["jobs.a", "jobs.b"] {
       let route = broker.select_deliveries(state, subject)
       assert [sub.sid for sub in route.targets] == [expected]
@@ -154,7 +154,7 @@ test unsub_max_msgs_is_absolute_after_delivered {
   state = add_sub(state, 1, "jobs", null, 1)
   let first = broker.select_deliveries(state, "jobs")
   assert [sub.conn_id for sub in first.targets] == [1]
-  state = broker.unsub(first.state, 1, 1, 3)
+  state = broker.unsub(first.state, 1, "1", 3)
   let tr = trace_conns(state, "jobs", 4)
   assert tr.routes == [[1], [1], [], []]
   assert tr.state.subs.is_empty()
@@ -164,13 +164,13 @@ test unsub_max_msgs_at_or_below_delivered_removes_immediately {
   var state = broker.broker_init()
   state = add_sub(state, 1, "jobs", null, 1)
   state = trace_conns(state, "jobs", 2).state
-  state = broker.unsub(state, 1, 1, 2)
+  state = broker.unsub(state, 1, "1", 2)
   assert state.subs.is_empty()
   assert trace_conns(state, "jobs", 1).routes == [[]]
 
   state = add_sub(state, 1, "jobs", null, 2)
   state = trace_conns(state, "jobs", 1).state
-  state = broker.unsub(state, 1, 2, 0)
+  state = broker.unsub(state, 1, "2", 0)
   assert state.subs.is_empty()
 }
 
@@ -179,8 +179,8 @@ test repeated_unsub_replaces_absolute_limit {
   state = add_sub(state, 1, "jobs", null, 1)
   state = add_sub(state, 2, "jobs", null, 1)
   state = trace_conns(state, "jobs", 1).state
-  state = broker.unsub(state, 1, 1, 5)
-  state = broker.unsub(state, 1, 1, 3)
+  state = broker.unsub(state, 1, "1", 5)
+  state = broker.unsub(state, 1, "1", 3)
   assert state.subs.len() == 2
   let tr = trace_conns(state, "jobs", 4)
   assert tr.routes == [[1, 2], [1, 2], [2], [2]]
@@ -188,8 +188,8 @@ test repeated_unsub_replaces_absolute_limit {
 
   state = add_sub(tr.state, 1, "jobs", null, 2)
   state = trace_conns(state, "jobs", 1).state
-  state = broker.unsub(state, 1, 2, 2)
-  state = broker.unsub(state, 1, 2, 4)
+  state = broker.unsub(state, 1, "2", 2)
+  state = broker.unsub(state, 1, "2", 4)
   let raised = trace_conns(state, "jobs", 4)
   assert raised.routes == [[2, 1], [2, 1], [2, 1], [2]]
   assert [sub.conn_id for sub in raised.state.subs] == [2]
@@ -198,7 +198,7 @@ test repeated_unsub_replaces_absolute_limit {
 test unsub_max_msgs_one_delivers_once {
   var state = broker.broker_init()
   state = add_sub(state, 1, "jobs", null, 1)
-  state = broker.unsub(state, 1, 1, 1)
+  state = broker.unsub(state, 1, "1", 1)
   assert state.subs.len() == 1
   let tr = trace_conns(state, "jobs", 2)
   assert tr.routes == [[1], []]
@@ -211,21 +211,17 @@ test unsub_limit_removes_queue_member_and_prunes_cursor {
   state = add_sub(state, 2, "jobs", "workers", 1)
   let first = broker.select_deliveries(state, "jobs")
   assert [sub.conn_id for sub in first.targets] == [1]
-  state = broker.unsub(first.state, 1, 1, 2)
+  state = broker.unsub(first.state, 1, "1", 2)
   let tr = trace_conns(state, "jobs", 3)
   assert tr.routes == [[2], [1], [2]]
   assert [sub.conn_id for sub in tr.state.subs] == [2]
-  var kept_a = false
-  if let Ok(_) = tr.state.queue_cursors.get("1/1") { kept_a = true }
-  var kept_b = false
-  if let Ok(_) = tr.state.queue_cursors.get("2/1") { kept_b = true }
-  assert ! kept_a
-  assert kept_b
+  # Its turn went with it; the other member keeps the one it had last.
+  assert [sub.turn for sub in tr.state.subs] == [4]
 }
 
 test duplicate_sid_keeps_original_limit_and_subject {
   var state = add_sub(broker.broker_init(), 1, "jobs", null, 7)
-  state = broker.unsub(state, 1, 7, 2)
+  state = broker.unsub(state, 1, "7", 2)
   state = trace_conns(state, "jobs", 1).state
   state = add_sub(state, 1, "other", null, 7)
   state = add_sub(state, 2, "other", null, 7)
@@ -236,15 +232,15 @@ test duplicate_sid_keeps_original_limit_and_subject {
 test unsub_unknown_or_after_limit_is_noop {
   var state = broker.broker_init()
   state = add_sub(state, 1, "jobs", null, 1)
-  state = broker.unsub(state, 9, 1, 3)
-  state = broker.unsub(state, 1, 9, 0)
+  state = broker.unsub(state, 9, "1", 3)
+  state = broker.unsub(state, 1, "9", 0)
   assert state.subs.len() == 1
   state = trace_conns(state, "jobs", 1).state
-  state = broker.unsub(state, 1, 1, 2)
+  state = broker.unsub(state, 1, "1", 2)
   assert state.subs.len() == 1
   state = trace_conns(state, "jobs", 1).state
   assert state.subs.is_empty()
-  state = broker.unsub(state, 1, 1, 5)
+  state = broker.unsub(state, 1, "1", 5)
   assert state.subs.is_empty()
   assert state.published == 2
 }
@@ -268,20 +264,42 @@ test filters_and_literal_subjects {
 }
 
 test a_subject_with_an_empty_token_reaches_nobody {
-  let state = broker.add_sub(broker.broker_init(), 1, ">", null, 1).state
+  let state = broker.add_sub(broker.broker_init(), 1, ">", null, "1").state
   for subject in ["a..b", ".a", "a.", ""] {
     assert broker.select_deliveries(state, subject).targets.is_empty(), subject
   }
 }
 
 test excepted_connection_keeps_its_limit_and_its_turn {
-  var state = broker.add_sub(broker.broker_init(), 1, "a", null, 1).state
-  state = broker.add_sub(state, 1, "a", "q", 2).state
-  state = broker.add_sub(state, 2, "a", "q", 3).state
-  state = broker.unsub(state, 1, 1, 1)
+  var state = broker.add_sub(broker.broker_init(), 1, "a", null, "1").state
+  state = broker.add_sub(state, 1, "a", "q", "2").state
+  state = broker.add_sub(state, 2, "a", "q", "3").state
+  state = broker.unsub(state, 1, "1", 1)
   let without = broker.select_deliveries(state, "a", except: 1)
-  assert [sub.sid for sub in without.targets] == [3]
+  assert [sub.sid for sub in without.targets] == ["3"]
   assert without.state.subs.len() == 3
   let all = broker.select_deliveries(without.state, "a")
-  assert [sub.sid for sub in all.targets] == [1, 2]
+  assert [sub.sid for sub in all.targets] == ["1", "2"]
+}
+
+test remembered_routes_follow_every_change {
+  var state = add_sub(broker.broker_init(), 1, "a.*", null, 1)
+  # More subjects than are remembered, each twice.
+  for _ in range(2) {
+    for i in range(broker.MAX_ROUTES + 3) {
+      let tr = trace_conns(state, f"a.{i}", 2)
+      assert tr.routes == [[1], [1]]
+      assert tr.state.routes.len() <= broker.MAX_ROUTES
+      state = tr.state
+    }
+  }
+
+  state = add_sub(state, 2, "a.1", "q", 1)
+  assert trace_conns(state, "a.1", 1).routes == [[1, 2]]
+  state = broker.unsub(trace_conns(state, "a.1", 1).state, 1, "1", 0)
+  assert trace_conns(state, "a.1", 1).routes == [[2]]
+  state = broker.unsub(state, 2, "1", 3)
+  assert trace_conns(state, "a.1", 3).routes == [[2], [2], []]
+  state = broker.remove_conn(trace_conns(state, "a.1", 1).state, 2)
+  assert trace_conns(state, "a.1", 1).routes == [[]]
 }

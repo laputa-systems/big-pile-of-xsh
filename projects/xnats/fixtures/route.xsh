@@ -4,11 +4,11 @@ use frame
 
 pure subscribed() -> broker.BrokerState {
   var state = broker.broker_init()
-  state = broker.add_sub(state, 1, "orders.*.new", null, 11).state
-  state = broker.add_sub(state, 2, "orders.>", "workers", 21).state
-  state = broker.add_sub(state, 3, "orders.>", "workers", 31).state
-  state = broker.add_sub(state, 4, "orders.3.new", null, 41).state
-  state = broker.add_sub(state, 5, "invoices.>", null, 51).state
+  state = broker.add_sub(state, 1, "orders.*.new", null, "11").state
+  state = broker.add_sub(state, 2, "orders.>", "workers", "21").state
+  state = broker.add_sub(state, 3, "orders.>", "workers", "31").state
+  state = broker.add_sub(state, 4, "orders.3.new", null, "41").state
+  state = broker.add_sub(state, 5, "invoices.>", null, "51").state
   state
 }
 
@@ -28,7 +28,7 @@ cli main(count: Int) [error] {
     let route = broker.select_deliveries(state, message.tokens[1])
     state = route.state
     for sub in route.targets {
-      let sent = frame.encode_msg(message.tokens[1], sub.sid, null, message.payload)
+      let sent = frame.encode_delivery(message, sub.sid, false)
       print f"{sub.conn_id} {sent.hex()}"
     }
   }

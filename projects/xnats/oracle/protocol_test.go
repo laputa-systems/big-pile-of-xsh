@@ -108,6 +108,11 @@ func TestSameBytes(t *testing.T) {
 		quietly + "MSG a 1 1\r\nx\r\n",
 		quietly + "HMSG a 1 1\r\nx\r\n",
 		quietly + "BOGUS\r\nPING\r\n",
+		"SUB b x1\r\nSUB c +1\r\nSUB d 007\r\nSUB e 0\r\n" + quietly + "PUB b 1\r\nx\r\nPUB c 1\r\nx\r\nPUB d 1\r\nx\r\nUNSUB 7\r\nPUB d 1\r\ny\r\nUNSUB 007\r\nPUB d 1\r\nz\r\nUNSUB 0 1\r\nPUB e 1\r\ny\r\nPUB e 1\r\nz\r\nPING\r\n",
+		quietly + "+OK\r\n+ok x\r\nINFO {}\r\nINFO null\r\nINFO {\"a\": 1, \"b\": 2}\r\nPINGX\r\nPONGX\r\nPING y z\r\n",
+		"CONNECT {\"verbose\":false}\nSUB a 1\nPUB a 1\nx\r\nPING\nPING\r\n",
+		quietly + "PUB a 1\r\nx\nPING\r\n",
+		quietly + "SUB " + strings.Repeat("a", 4094) + " 1\r\nPUB " + strings.Repeat("a", 4094) + " 1\r\nx\r\nPING\r\n",
 		quietly + "SUB a 1\r\n" + full + full + "PING\r\n",
 	} {
 		want, wantClosed := exchange(t, nats, sent, 1)
@@ -127,6 +132,8 @@ func TestBothRefuse(t *testing.T) {
 		"CONNECT " + strings.Repeat("[", 60000),
 		"", "  PING", "SUB", "SUB a", "SUB a b c 1", "UNSUB", "UNSUB 1 2 3", "PUB", "PUB a 1\r\nxyz", "PUB a r s t 1\r\nx",
 		"HPUB a 12 12\r\nNATS/1.0\r\n\r\n", "-ERR 'x'",
+		"MSG a", "INFO", "INFO 5", "INFO [", "+O", "PIN", "PUB " + strings.Repeat("a", 4095) + " 1\r\nx",
+		"SUB " + strings.Repeat("a", 4095) + " 1", "HPUB a 1 1\r\nx",
 	} {
 		for _, broker := range []brokerProcess{nats, xnats} {
 			got, closed := exchange(t, broker, line+"\r\n"+roundUp, 1<<20)
@@ -141,13 +148,11 @@ func TestBothRefuse(t *testing.T) {
 func TestOnlyXnatsRefuses(t *testing.T) {
 	nats, xnats := bothProtocols(t)
 	for _, line := range []string{
-		"SUB b x1", "SUB b +1", "SUB b 007", "SUB b 0",
-		"+OK", "INFO {}", "PINGX", "PING\nPING", "SUB \xff 2",
+		"SUB \xff 2", "PING \xff", "PING a\rb",
 		"CONNECT {\"verbose\":true,\"verbose\":false}",
 		"CONNECT {\"verbose\":false,\"import\":{}}",
 		"CONNECT {\"verbose\":false,\"name\":\"\xff\"}",
 		"CONNECT {\"verbose\":false,\"name\":\"\\ud800\"}",
-		"CONNECT {\"verbose\":false,\"headers\":true,\"no_responders\":true}",
 	} {
 		sent := quietly + line + "\r\n" + roundUp
 		if got, closed := exchange(t, nats, sent, 1); closed || !strings.HasSuffix(got, "MSG a 1 1\r\nx\r\nPONG\r\n") {

@@ -1,8 +1,9 @@
 ##! WebAssembly binary decoder for xwasm (scoped core).
-##! Decodes the magic/version header and sections 1 (types), 3
-##! (functions), 5 (memory), 7 (exports) and 10 (code). Unknown or
-##! unsupported sections are rejected explicitly. All reads are
-##! bounds-checked through leb and byte accessors.
+##! Decodes the magic/version header and every section of the 1.0 format
+##! except imports, plus the data count section. Custom sections are checked
+##! for a valid name and dropped. Unsupported features are rejected
+##! explicitly; `unsupported` tells them apart from malformed input. All
+##! reads are bounds-checked through leb and byte accessors.
 
 use leb
 
@@ -14,6 +15,7 @@ export enum DecodeError {
     Truncated(Int),
     Overflow(Int),
     UnknownSection(Int),
+    UnsupportedSection(Int),
     DuplicateSection(Int),
     OutOfOrder(Int),
     BadTypeForm(Int),
@@ -25,6 +27,16 @@ export enum DecodeError {
     BadFuncIndex(Int),
     BadLocalIndex(Int),
     BadMemoryIndex(Int),
+    BadBlockTypeIndex(Int),
+    BadTableType(Int),
+    BadTableLimits(Int),
+    BadElementKind(Int),
+    BadDataSegment(Int),
+    BlockTypeIndex(Int),
+    MemoryIndexed(Int),
+    BadMutability(Int),
+    BadSegment(Int),
+    BadDataCount(Int, Int),
     BadName(Int),
     TooManyLocals(Int),
     SectionMismatch,
@@ -210,10 +222,58 @@ export enum Instr {
     I64Extend32S,
     MemorySize,
     MemoryGrow,
+    BrTable(List[Int], Int),
+    CallIndirect(Int, Int),
+    I32Clz,
+    I32Ctz,
+    I32Popcnt,
+    I32Rotl,
+    I32Rotr,
+    I64Clz,
+    I64Ctz,
+    I64Popcnt,
+    I64Rotl,
+    I64Rotr,
+    F32Eq,
+    F32Ne,
+    F32Lt,
+    F32Gt,
+    F32Le,
+    F32Ge,
+    F64Eq,
+    F64Ne,
+    F64Lt,
+    F64Gt,
+    F64Le,
+    F64Ge,
+    F32Ceil,
+    F32Floor,
+    F32Trunc,
+    F32Nearest,
+    F32Sqrt,
+    F32Copysign,
+    F64Ceil,
+    F64Floor,
+    F64Trunc,
+    F64Nearest,
+    F64Sqrt,
+    F64Copysign,
 }
 
 ## One decoded function body: expanded locals and instructions.
 export type FuncBody = {locals: List[ValType], instrs: List[Instr]}
+
+## A funcref table: flags byte plus minimum (and maximum when flags & 1).
+export type TableDef = {flags: Int, min: Int, max: Int}
+
+## A global: value type, mutability and initializer without its `End`.
+export type GlobalDef = {vt: ValType, mutable: Bool, init: List[Instr]}
+
+## An active element segment: table, offset expression and function indices.
+export type Element = {table: Int, offset: List[Instr], funcs: List[Int]}
+
+## An active data segment: memory, offset expression and bytes.
+export type Data = {memory: Int, offset: List[Instr], bytes: Bytes}
 
 ## A fully decoded module.
 export type WasmModule = {
@@ -222,6 +282,11 @@ export type WasmModule = {
   memories: List[Memory],
   exports: List[Export],
   bodies: List[FuncBody],
+  tables: List[TableDef] = [],
+  globals: List[GlobalDef] = [],
+  elements: List[Element] = [],
+  data: List[Data] = [],
+  start: Int? = null,
 }
 
 ## Named read results (XSH has no anonymous record types in signatures).
@@ -251,6 +316,24 @@ export type BlockTypeRead = {bt: BlockType, next: Int}
 
 ## Function body read result.
 export type BodyRead = {body: FuncBody, next: Int}
+
+## List of indices read result.
+export type IndexVec = {indices: List[Int], next: Int}
+
+## Constant expression read result; `End` is consumed and not kept.
+export type ExprRead = {instrs: List[Instr], next: Int}
+
+## Export entry read result.
+export type ExportRead = {entry: Export, next: Int}
+
+## Global read result.
+export type GlobalRead = {global: GlobalDef, next: Int}
+
+## Element segment read result.
+export type ElementRead = {element: Element, next: Int}
+
+## Data segment read result.
+export type DataRead = {data: Data, next: Int}
 
 pure byte_at(data: Bytes, pos: Int) -> Result[Int, DecodeError] {
   if data.byte_at(pos) == null {
@@ -288,6 +371,13 @@ pure read_s32(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
     Err(.Overflow(s)) => Err(Overflow(s))
     else => Err(Truncated(pos))
   }
+}
+
+# A block type: at most five bytes, from -2^32 to 2^32 - 1.
+pure read_s33(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
+  let read = read_s(data, pos)?
+  let fits = read.next - pos <= 5 and read.value >= -4294967296 and read.value <= 4294967295
+  if fits { Ok(read) } else { Err(Overflow(33)) }
 }
 
 # The i64.const immediate.
@@ -329,14 +419,13 @@ pure val_type(data: Bytes, pos: Int) -> Result[ValRead, DecodeError] {
 
 pure decode_type_vec(data: Bytes, pos: Int) -> Result[TypeVec, DecodeError] {
   let count = read_u(data, pos)?
-  var vals: List[ValType] = []
-  var i: Int = count.next
-  var k: Int = 0
-  while k < count.value {
-    let v = val_type(data, i)?
-    vals = vals + [v.vt]
-    i = v.next
-    k = k + 1
+  var i = count.next
+  let vals: List[ValType] = collect {
+    for _ in range(count.value) {
+      let v = val_type(data, i)?
+      yield v.vt
+      i = v.next
+    }
   }
 
   Ok({vals: vals, next: i})
@@ -344,40 +433,43 @@ pure decode_type_vec(data: Bytes, pos: Int) -> Result[TypeVec, DecodeError] {
 
 pure decode_types(data: Bytes, start: Int, end: Int) -> Result[List[FuncType], DecodeError] {
   let count = read_u(data, start)?
-  var types: List[FuncType] = []
-  var i: Int = count.next
-  var k: Int = 0
-  while k < count.value {
-    return Err(Truncated(i)) when i >= end
-    let form = byte_at(data, i)?
-    return Err(BadTypeForm(form)) when form != 96
+  var i = count.next
+  let types: List[FuncType] = collect {
+    for _ in range(count.value) {
+      return Err(Truncated(i)) when i >= end
+      let form = byte_at(data, i)?
+      return Err(BadTypeForm(form)) when form != 96
 
-    let params = decode_type_vec(data, i + 1)?
-    let results = decode_type_vec(data, params.next)?
-    types = types + [{params: params.vals, results: results.vals}]
-    i = results.next
-    k = k + 1
+      let params = decode_type_vec(data, i + 1)?
+      let results = decode_type_vec(data, params.next)?
+      yield FuncType(params: params.vals, results: results.vals)
+      i = results.next
+    }
   }
 
   return Err(SectionMismatch) when i != end
   Ok(types)
 }
 
-pure decode_func_types(data: Bytes, start: Int, end: Int) -> Result[List[Int], DecodeError] {
-  let count = read_u(data, start)?
-  var i: Int = count.next
-  var k: Int = 0
-  let idxs = collect {
-    while k < count.value {
+# `count` u32 values, one after another.
+pure read_indices(data: Bytes, start: Int, count: Int) -> Result[IndexVec, DecodeError] {
+  var i = start
+  let indices = collect {
+    for _ in range(count) {
       let v = read_u(data, i)?
       yield v.value
       i = v.next
-      k = k + 1
     }
   }
 
-  return Err(SectionMismatch) when i != end
-  Ok(idxs)
+  Ok({indices: indices, next: i})
+}
+
+pure decode_func_types(data: Bytes, start: Int, end: Int) -> Result[List[Int], DecodeError] {
+  let count = read_u(data, start)?
+  let read = read_indices(data, count.next, count.value)?
+  return Err(SectionMismatch) when read.next != end
+  Ok(read.indices)
 }
 
 pure decode_limits(data: Bytes, pos: Int) -> Result[LimitRead, DecodeError] {
@@ -395,55 +487,196 @@ pure decode_limits(data: Bytes, pos: Int) -> Result[LimitRead, DecodeError] {
 
 pure decode_memories(data: Bytes, start: Int, end: Int) -> Result[List[Memory], DecodeError] {
   let count = read_u(data, start)?
-  var mems: List[Memory] = []
-  var i: Int = count.next
-  var k: Int = 0
-  while k < count.value {
-    let m = decode_limits(data, i)?
-    mems = mems + [m.mem]
-    i = m.next
-    k = k + 1
+  var i = count.next
+  let mems: List[Memory] = collect {
+    for _ in range(count.value) {
+      let m = decode_limits(data, i)?
+      yield m.mem
+      i = m.next
+    }
   }
 
   return Err(SectionMismatch) when i != end
   Ok(mems)
 }
 
+pure decode_export(data: Bytes, pos: Int) -> Result[ExportRead, DecodeError] {
+  let n = read_name(data, pos)?
+  let kind = byte_at(data, n.next)?
+  let idx = read_u(data, n.next + 1)?
+  let kind_enum = if kind == 0 {
+    Func
+  } else if kind == 1 {
+    Table
+  } else if kind == 2 {
+    Mem
+  } else if kind == 3 {
+    Global
+  } else {
+    return Err(BadExportKind(kind))
+  }
+  Ok({entry: {name: n.name, kind: kind_enum, index: idx.value}, next: idx.next})
+}
+
 pure decode_exports(data: Bytes, start: Int, end: Int) -> Result[List[Export], DecodeError] {
   let count = read_u(data, start)?
-  var exports: List[Export] = []
-  var i: Int = count.next
-  var k: Int = 0
-  while k < count.value {
-    let n = read_name(data, i)?
-    let kind = byte_at(data, n.next)?
-    let idx = read_u(data, n.next + 1)?
-    let kind_enum = if kind == 0 {
-      Func
-    } else if kind == 1 {
-      Table
-    } else if kind == 2 {
-      Mem
-    } else if kind == 3 {
-      Global
-    } else {
-      return Err(BadExportKind(kind))
+  var i = count.next
+  let exports: List[Export] = collect {
+    for _ in range(count.value) {
+      let read = decode_export(data, i)?
+      yield read.entry
+      i = read.next
     }
-    exports = exports + [{name: n.name, kind: kind_enum, index: idx.value}]
-    i = idx.next
-    k = k + 1
   }
 
   return Err(SectionMismatch) when i != end
   Ok(exports)
 }
 
+# Tables hold function references (0x70); limits are written as for memories.
+# The two bytes 0x40 0x00 start a table with an initializer.
+pure decode_tables(data: Bytes, start: Int, end: Int) -> Result[List[TableDef], DecodeError] {
+  let count = read_u(data, start)?
+  var i = count.next
+  let tables: List[TableDef] = collect {
+    for _ in range(count.value) {
+      let element = byte_at(data, i)?
+      return Err(BadTableType(element)) when element == 64 and byte_at(data, i + 1)? == 0
+      return Err(BadTableType(-1)) when element == 64
+      return Err(BadTableType(element)) when element != 112
+
+      let flags = byte_at(data, i + 1)?
+      return Err(BadTableLimits(flags)) when flags > 1
+
+      let read = decode_limits(data, i + 1)?
+      yield TableDef(flags: read.mem.flags, min: read.mem.min, max: read.mem.max)
+      i = read.next
+    }
+  }
+
+  return Err(SectionMismatch) when i != end
+  Ok(tables)
+}
+
+# An initializer or segment offset: instructions up to and including `end`.
+# Only the validator decides whether they are constant.
+pure decode_expr(data: Bytes, start: Int, end: Int) -> Result[ExprRead, DecodeError] {
+  var i = start
+  let instrs: List[Instr] = collect {
+    loop {
+      return Err(Truncated(i)) when i >= end
+      let d = decode_instr(data, i)?
+      i = d.next
+      break when d.instr == End
+
+      yield d.instr
+    }
+  }
+
+  Ok({instrs: instrs, next: i})
+}
+
+pure decode_global(data: Bytes, pos: Int, end: Int) -> Result[GlobalRead, DecodeError] {
+  let v = val_type(data, pos)?
+  let mutability = byte_at(data, v.next)?
+  return Err(BadMutability(mutability)) when mutability > 1
+
+  let init = decode_expr(data, v.next + 1, end)?
+  Ok({global: {vt: v.vt, mutable: mutability == 1, init: init.instrs}, next: init.next})
+}
+
+pure decode_globals(data: Bytes, start: Int, end: Int) -> Result[List[GlobalDef], DecodeError] {
+  let count = read_u(data, start)?
+  var i = count.next
+  let globals: List[GlobalDef] = collect {
+    for _ in range(count.value) {
+      let read = decode_global(data, i, end)?
+      yield read.global
+      i = read.next
+    }
+  }
+
+  return Err(SectionMismatch) when i != end
+  Ok(globals)
+}
+
+# Kind 0 is an active segment of table 0, kind 2 names its table. The passive,
+# declarative and expression kinds (1, 3 to 7) are unsupported.
+pure decode_element(data: Bytes, pos: Int, end: Int) -> Result[ElementRead, DecodeError] {
+  let kind = read_u(data, pos)?
+  return Err(BadSegment(kind.value)) when kind.value != 0 and kind.value != 2
+
+  let table = if kind.value == 2 { read_u(data, kind.next)? } else { kind }
+  let offset = decode_expr(data, table.next, end)?
+  if kind.value == 2 {
+    let element = byte_at(data, offset.next)?
+    return Err(BadElementKind(element)) when element != 0
+  }
+
+  let first = if kind.value == 2 { offset.next + 1 } else { offset.next }
+  let count = read_u(data, first)?
+  let funcs = read_indices(data, count.next, count.value)?
+  let index = if kind.value == 2 { table.value } else { 0 }
+  Ok({element: {table: index, offset: offset.instrs, funcs: funcs.indices}, next: funcs.next})
+}
+
+pure decode_elements(data: Bytes, start: Int, end: Int) -> Result[List[Element], DecodeError] {
+  let count = read_u(data, start)?
+  var i = count.next
+  let elements: List[Element] = collect {
+    for _ in range(count.value) {
+      let read = decode_element(data, i, end)?
+      yield read.element
+      i = read.next
+    }
+  }
+
+  return Err(SectionMismatch) when i != end
+  Ok(elements)
+}
+
+# Kind 0 is an active segment of memory 0, kind 2 names its memory. Passive
+# segments (kind 1) are unsupported.
+pure decode_data_segment(data: Bytes, pos: Int, end: Int) -> Result[DataRead, DecodeError] {
+  let kind = read_u(data, pos)?
+  return Err(BadDataSegment(kind.value)) when kind.value != 0 and kind.value != 2
+
+  let memory = if kind.value == 2 { read_u(data, kind.next)? } else { kind }
+  let offset = decode_expr(data, memory.next, end)?
+  let size = read_u(data, offset.next)?
+  return Err(Truncated(size.next)) when size.value > end - size.next
+
+  let index = if kind.value == 2 { memory.value } else { 0 }
+  let content = data.slice(size.next, size.value)
+  Ok({data: {memory: index, offset: offset.instrs, bytes: content}, next: size.next + size.value})
+}
+
+pure decode_data(data: Bytes, start: Int, end: Int) -> Result[List[Data], DecodeError] {
+  let count = read_u(data, start)?
+  var i = count.next
+  let segments: List[Data] = collect {
+    for _ in range(count.value) {
+      let read = decode_data_segment(data, i, end)?
+      yield read.data
+      i = read.next
+    }
+  }
+
+  return Err(SectionMismatch) when i != end
+  Ok(segments)
+}
+
+# Bit 6 of the alignment field says that a memory index follows.
 pure decode_memarg(data: Bytes, pos: Int) -> Result[MemArgRead, DecodeError] {
   let align = read_u(data, pos)?
+  return Err(BadMemoryIndex(read_u(data, align.next)?.value)) when align.value >= 64 and align.value < 128
+
   let offset = read_u64(data, align.next)?
   Ok({arg: {align: align.value, offset: offset.value}, next: offset.next})
 }
 
+# A block type is 0x40, a value type, or a type index written as a nonnegative
+# s33. Only the first two are supported.
 pure block_type(data: Bytes, pos: Int) -> Result[BlockTypeRead, DecodeError] {
   let b = byte_at(data, pos)?
   if b == 64 {
@@ -451,6 +684,9 @@ pure block_type(data: Bytes, pos: Int) -> Result[BlockTypeRead, DecodeError] {
   } else if b == 127 or b == 126 or b == 125 or b == 124 {
     let v = val_type(data, pos)?
     Ok({bt: Val(v.vt), next: v.next})
+  } else if b < 64 or b >= 128 {
+    let index = read_s33(data, pos)?
+    if index.value < 0 { Err(BadBlockType(b)) } else { Err(BadBlockTypeIndex(index.value)) }
   } else {
     Err(BadBlockType(b))
   }
@@ -539,11 +775,20 @@ pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
   } else if op == 13 {
     let v = read_u(data, pos + 1)?
     Ok({instr: BrIf(v.value), next: v.next})
+  } else if op == 14 {
+    let count = read_u(data, pos + 1)?
+    let targets = read_indices(data, count.next, count.value)?
+    let default = read_u(data, targets.next)?
+    Ok({instr: BrTable(targets.indices, default.value), next: default.next})
   } else if op == 15 {
     Ok({instr: Return, next: pos + 1})
   } else if op == 16 {
     let v = read_u(data, pos + 1)?
     Ok({instr: Call(v.value), next: v.next})
+  } else if op == 17 {
+    let type_index = read_u(data, pos + 1)?
+    let table = read_u(data, type_index.next)?
+    Ok({instr: CallIndirect(type_index.value, table.value), next: table.next})
   } else if op == 26 {
     Ok({instr: Drop, next: pos + 1})
   } else if op == 27 {
@@ -813,6 +1058,74 @@ pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
     Ok({instr: MemorySize, next: memory_index(data, pos + 1)?})
   } else if op == 64 {
     Ok({instr: MemoryGrow, next: memory_index(data, pos + 1)?})
+  } else if op == 103 {
+    Ok({instr: I32Clz, next: pos + 1})
+  } else if op == 104 {
+    Ok({instr: I32Ctz, next: pos + 1})
+  } else if op == 105 {
+    Ok({instr: I32Popcnt, next: pos + 1})
+  } else if op == 119 {
+    Ok({instr: I32Rotl, next: pos + 1})
+  } else if op == 120 {
+    Ok({instr: I32Rotr, next: pos + 1})
+  } else if op == 121 {
+    Ok({instr: I64Clz, next: pos + 1})
+  } else if op == 122 {
+    Ok({instr: I64Ctz, next: pos + 1})
+  } else if op == 123 {
+    Ok({instr: I64Popcnt, next: pos + 1})
+  } else if op == 137 {
+    Ok({instr: I64Rotl, next: pos + 1})
+  } else if op == 138 {
+    Ok({instr: I64Rotr, next: pos + 1})
+  } else if op == 91 {
+    Ok({instr: F32Eq, next: pos + 1})
+  } else if op == 92 {
+    Ok({instr: F32Ne, next: pos + 1})
+  } else if op == 93 {
+    Ok({instr: F32Lt, next: pos + 1})
+  } else if op == 94 {
+    Ok({instr: F32Gt, next: pos + 1})
+  } else if op == 95 {
+    Ok({instr: F32Le, next: pos + 1})
+  } else if op == 96 {
+    Ok({instr: F32Ge, next: pos + 1})
+  } else if op == 97 {
+    Ok({instr: F64Eq, next: pos + 1})
+  } else if op == 98 {
+    Ok({instr: F64Ne, next: pos + 1})
+  } else if op == 99 {
+    Ok({instr: F64Lt, next: pos + 1})
+  } else if op == 100 {
+    Ok({instr: F64Gt, next: pos + 1})
+  } else if op == 101 {
+    Ok({instr: F64Le, next: pos + 1})
+  } else if op == 102 {
+    Ok({instr: F64Ge, next: pos + 1})
+  } else if op == 141 {
+    Ok({instr: F32Ceil, next: pos + 1})
+  } else if op == 142 {
+    Ok({instr: F32Floor, next: pos + 1})
+  } else if op == 143 {
+    Ok({instr: F32Trunc, next: pos + 1})
+  } else if op == 144 {
+    Ok({instr: F32Nearest, next: pos + 1})
+  } else if op == 145 {
+    Ok({instr: F32Sqrt, next: pos + 1})
+  } else if op == 152 {
+    Ok({instr: F32Copysign, next: pos + 1})
+  } else if op == 155 {
+    Ok({instr: F64Ceil, next: pos + 1})
+  } else if op == 156 {
+    Ok({instr: F64Floor, next: pos + 1})
+  } else if op == 157 {
+    Ok({instr: F64Trunc, next: pos + 1})
+  } else if op == 158 {
+    Ok({instr: F64Nearest, next: pos + 1})
+  } else if op == 159 {
+    Ok({instr: F64Sqrt, next: pos + 1})
+  } else if op == 166 {
+    Ok({instr: F64Copysign, next: pos + 1})
   } else {
     Err(BadOpcode(op))
   }
@@ -824,7 +1137,7 @@ pure decode_body(data: Bytes, start: Int, section_end: Int) -> Result[BodyRead, 
 
   let body_end = size.next + size.value
   let groups = read_u(data, size.next)?
-  var i: Int = groups.next
+  var i = groups.next
   var g = 0
   var total = 0
   let locals: List[ValType] = collect {
@@ -840,15 +1153,49 @@ pure decode_body(data: Bytes, start: Int, section_end: Int) -> Result[BodyRead, 
     }
   }
 
-  var instrs: List[Instr] = []
-  while i < body_end {
-    let d = decode_instr(data, i)?
-    return Err(Truncated(i)) when d.next > body_end
-    instrs = instrs + [d.instr]
-    i = d.next
+  let instrs: List[Instr] = collect {
+    while i < body_end {
+      let d = decode_instr(data, i)?
+      return Err(Truncated(i)) when d.next > body_end
+      yield d.instr
+      i = d.next
+    }
   }
 
   Ok({body: {locals: locals, instrs: instrs}, next: body_end})
+}
+
+pure decode_bodies(data: Bytes, start: Int, end: Int) -> Result[List[FuncBody], DecodeError] {
+  let count = read_u(data, start)?
+  var i = count.next
+  var locals = 0
+  let bodies: List[FuncBody] = collect {
+    for _ in range(count.value) {
+      let b = decode_body(data, i, end)?
+      locals = locals + b.body.locals.len()
+      return Err(TooManyLocals(locals)) when locals > MAX_MODULE_LOCALS
+      yield b.body
+      i = b.next
+    }
+  }
+
+  return Err(SectionMismatch) when i != end
+  Ok(bodies)
+}
+
+# Position of a section in a module: the data count section (12) comes before code.
+pure section_rank(id: Int) -> Int {
+  if id == 12 { 10 } else if id >= 10 { id + 1 } else { id }
+}
+
+# An instruction decoder does not know the module. An index it refused belongs to
+# an unsupported feature when the module defines what it names, and is an error otherwise.
+pure in_module(e: DecodeError, types: Int, memories: Int) -> DecodeError {
+  match e {
+    BadBlockTypeIndex(index) => if index < types { BlockTypeIndex(index) } else { e }
+    BadMemoryIndex(index) => if index < memories { MemoryIndexed(index) } else { e }
+    else => e
+  }
 }
 
 ## Decodes a complete module from `data`.
@@ -866,16 +1213,17 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
 
   var types: List[FuncType] = []
   var func_types = []
+  var tables: List[TableDef] = []
   var memories: List[Memory] = []
+  var globals: List[GlobalDef] = []
   var exports: List[Export] = []
+  var start_func = null
+  var elements: List[Element] = []
   var bodies: List[FuncBody] = []
+  var segments: List[Data] = []
+  var data_count = -1
   var pos: Int = 8
   var last_id: Int = 0
-  var seen_type: Bool = false
-  var seen_func: Bool = false
-  var seen_mem: Bool = false
-  var seen_export: Bool = false
-  var seen_code: Bool = false
   while pos < data.len() {
     let sid = byte_at(data, pos)?
     pos = pos + 1
@@ -884,60 +1232,147 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
 
     let start = sz.next
     let end = start + sz.value
-    if sid != 1 and sid != 3 and sid != 5 and sid != 7 and sid != 10 {
-      return Err(UnknownSection(sid))
+    pos = end
+    if sid == 0 {
+      # A custom section may stand anywhere and only its name is specified.
+      return Err(Truncated(end)) when read_name(data, start)?.next > end
+
+      continue
     }
 
-    return Err(OutOfOrder(sid)) when sid < last_id
-
-    if sid == 1 {
-      return Err(DuplicateSection(1)) when seen_type
-      seen_type = true
-      types = decode_types(data, start, end)?
-    }
-
-    if sid == 3 {
-      return Err(DuplicateSection(3)) when seen_func
-      seen_func = true
-      func_types = decode_func_types(data, start, end)?
-    }
-
-    if sid == 5 {
-      return Err(DuplicateSection(5)) when seen_mem
-      seen_mem = true
-      memories = decode_memories(data, start, end)?
-    }
-
-    if sid == 7 {
-      return Err(DuplicateSection(7)) when seen_export
-      seen_export = true
-      exports = decode_exports(data, start, end)?
-    }
-
-    if sid == 10 {
-      return Err(DuplicateSection(10)) when seen_code
-      seen_code = true
-      let count = read_u(data, start)?
-      var i: Int = count.next
-      var k: Int = 0
-      var new_bodies: List[FuncBody] = []
-      var locals: Int = 0
-      while k < count.value {
-        let b = decode_body(data, i, end)?
-        locals = locals + b.body.locals.len()
-        return Err(TooManyLocals(locals)) when locals > MAX_MODULE_LOCALS
-        new_bodies = new_bodies + [b.body]
-        i = b.next
-        k = k + 1
-      }
-
-      return Err(SectionMismatch) when i != end
-      bodies = new_bodies
-    }
+    return Err(UnknownSection(sid)) when sid > 12
+    return Err(OutOfOrder(sid)) when section_rank(sid) < section_rank(last_id)
+    return Err(DuplicateSection(sid)) when sid == last_id
 
     last_id = sid
-    pos = end
+    if sid == 1 {
+      types = decode_types(data, start, end)?
+    } else if sid == 2 {
+      let count = read_u(data, start)?
+      return Err(UnsupportedSection(2)) when count.value > 0
+      return Err(SectionMismatch) when count.next != end
+    } else if sid == 3 {
+      func_types = decode_func_types(data, start, end)?
+    } else if sid == 4 {
+      tables = decode_tables(data, start, end)?
+    } else if sid == 5 {
+      memories = decode_memories(data, start, end)?
+    } else if sid == 6 {
+      globals = decode_globals(data, start, end)?
+    } else if sid == 7 {
+      exports = decode_exports(data, start, end)?
+    } else if sid == 8 {
+      let index = read_u(data, start)?
+      return Err(SectionMismatch) when index.next != end
+      start_func = index.value
+    } else if sid == 9 {
+      elements = decode_elements(data, start, end)?
+    } else if sid == 10 {
+      match decode_bodies(data, start, end) {
+        Ok(read) => bodies = read
+        Err(e) => return Err(in_module(e, types.len(), memories.len()))
+      }
+    } else if sid == 11 {
+      segments = decode_data(data, start, end)?
+    } else {
+      let count = read_u(data, start)?
+      return Err(SectionMismatch) when count.next != end
+      data_count = count.value
+    }
   }
 
-  Ok({types: types, func_types: func_types, memories: memories, exports: exports, bodies: bodies})
+  return Err(BadDataCount(data_count, segments.len())) when data_count >= 0 and data_count != segments.len()
+
+  Ok(
+    {
+      types: types,
+      func_types: func_types,
+      memories: memories,
+      exports: exports,
+      bodies: bodies,
+      tables: tables,
+      globals: globals,
+      elements: elements,
+      data: segments,
+      start: start_func,
+    },
+  )
+}
+
+# Names the feature an opcode without a decoder belongs to; null when the
+# specification assigns the byte to none.
+pure opcode_feature(op: Int) -> Str? {
+  if op == 252 {
+    "0xfc instructions (bulk memory, tables, saturating conversions)"
+  } else if op == 253 {
+    "vector instructions"
+  } else if op == 37 or op == 38 or op == 28 or (op >= 208 and op <= 210) {
+    "reference instructions"
+  } else if op == 20 or op == 21 or (op >= 212 and op <= 214) {
+    "typed function references"
+  } else if op == 18 or op == 19 {
+    "tail calls"
+  } else if (op >= 6 and op <= 10) or op == 24 or op == 25 or op == 31 {
+    "exception handling"
+  } else if op == 251 or op == 211 {
+    "garbage collection"
+  } else if op == 254 {
+    "threads"
+  } else {
+    null
+  }
+}
+
+# Names the feature a one-byte value type or reference type prefix belongs to.
+pure type_feature(byte: Int) -> Str? {
+  if byte == 123 {
+    "vector types"
+  } else if byte == 112 or byte == 111 {
+    "reference types"
+  } else if byte == 105 or byte == 116 {
+    "exception handling"
+  } else if byte == 99 or byte == 100 {
+    "typed function references"
+  } else if (byte >= 106 and byte <= 110) or (byte >= 113 and byte <= 115) {
+    "garbage collection"
+  } else {
+    null
+  }
+}
+
+# Flag 8, custom page sizes, is null: the official binary.wast calls it malformed.
+pure limits_feature(flags: Int) -> Str? {
+  if flags == 4 or flags == 5 {
+    "64-bit memories and tables"
+  } else if flags == 3 or flags == 7 {
+    "threads"
+  } else {
+    null
+  }
+}
+
+## The unsupported feature behind a decode error, or null when the input is malformed.
+## Decoding stops at the first use of the feature, so the rest of the module is unchecked.
+## `TooManyLocals` also gives null: it is a size limit, not a feature.
+export pure unsupported(e: DecodeError) -> Str? {
+  match e {
+    UnsupportedSection(_) => "imports"
+    UnknownSection(id) => if id == 13 { "exception handling" } else { null }
+    BadTypeForm(form) => {
+      if form == 78 or form == 79 or form == 80 or form == 94 or form == 95 { "garbage collection" } else { null }
+    }
+    BadOpcode(op) => opcode_feature(op)
+    MemoryIndexed(_) => "multiple memories"
+    BlockTypeIndex(_) => "block types given by a type index"
+    BadValType(byte) => type_feature(byte)
+    BadBlockType(byte) => type_feature(byte)
+    BadTableType(byte) => {
+      if byte == 64 { "table initializers" } else if byte == 123 { null } else { type_feature(byte) }
+    }
+    BadLimits(flags) => limits_feature(flags)
+    BadTableLimits(flags) => if flags == 4 or flags == 5 { limits_feature(flags) } else { null }
+    BadSegment(kind) => if kind <= 7 { "passive, declarative and expression segments" } else { null }
+    BadDataSegment(kind) => if kind == 1 { "passive, declarative and expression segments" } else { null }
+    else => null
+  }
 }

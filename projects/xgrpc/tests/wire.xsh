@@ -196,3 +196,10 @@ test full_width_values_and_tags_match_go {
   assert wire.zigzag32(0, -1) is Err(.Overflow)
   assert wire.varint_to_int32(0, -1) is Err(.Overflow)
 }
+
+test tags_above_five_bytes_are_rejected {
+  let five = bytes.from_ints([136, 128, 128, 128, 0, 1])?
+  let six = bytes.from_ints([136, 128, 128, 128, 128, 0, 1])?
+  assert wire.decode_field(five) is Ok(_)
+  assert wire.decode_field(six) is Err(.TooLong {..})
+}

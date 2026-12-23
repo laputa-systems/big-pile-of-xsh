@@ -4,16 +4,17 @@ Initial denominator: a root map string register with single-byte actors, explici
 
 | Feature | Status | Evidence or gap |
 | --- | --- | --- |
+| Whole documents (`replica`) | Compared both ways | Changes with many operations over nested maps, lists and text; actors of 1 to 128 bytes; predecessors by several actors; null, booleans, int, uint below 2^63, float64, strings, bytes, timestamps, and counters with increments; changes without operations. See "Document comparison" below. Refused: marks, tables, compressed changes and columns, trailing extra bytes, unknown value types, NaN, uint from 2^63. Saved documents and the sync protocol are not implemented |
 | Concurrent writes and deterministic winner | Native experiment | Local tests cover opposite arrival orders and three-actor counter/actor tie-breaks; Automerge 3.6.0 matched both orders and the visible conflict set |
 | Explicit predecessor overwrite | Native experiment | Missing, duplicate, self, nonpositive, out-of-range and non-decreasing predecessors rejected; causal branch overwrites, partial overwrite and branch merge covered; visibility not validated |
-| Bounds | Native | Entry counts, predecessor counts, value bytes, counters, references and duplicate ids are checked for the document given and for what is added; change import also caps chunk bytes, operations, dependencies and columns; `change.validate` checks that all parts of a state agree. Tests build 31 wrong states and 26 wrong list edits or documents by hand |
+| Bounds | Native | Entry counts, predecessor counts, value bytes, counters, references and duplicate ids are checked for the document given and for what is added; change import also caps chunk bytes, operations, dependencies and columns; `change.validate` checks that all parts of a state agree and that the dependencies of every change lead to all it refers to. Tests build 34 wrong states and 26 wrong list edits or documents by hand |
 | Reference-generated changes and state | Bounded native subset | 19 actual release 3.6.0 `getChanges` fixtures cover single root scalar string writes, competing branches, a resolved three-actor change, a multi-operation change, an empty string value, four concurrent changes whose `x` and `y` conflicts stay in independent per-key registers, a root list creation, two concurrent actor insert changes into that list (multi-op actor 05 and actor 06), an actor 07 insertion after an existing element, two concurrent changes that update and delete elements, and a change that mixes updates, insertions and a deletion; `generate.cjs` and `check.cjs` verify both list merge orders and replay against release 3.6.0, native tests consume the fixture bytes, while pinned tip and official fixtures remain open |
 | Automerge binary change import | Bounded native subset | Uncompressed change chunks with root map scalar string puts (one property key per change), root map list creation (no predecessors), or scalar string insertions, updates and deletions in one existing root list and single-byte actors decode through real header/checksum and column decoders into keyed map import state with independent per-key registers and list sequences plus a list-object-to-key map; full dependency hashes and actor sequence continuity are verified, duplicate replay is idempotent and actor-sequence forks are rejected; list siblings and descendants converge to deterministic order across arrival/merge orders and replay; overlong signed/unsigned LEB, non-empty `extra_bytes`, malformed encodings, unsupported actions, value types, insertions with predecessors, edits without them, unknown list objects, elements and predecessors are rejected; compressed chunks, map/text/counter/mark objects, map deletions and nested objects remain unsupported |
 | Automerge binary change encoding | Bounded native subset | `change.encode`, `change.encode_first` and `change.encode_overwrite` encode single-byte-actor uncompressed root map scalar string changes with one property key, contiguous counters, same-actor sorted predecessors, empty message and lowercase hex dependencies (at least one dependency after sequence 1). Encoding shares the chunk digest helper with decoding, rejects out-of-subset actors, counters, keys, values, predecessors, dependencies and 1 MiB overflow, and validates every output through `decode`; native tests match actual Automerge 3.6.0 fixture bytes for first writes, empty strings, concurrent actors, overwrites and a multi-write change; `reference/encode_probe.xsh` and `reference/encode_check.cjs` independently compare six XSH-encoded first/overwrite pairs (including UTF-8, actor `ff`, empty overwrite and negative timestamp) byte-for-byte with equivalent Automerge changes and import them with `loadIncremental`; map creation export, other object/value forms, other actors, messages and compressed columns remain unsupported |
 | List export: creation, insertion, update, deletion | Bounded native subset | `change.create_list`, `change.insert_at` and `change.edit_list` derive dependencies, sequence, counters and predecessors from the state; `change.encode_operation` takes explicit records. `reference/list_check.cjs` compares them with release 3.6.0 as described below. Changes match byte for byte. Creation on a key that already holds something, and changes that touch two lists or a list and a register, are refused |
-| Map/list documents and bidirectional change import | Bounded native subset | One-way bounded root list creation and concurrent scalar string insertions are imported alongside keyed root map scalar string registers; bounded single-actor root map scalar string change export covers first writes and overwrites; root list edits go both ways, conflict sets included; required C1 work still lacks map creation, nested objects, register writes by several actors in export, and values other than strings |
-| Performance and resource measurement | Open | One unpaired smoke run on a shared 4-core Linux x86_64 VM, release fefd5975: 256 appends in one change took 29 ms to make and 15 ms to import; as 256 single changes, 5.4 s to make (each edit checks the whole state) and 1.1 s to import; peak RSS 36 MB for each. No paired baseline and no allocation profile |
-| XSH API inventory and producer feedback | Open | No comprehensive `xsht api` inventory or verified producer finding |
+| Map/list documents and bidirectional change import | Bounded native subset | One-way bounded root list creation and concurrent scalar string insertions are imported alongside keyed root map scalar string registers; bounded single-actor root map scalar string change export covers first writes and overwrites; root list edits go both ways, conflict sets included; `replica` covers map creation, nested objects, register writes by several actors and the other value types |
+| Performance and resource measurement | Open | `replica`: see "Cost of edits" below. `change`: One unpaired smoke run on a shared 4-core Linux x86_64 VM, release fefd5975: 256 appends in one change took 29 ms to make and 15 ms to import; as 256 single changes, 5.4 s to make (each edit checks the whole state) and 1.1 s to import; peak RSS 36 MB for each. No paired baseline and no allocation profile |
+| XSH API inventory and producer feedback | Open | No comprehensive `xsht api` inventory |
 
 C0 and C1 are not accepted. The pinned upstream source is inventoried in `reference.lock.json`; a source hash is not an executable oracle. No full Automerge compatibility or upstream performance claim is made.
 
@@ -49,7 +50,9 @@ node reference/generate.cjs
 node reference/encode_check.cjs
 ```
 
-The generator writes or verifies single_first, single_second,
+The generator also makes `everything`, one change with every kind of value
+and object, and the four changes of `demo/offline.xsh` (`plan_*`), whose
+edits are in `reference/plan.cjs`. It writes or verifies single_first, single_second,
 branch_left, branch_right, resolved, multi, blank, text, four
 concurrent map fixtures (`x`-left, `x`-right, `y`-left, `y`-right) and
 seven list fixtures (`list_create`, `list_left`, `list_right`,
@@ -104,6 +107,9 @@ At the end every replica receives everything. The script then checks that
   shuffled with repeats;
 - XSH reaches the same state from Automerge's bytes, one at a time,
   shuffled with repeats;
+- 24 updates of an element with two or three conflicting values make the same
+  bytes and state, 12 of them to the value it already shows, which Automerge
+  turns into a deletion of the others;
 - both sides treat 22 crafted list changes as the script's table says. It
   records where Automerge applies what XSH refuses, and whether Automerge
   can then reload its own document. XSH takes one that Automerge cannot
@@ -130,3 +136,70 @@ refuses them when it decodes the change.
 Change bytes are comparable because both sides sort dependencies and
 other actors, chain values that are inserted together, and use the same
 run-length encoding. Documents saved with `A.save` are not compared.
+
+## Document comparison
+
+`reference/replica_check.cjs [HISTORIES] [SEED]` makes 30 histories by
+default from a fixed seed. Each has 2 to 4 replicas, most with 16-byte
+actors, some of which share their first bytes. A replica makes a change of
+up to twelve edits anywhere in the document, or receives a random part of
+all changes in shuffled order with repeats. Automerge's core makes the same
+edits. The script checks that
+
+- XSH makes the same bytes for every change, and after every step holds the
+  same heads and the same objects, each with all conflicting values and
+  their operation ids; `show` gives the same plain document, and `validate`
+  accepts the state. The plain document is that of a reloaded Automerge
+  document, because the JavaScript object of an edited one can miss an
+  increment that the document holds;
+- Automerge reaches the same state from the XSH bytes, also after a save and
+  a reload;
+- XSH reaches the same state from Automerge's bytes, and writes each change
+  again unchanged from what it decoded;
+- 536 writes to places in conflict make the same bytes and state: eleven
+  values of nine types over each other, with one or two losing values, in a map and
+  a list, also with an increment or a second write in the same change. 58 write
+  the value shown, which is a deletion of the other values. Type and value
+  have to be equal; a counter compares with its increments, and -0.0 equals 0.0;
+- increments whose sum leaves 64 bits give Automerge's total after every step
+  of all 24 orders;
+- three changes without operations among six are accepted in all 120 orders of
+  the first five, and an edit on top of them has the same bytes;
+- both sides treat 38 crafted changes as the script's table says;
+- of 3000 damaged changes with the checksum made right again, Automerge
+  takes each one that XSH takes, shows the same result, and still does after
+  a reload. With the default seed XSH takes 118 of 1500 with replaced bytes
+  and 108 of 1500 with damaged columns;
+- `demo/offline.xsh` prints the documents, heads and conflicts that
+  Automerge has for the same edits.
+
+XSH refuses some changes that Automerge applies and can reload: a
+predecessor that the dependencies do not cover, an increment of a value that
+is no counter, an increment as a predecessor, an update of an element without
+a predecessor, an element in a map, a repeated dependency, a mark, NaN and an unsigned value from 2^63. It
+also refuses what exceeds the limits in README.md, such as a key of more than
+4096 bytes, an actor of more than 128 bytes, or more than 65536 operations in
+one change. A document that contains one of them cannot be read here.
+
+A negative control: ordering operations with equal counters by the order in
+which actors were first seen, instead of by actor id, fails the comparison
+in the first five histories.
+
+## Cost of edits
+
+`fixtures/edits.xsh MODE COUNT` edits one list at scattered places. Release
+fefd5975, Linux x86_64, instructions counted by callgrind, start-up
+subtracted. Times are user time on a shared, busy machine.
+
+| Work | 250 edits | 1000 edits | 4000 edits |
+| --- | ---: | ---: | ---: |
+| One change with all edits, per edit | 2.5 M | 2.6 M | 2.9 M (2.0 s in all) |
+| One change per edit, per edit | 15.6 M | 21.9 M | not counted (34 s in all) |
+| Delivery of all those changes in one call, per change | not counted | 8.8 M | 8.9 M (3.6 s in all) |
+
+The first and the last grow in proportion to the edits. One change per edit
+is quadratic: XSH walks every entry of a state whenever a function returns
+it or it is assigned to a variable, about 43 instructions for each entry of
+a plain map. Only a runtime change can remove that. The store into a shared
+map, which copies it, is kept small by splitting the maps by operation
+counter.

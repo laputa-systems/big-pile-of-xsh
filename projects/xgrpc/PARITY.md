@@ -42,9 +42,9 @@ runs, and by the goldens in [tests/typed.xsh](tests/typed.xsh).
 
 | Feature | Status |
 |---|---|
-| Messages, fields, enums, oneofs, maps, services and methods of a set | done. 97 messages, 508 fields, 12 enums and 1 service equal Go `protodesc` |
+| Messages, fields, enums, oneofs, maps, services and methods of a set | done. 100 messages, 525 fields, 14 enums and 1 service equal Go `protodesc`, and so do the 195 messages of the conformance schemas |
 | Nested messages, with merge of repeated occurrences at any depth | done |
-| Enums, open (proto3) and closed (proto2) | done |
+| Enums, open (proto3) and closed (proto2, or by feature) | done |
 | Maps, with absent, repeated and reordered keys and values | done |
 | Oneof, last member wins, message members merge | done |
 | Repeated, packed and unpacked, each accepted for the other | done |
@@ -52,8 +52,9 @@ runs, and by the goldens in [tests/typed.xsh](tests/typed.xsh).
 | proto2 required fields | done, checked in both directions, against Go only |
 | proto2 groups | done |
 | Unknown fields and groups, kept in order and written after known ones | done |
-| Bounds | descriptor set 1 MiB, 4,096 types, 32 nested types. Message 4 MiB and 100 levels by default |
-| Editions | unsupported, `SchemaError.Unsupported` |
+| Bounds | descriptor set 1 MiB, 4,096 types, 32 nested types, 8 MiB of scope names repeated by the declarations inside them. Message 4 MiB and 100 levels by default |
+| Edition 2023 | done: field presence, enum type, repeated encoding and message encoding, set by a file, field or enum, and refused where protoc refuses them, except as listed below. UTF-8 is always checked, whatever `utf8_validation` says |
+| Other editions | unsupported, `SchemaError.Unsupported` |
 | MessageSet types | unsupported, `TypedError.UnsupportedType` when used |
 | Extension values | kept as unknown fields, not typed. Declarations are ignored |
 | Default values, options other than `packed`, `map_entry` and `message_set_wire_format` | ignored |
@@ -62,19 +63,20 @@ runs, and by the goldens in [tests/typed.xsh](tests/typed.xsh).
 
 The comparison uses protoc 37.1, Go `dynamicpb` v1.36.12, and the pinned pure
 Python runtime through upstream's own `conformance/conformance_python.py`. That
-program only knows the official test messages, so the two lane schemas in
+program only knows the official test messages, so the three lane schemas in
 `fixtures/typed` are compared with Go alone. For each row the verdict, a text of
 every value and the re-encoded bytes as Go reads them must agree. Python is
 compared through its verdict and its re-encoded bytes.
 
 | Rows | Go | Python |
 |---|---:|---:|
-| Named cases, valid and invalid | 98 | 87 |
-| Seeded messages from Go, with shuffled fields, changed packing and unknown fields | 1,000 | 500 |
-| Seeded messages that XSH builds and encodes | 600 | 300 |
+| Named cases, valid and invalid | 112 | 90 |
+| Seeded messages from Go, with shuffled fields, changed packing and unknown fields | 1,250 | 500 |
+| Seeded messages that XSH builds and encodes | 750 | 300 |
 | Seeded messages with one or two damaged bytes | 600 | 600 |
+| Seeded messages of edition 2023 types, 300 from Go and 150 from XSH | 450 | 0 |
 
-The references disagree with each other, or with XSH, in eight places. The test
+The references disagree with each other, or with XSH, in nine places. The test
 names each one, and any other difference fails it. Numbers of closed enums are
 compared with a copy of the input whose unrecognized numbers and map entries
 were moved to unknown fields on the wire, so the unknown bytes must match too.
@@ -83,6 +85,7 @@ were moved to unknown fields on the wire, so the unknown bytes must match too.
 |---|---|---|---|
 | Invalid UTF-8 in a proto2 string | rejects, `Str` holds UTF-8 only | keeps it | rejects |
 | Varint above 64 bits | rejects | rejects | drops the bits |
+| Tag of six bytes or more | rejects, as upstream's suite requires | accepts | accepts |
 | Field number above 536,870,911 | rejects | rejects | accepts |
 | More than 100 levels | rejects | allows 10,000 | rejects |
 | Unknown group at level 100 | accepts | accepts | rejects |
@@ -93,17 +96,64 @@ were moved to unknown fields on the wire, so the unknown bytes must match too.
 XSH cannot keep the bits: `bytes.pack_float` writes one NaN and no other call
 gives the bits of a `Float`. `show.text` prints `nan` for all of them.
 
-`schema.load` refuses what Go `protodesc` refuses among duplicate names, required
-fields in proto3, enums in proto3 that do not begin with zero, aliases without
-`allow_alias` and oneofs without fields. It does not check that a oneof's fields
-are contiguous or that reserved numbers and names are unused, which Go does.
-`TestTypedRejectedSchemas` holds both lists. protoc never writes such a set.
+### Invalid descriptor sets
+
+protoc does not write these, but `schema.load` takes any bytes. `TestTypedSchemaVerdicts`
+in [schema_test.go](dev/oracle/schema_test.go) compares 66 small sets with Go `protodesc`
+and with protoc, which reads a set through its C++ descriptor pool.
+`TestTypedRejectedSchemas` compares 16 more with Go. Of the 66, `schema.load` refuses 41.
+Go or protoc refuses each of those too.
+
+Refused as `SchemaError.Invalid`:
+
+- names that are not identifiers, and any full name, package or file name that is
+  declared twice, extensions included;
+- an import that is not in the set;
+- a proto3 field that is required, a group or of a closed enum, and an extension
+  range in proto3;
+- `proto3_optional` outside proto3 or on a field that is not optional;
+- a oneof without fields or with a foreign field between its members;
+- numbers that are reserved or in an extension range, reserved names, and ranges
+  that overlap, are empty or leave the allowed numbers;
+- a map field whose entry type is not the one protoc makes: same scope, name from
+  the field, `key` = 1 and `value` = 2, both optional and outside a oneof;
+- features on a message or oneof, `field_presence` of a oneof member or repeated
+  field, implicit presence of a message or closed enum, and a packing or message
+  encoding on a field that cannot have it. Go accepts most of these and applies some.
+- in an edition, group types, required labels and the `packed` option, which Go accepts;
+- enums without values, with an alias but not `allow_alias`, or open with a first
+  value other than zero.
+
+Go or protoc refuses these, and `schema.load` accepts them. The test has each one:
+
+- a type from a file that is not imported, files that import each other, and an
+  import that is listed twice;
+- a MessageSet with fields. The type is refused when used;
+- extension declarations that do not fit, such as a number outside the ranges.
+  Only their names are read;
+- a default value that does not parse;
+- in an enum: a value without a number, which counts as zero, reserved numbers and
+  names, `allow_alias` without an alias, and names that differ only by the enum's name;
+- two fields with one JSON name;
+- a proto2 group whose type has another name or scope;
+- `proto3_optional` without its oneof. The field then has implicit presence, as in Go;
+- an unused map entry type with other fields, and an entry with nested types;
+- a feature of a service, method, enum value or extension range, which is ignored,
+  and `message_encoding` on a map field, which has no effect.
+
+This list comes from reading Go's `desc_validate.go` and from the probes. It may lack
+a rule that only protoc has.
+
+A name is repeated by every declaration inside its scope. A set of 359 KB with one name of
+200,000 bytes and 10,000 fields once took 3.9 GB. It is now `SchemaError.TooLarge` at a
+peak of 41 MB, as much as a small set needs.
 
 Field order is ascending and map entries follow their key text. This is not a
 canonical form, and other runtimes may order bytes differently.
 
-Loading the 33 KB set of official and lane schemas takes 2.67 billion
-instructions. Decoding, encoding and printing one official proto3 message
+Loading the 34 KB set of official and lane schemas takes 2.81 billion
+instructions on `fefd5975`, 10% more than before the checks above. An empty set, with
+the start of the program, takes 0.40 billion and is not counted. Decoding, encoding and printing one official proto3 message
 of 35 bytes then takes 18.2 million, counted by callgrind on `fefd5975` over 97
 copies. No reference was timed.
 
@@ -119,31 +169,104 @@ The flat `message` codec is stricter than the references in two ways that
 `typed` is not: it rejects a field with another wire type instead of keeping it
 as unknown, and a varint above 32 bits in a 32-bit field instead of truncating.
 
+## Conformance suite
+
+[fixtures/conformance.xsh](fixtures/conformance.xsh) is a testee for upstream's
+conformance protocol: a length and a `ConformanceRequest` on stdin, a length and a
+`ConformanceResponse` on stdout. **The official runner has not been used.** It is a
+C++ program that needs the headers of abseil-cpp and jsoncpp, which are not in the
+pinned archives.
+
+[suite_test.go](dev/oracle/suite_test.go) replaces it. It holds a hand copy of the
+cases with a Protobuf payload from `binary_json_conformance_suite.cc` at the pinned
+commit, with upstream's names, bytes and levels, and judges the answers with Go
+`dynamicpb` where upstream uses C++. Upstream's Python testee is run on 3,004 of
+these cases, without those that ask for JSON or that Go cannot judge. It passes 2,975
+and fails 29, and these are the cases that upstream's `failure_list_python.txt`
+names for Protobuf input. So the 29 names exist in the copy, and each other case
+has the answer that upstream's runtime gives. This cannot show that the copy is
+complete: apart from the 29 names, nothing compares it with upstream's list of cases.
+
+The test pins every count of both runs, so a case cannot disappear unnoticed. A skip counts
+only for JSON output, for a type that Go cannot judge, and for four invalid MessageSet
+inputs named in the test. Any other skip is a failure.
+
+| 4,274 cases | Count |
+|---|---:|
+| Passed | 2,999 |
+| Skipped, JSON output asked for | 1,257 |
+| Skipped, MessageSet | 14 |
+| Skipped, editions 2026 and unstable | 3 |
+| Failed | 1 |
+
+The failure is `Recommended.Editions.ProtobufInput.RejectInvalidUtf8.String.Extension`:
+extensions are unknown fields here, so nothing says that the bytes are text. The
+Python runtime fails it too.
+
+Not copied: every case with JSON or text format input, and upstream's performance
+cases, which its runner only runs on request. One case failed at first,
+`BadTag_OverlongVarint`: a tag of more than five bytes was accepted. It is now
+rejected, although Go and Python accept it.
+
 ## gRPC / HTTP/2 (denominator)
+
+Audited again on 2026-12-22 against XSH `origin/master`
+`b91c6889659985f5b560ac37ddaea509fe7ff306`. All net sources cited here are at that
+commit. `N` stands for `crates/xsh-net/src`, `R` for `src/runtime/eval/lowered_run`.
+The surface that a script sees is the same in the pinned `fefd5975`, except that
+`tls_accept` has since gained a TLS version argument.
 
 | Feature | Status | Evidence |
 |---|---|---|
-| gRPC length-prefixed message framing | done | tests/frame.xsh: grpc_message_framing_roundtrip, compressed/oversized rejection, partial-tail |
+| gRPC length-prefixed message framing | done | tests/frame.xsh: roundtrip, compressed and oversized rejection, partial tail |
 | HTTP/2 frame header (9 bytes) | done | tests/frame.xsh: http2_frame_header_roundtrip |
-| HTTP/2 client transport (internal one-shot only) | partial (blocker) | `xsh-net` builds an Auto client with TLS ALPN `h2,http/1.1` ([crates/xsh-net/Cargo.toml:17,25](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/Cargo.toml#L17); [crates/xsh-net/src/lib.rs:785-842](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/lib.rs#L785-L842)) used only by `net.start`, `net.request_many`, and `net.download_many`; `net.request`/`download`/`upload`/`open` force HTTP/1.1 ([src/runtime/eval/lowered_run/module_net.rs:167-172,395-397](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/runtime/eval/lowered_run/module_net.rs#L167-L172); [crates/xsh-net/src/runtime.rs:282-293,334-336](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/runtime.rs#L282-L293); `response_stream.rs:147-158`). No public protocol/h2c selection. See FEEDBACK.md F-01. |
-| Multiplexed HTTP/2 streams / HPACK | deferred (blocker) | No public stream or HPACK API; `xsht api module:net` has 16 functions, and `xsht api search:http2`, `search:h2`, `search:hpack`, `search:multiplex` are missing. `HttpStream` has only `read`/`close`; `NetJob` only `wait`/`cancel`. |
-| HTTP/2 flow control | deferred (blocker) | No per-stream/connection window or backpressure API; only `max_body_bytes` and a 256 KiB response buffer ([crates/xsh-net/src/response_stream.rs:15,129-138](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/response_stream.rs#L15)). Smolith's `laputa-h2-futures-lite` exposes `FlowControl`/`SendStream` capacity but is not reachable from XSH. |
-| HTTP/2 trailers | deferred (blocker) | Response loops keep only `Frame::into_data()` ([crates/xsh-net/src/lib.rs:1140-1161](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/lib.rs#L1140-L1161)); `NetResponse` (`:739-754`) and the XSH response record ([src/modules/net.rs:388-406](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/src/modules/net.rs#L388-L406)) have no trailers field, and `ResponseStream` returns only body bytes/end. gRPC status/message trailers cannot be read. |
-| HTTP/2 server (TLS ALPN/h2c) | deferred (blocker) | Only raw TCP plus HTTP/1.1 `net.parse_request_head` ([crates/xsh-net/src/request_head.rs:1-57](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/request_head.rs#L1-L57)); server TLS configures no ALPN ([crates/xsh-net/src/tls_server.rs:21-52](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/crates/xsh-net/src/tls_server.rs#L21-L52)). Probe `tests/http2_exposure.xsh` shows the RFC 9113 client preface and a binary SETTINGS header are rejected as `MalformedHead`. |
-| HTTP/2 cancellation / reset | partial (blocker) | `NetJob.cancel` cancels the whole job; no stream-id, RST_STREAM reason, or deadline mapping. Backend test [tests/xsh/stdlib/net.xsh:873-913](https://github.com/laputa-systems/xsh/blob/23549eaf87f398df9a298ec649d8a96bcfa37cc7/tests/xsh/stdlib/net.xsh#L873-L913) covers sibling-safe cancellation; smolith `SendStream::send_reset`/`poll_reset` and trailer accessors (`src/share.rs:376,392,438,448`) are not exposed. |
-| Unary / streaming RPC client & server | deferred | Blocked on HTTP/2 stream/trailer/server API; codec + framing are the reusable parts |
-| Metadata, status, trailers, deadlines, cancellation | deferred | Need transport stream/trailer/cancel API |
-| TLS, compression (gzip) | deferred | Need transport; no custom crypto planned |
+| HTTP/2 client requests | internal only | `net.start` (`R/module_net.rs:114`), `net.request_many` and `net.download_many` (`src/runtime/eval/modules/net.rs:205,299`) use a client that offers `h2` through TLS ALPN (`N/lib.rs:824-826`). `net.request` and `net.download` (`R/module_net.rs:171,397`), `net.upload` (`N/runtime.rs:335`) and `net.open` (`N/runtime.rs:292`, `N/response_stream.rs:158`) use HTTP/1.1 |
+| Cleartext HTTP/2 client (h2c) | blocker | The only protocol XSH ever sets is `Http1Only` (`N/lib.rs:839-841`). The transport crate already has `Protocol::Http2Only`, which uses prior knowledge on plaintext origins (`h12tiny-client` 0.9.0, `src/lib.rs:225-235,1517-1522`). XSH does not offer it |
+| Several streams, streamed request bodies | blocker | No stream handle. A request body is one complete buffer, `Full<Bytes>` (`N/lib.rs:813`). `HttpStream` has `read` and `close`, `NetJob` has `wait` and `cancel` |
+| Response trailers, and so `grpc-status` | blocker | All three response loops keep data frames and drop the rest: `N/lib.rs:1145`, `N/lib.rs:1378`, `N/response_stream.rs:175`. Neither `NetResponse` (`N/lib.rs:739-754`) nor the script's record (`src/modules/net.rs:388-406`) has a field for trailers |
+| HTTP/2 flow control | hidden | The transport does it. A script only sees `max_body_bytes` and the 256 KiB buffer of `net.open` (`N/response_stream.rs:15,129-138`), which is HTTP/1.1 |
+| HTTP/2 server | blocker | A server gets a raw TCP or TLS stream (`R/module_net_socket.rs:240-278`) and one parser, for HTTP/1.1 heads (`N/request_head.rs:20-53`). `tests/http2_exposure.xsh` shows that it rejects the HTTP/2 preface. The TLS configuration sets no ALPN protocol (`N/tls_server.rs:45-59`), so a client that requires `h2` cannot use it |
+| Cancelling one stream | partial | `NetJob.cancel` drops one request and leaves its siblings alone (`tests/xsh/stdlib/net.xsh:873`). There is no reset reason |
+| HPACK | missing | `xsht api search:hpack` and `search:huffman` find nothing, like `http2`, `h2`, `h2c`, `alpn` and `multiplex` |
+| Unary and streaming RPC, metadata, status, deadlines, compression | not attempted | They need the rows above |
 
-Placement contract (FEEDBACK.md F-01): HTTP/2 framing, HPACK, multiplexed
-streams, flow control, trailers, per-stream cancellation and client/server
-negotiation belong in the generic XSH `net` transport, reusing smolith's
-`laputa-h2-futures-lite`/h12tiny substrate. xgrpc owns only gRPC message
-framing, header/trailer status mapping, stream loops and deadline -> cancel
-mapping. The audit compared XSH `origin/master`
-`23549eaf87f398df9a298ec649d8a96bcfa37cc7` with the pinned
-`7c95adff24bae1f83d050945f2c0d57d4fd6b5cb`; the cited net paths are identical
-between them.
+### Would raw TCP be enough for a unary echo?
+
+Yes for a demonstration. `net.listen`, `accept`, `recv`, `send` and the byte tools
+can carry cleartext HTTP/2, and nothing in the runtime prevents it. This is a
+reading of the API, no such server was run. A server for one unary call at a time
+needs, by RFC 9113 and RFC 7541:
+
+- the preface, a SETTINGS exchange with acknowledgements, and answers to PING;
+- HEADERS with CONTINUATION, padding and priority fields, RST_STREAM and GOAWAY;
+- an HPACK decoder with the 61-entry static table, the 257-entry Huffman code and
+  a dynamic table, because the peer chooses the encoding. Dropping a header block
+  without decoding it breaks every later one. The encoder may use plain literals;
+- send windows for the connection and the stream, the peer's initial window and
+  its changes, and WINDOW_UPDATE for received data. An echo below 16 KiB fits in
+  one frame and the first window, but a second one on the connection may not;
+- one loop that serves reads and timers, since `send` blocks and there is no wait
+  on several sockets (FB-6).
+
+The Rust crate that XSH already ships has 3,753 lines for HPACK alone, not
+counting its test directory. The smallest honest XSH version would be a second HTTP/2 stack that
+XSH could never use, slower and less tested than the one it links.
+
+It belongs in XSH. `laputa-h2-futures-lite` 0.4.20-beta.2 is already linked and has
+what gRPC needs (`src/server.rs`, and in `src/share.rs` `send_trailers` 344,
+`send_reset` 355, `trailers` 417, `release_capacity` 532). In order of cost:
+
+1. Return response trailers from `net.start` and `net.open`.
+2. Let a request choose the protocol: automatic, HTTP/1.1, or HTTP/2 with prior
+   knowledge. With step 1 this gives a unary gRPC client over cleartext.
+3. A server that yields streams with request headers, a readable body, a response
+   that takes chunks and trailers, and a reset.
+
+The lane then maps metadata, status and deadlines, and uses `frame.xsh` for
+messages. grpc-go is pinned by commit only and is not in the module cache, so its
+source and modules must be fetched before any comparison. Go 1.27.5 itself serves
+and calls cleartext HTTP/2 with trailers (`http.Protocols.SetUnencryptedHTTP2`),
+which is an offline peer for the transport, not for gRPC.
 
 ## Golden evidence
 
@@ -153,7 +276,7 @@ via `encoding/protowire` and `types/known/wrapperspb`. The separate tip check ex
 runtime and generated schemas from the locked protobuf source. It covers
 the RepeatedScalarSelectsLast and premature EOF rules from
 conformance/binary_json_conformance_suite.cc using TestAllTypesProto3,
-two packed mixtures and nested merging. The full suite remains open.
+two packed mixtures and nested merging. The suite above goes further.
 
 Run `dev/check oracle-xgrpc` from the root. The [oracle launcher](../../dev/oracle)
 verifies the source and generator archives, generates the proto3 test modules
@@ -197,7 +320,7 @@ for the independent reference.
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean.
-- `.tools/xsht test` (from `projects/xgrpc`) — **73 passed, 0 failed**:
-  19 wire, 18 message, 6 frame, 8 descriptor, 18 typed, 1 growth, 3 http2_exposure
+- `.tools/xsht test` (from `projects/xgrpc`) — **79 passed, 0 failed**:
+  20 wire, 18 message, 6 frame, 8 descriptor, 23 typed, 1 growth, 3 http2_exposure
   (`tests/http2_exposure.xsh`: HTTP/2 preface and SETTINGS frame rejected by
   the HTTP/1.1 head parser, HTTP/1.1 gRPC-shaped head accepted).

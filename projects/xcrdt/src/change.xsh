@@ -6,32 +6,14 @@
 ##! actor sequences, dependency hashes and causal references, ignores repeated
 ##! changes and rejects forks.
 use document
+use wire
 
 const MAX_CHANGE_BYTES = 1048576
 const MAX_OPERATIONS = 256
 const MAX_DEPENDENCIES = 1024
-const MAX_ACTORS = 256
-const MAX_COLUMNS = 32
 const MAX_STRING_BYTES = 4096
 const MAX_PREDECESSORS = 16
 const MAX_DELIVERY = 4096
-
-const HEX = rx"\A(?:[0-9a-f]{8})+\z"
-
-const COL_OBJ_ACTOR = 1
-const COL_OBJ_COUNTER = 2
-const COL_KEY_ACTOR = 17
-const COL_KEY_COUNTER = 19
-const COL_KEY_STRING = 21
-const COL_INSERT = 52
-const COL_ACTION = 66
-const COL_VALUE_META = 86
-const COL_VALUE = 87
-const COL_PRED_COUNT = 112
-const COL_PRED_ACTOR = 113
-const COL_PRED_COUNTER = 115
-const COL_EXPAND = 148
-const COL_MARK_NAME = 165
 
 ## String writes to a single root map key.
 export type ScalarEdits = {key: Str, writes: List[document.Write]}
@@ -141,205 +123,6 @@ type Row = {
 
 type Sealed = {chunk: Bytes, decoded: Decoded}
 
-type IntRead = {value: Int, next: Int}
-
-type BytesRead = {value: Bytes, next: Int}
-
-type TextRead = {value: Str, next: Int}
-
-type SpecLen = {spec: Int, length: Int}
-
-type Column = {spec: Int, data: Bytes}
-
-pure empty_bytes() -> Bytes {
-  bytes.from_text("")
-}
-
-pure pow2(n: Int) -> Int {
-  var result = 1
-  var i = 0
-  while i < n {
-    result = result * 2
-    i = i + 1
-  }
-
-  result
-}
-
-pure add_checked(a: Int, b: Int) -> Result[Int, Error] {
-  return Err(error.failure("integer overflow")) when b > 0 and a > 9223372036854775807 - b
-  return Err(error.failure("integer overflow")) when b < 0 and a < -9223372036854775807 - 1 - b
-  Ok(a + b)
-}
-
-pure read_byte(data: Bytes, pos: Int) -> Result[Int, Error] {
-  let value = data.byte_at(pos)
-  if value == null {
-    Err(error.failure("truncated change"))
-  } else {
-    Ok(value)
-  }
-}
-
-pure read_uleb(data: Bytes, pos: Int) -> Result[IntRead, Error] {
-  var result = 0
-  var shift = 0
-  var i = pos
-  loop {
-    let b = read_byte(data, i)?
-    i = i + 1
-    let payload = b.bit_and(127)
-    let next_shift = shift + 7
-    if b.bit_and(128) == 0 {
-      return Err(error.failure("leb128 overflow")) when next_shift > 64 and payload > 1
-      return Err(error.failure("leb128 overlong")) when next_shift > 7 and payload == 0
-      if shift <= 56 {
-        result = result + payload * pow2(shift)
-      } else if shift == 63 {
-        return Err(error.failure("leb128 overflow")) when payload != 0
-      } else {
-        return Err(error.failure("leb128 overflow"))
-      }
-
-      return Ok({value: result, next: i})
-    }
-
-    return Err(error.failure("leb128 overflow")) when next_shift > 64
-    if shift <= 56 {
-      result = result + payload * pow2(shift)
-    } else if shift == 63 {
-      return Err(error.failure("leb128 overflow")) when payload != 0
-    } else {
-      return Err(error.failure("leb128 overflow"))
-    }
-
-    shift = next_shift
-  }
-}
-
-pure read_sleb(data: Bytes, pos: Int) -> Result[IntRead, Error] {
-  var result = 0
-  var shift = 0
-  var i = pos
-  var prev = 0
-  loop {
-    let b = read_byte(data, i)?
-    i = i + 1
-    let payload = b.bit_and(127)
-    let next_shift = shift + 7
-    if b.bit_and(128) != 0 {
-      return Err(error.failure("leb128 overflow")) when next_shift > 64
-      if shift <= 56 {
-        result = result + payload * pow2(shift)
-      } else if shift == 63 {
-        return Err(error.failure("leb128 overflow")) when payload != 0
-      } else {
-        return Err(error.failure("leb128 overflow"))
-      }
-
-      prev = b
-      shift = next_shift
-    } else {
-      return Err(error.failure("leb128 overflow")) when next_shift > 64 and payload != 0 and payload != 127
-      let overlong = next_shift > 7
-        and ((payload == 0 and prev.bit_and(64) == 0) or (payload == 127 and prev.bit_and(64) != 0))
-      return Err(error.failure("leb128 overlong")) when overlong
-      if shift <= 56 {
-        result = result + payload * pow2(shift)
-      } else if shift == 63 {
-        if payload == 127 {
-          result = result + (-9223372036854775807 - 1)
-        } else if payload != 0 {
-          return Err(error.failure("leb128 overflow"))
-        }
-      } else {
-        return Err(error.failure("leb128 overflow"))
-      }
-
-      if next_shift <= 63 and payload.bit_and(64) != 0 {
-        if next_shift == 63 {
-          result = result + (-9223372036854775807 - 1)
-        } else {
-          result = result - pow2(next_shift)
-        }
-      }
-
-      return Ok({value: result, next: i})
-    }
-  }
-}
-
-pure read_length_bytes(data: Bytes, pos: Int, max_length: Int) -> Result[BytesRead, Error] {
-  let length = read_uleb(data, pos)?
-  return Err(error.failure("length limit exceeded")) when length.value > max_length
-  return Err(error.failure("truncated change")) when length.next > data.len() or length.value > data.len() - length.next
-  Ok({value: data.slice(length.next, length.value), next: length.next + length.value})
-}
-
-pure read_single_actor(data: Bytes, pos: Int) -> Result[IntRead, Error] {
-  let length = read_uleb(data, pos)?
-  return Err(error.failure("unsupported actor id")) when length.value != 1
-  let actor = read_byte(data, length.next)?
-  Ok({value: actor, next: length.next + 1})
-}
-
-pure read_string(data: Bytes, pos: Int, max_bytes: Int) -> Result[TextRead, Error] {
-  let length = read_uleb(data, pos)?
-  return Err(error.failure("string limit exceeded")) when length.value > max_bytes
-  return Err(error.failure("truncated change")) when length.next > data.len() or length.value > data.len() - length.next
-  let raw = data.slice(length.next, length.value)
-  if let Ok(text) = raw.utf8() {
-    Ok({value: text, next: length.next + length.value})
-  } else {
-    Err(error.failure("invalid UTF-8 string"))
-  }
-}
-
-pure find_column(columns: List[Column], spec: Int) -> Bytes? {
-  for column in columns {
-    return column.data when column.spec == spec
-  }
-
-  null
-}
-
-pure known_column(spec: Int) -> Bool {
-  spec == COL_OBJ_ACTOR
-    or spec == COL_OBJ_COUNTER
-    or spec == COL_KEY_ACTOR
-    or spec == COL_KEY_COUNTER
-    or spec == COL_KEY_STRING
-    or spec == COL_INSERT
-    or spec == COL_ACTION
-    or spec == COL_VALUE_META
-    or spec == COL_VALUE
-    or spec == COL_PRED_COUNT
-    or spec == COL_PRED_ACTOR
-    or spec == COL_PRED_COUNTER
-}
-
-pure null_ints(count: Int) -> List[Int?] {
-  let out: List[Int?] = collect {
-    var i = 0
-    while i < count {
-      yield null
-      i = i + 1
-    }
-  }
-  out
-}
-
-pure null_strings(count: Int) -> List[Str?] {
-  let out: List[Str?] = collect {
-    var i = 0
-    while i < count {
-      yield null
-      i = i + 1
-    }
-  }
-  out
-}
-
 pure null_ids(count: Int) -> List[document.Id?] {
   let out: List[document.Id?] = collect {
     var i = 0
@@ -351,220 +134,9 @@ pure null_ids(count: Int) -> List[document.Id?] {
   out
 }
 
-pure decode_rle_uint(data: Bytes, max_values: Int) -> Result[List[Int?], Error] {
-  var out: List[Int?] = []
-  var pos = 0
-  while pos < data.len() {
-    let count = read_sleb(data, pos)?
-    pos = count.next
-    if count.value > 0 {
-      let room = max_values - out.len()
-      return Err(error.failure("column limit exceeded")) when count.value > room
-      let item = read_uleb(data, pos)?
-      pos = item.next
-      var j = 0
-      while j < count.value {
-        out += [item.value]
-        j = j + 1
-      }
-    } else if count.value < 0 {
-      let room = max_values - out.len()
-      return Err(error.failure("column limit exceeded")) when count.value < -room
-      let total = -count.value
-      var j = 0
-      while j < total {
-        let item = read_uleb(data, pos)?
-        pos = item.next
-        out += [item.value]
-        j = j + 1
-      }
-    } else {
-      let run_value = read_uleb(data, pos)?
-      pos = run_value.next
-      let room = max_values - out.len()
-      return Err(error.failure("column limit exceeded")) when run_value.value > room
-      var j = 0
-      while j < run_value.value {
-        out += [null]
-        j = j + 1
-      }
-    }
-  }
-
-  Ok(out)
-}
-
-pure decode_rle_signed(data: Bytes, max_values: Int) -> Result[List[Int?], Error] {
-  var out: List[Int?] = []
-  var pos = 0
-  while pos < data.len() {
-    let count = read_sleb(data, pos)?
-    pos = count.next
-    if count.value > 0 {
-      let room = max_values - out.len()
-      return Err(error.failure("column limit exceeded")) when count.value > room
-      let item = read_sleb(data, pos)?
-      pos = item.next
-      var j = 0
-      while j < count.value {
-        out += [item.value]
-        j = j + 1
-      }
-    } else if count.value < 0 {
-      let room = max_values - out.len()
-      return Err(error.failure("column limit exceeded")) when count.value < -room
-      let total = -count.value
-      var j = 0
-      while j < total {
-        let item = read_sleb(data, pos)?
-        pos = item.next
-        out += [item.value]
-        j = j + 1
-      }
-    } else {
-      let run_value = read_uleb(data, pos)?
-      pos = run_value.next
-      let room = max_values - out.len()
-      return Err(error.failure("column limit exceeded")) when run_value.value > room
-      var j = 0
-      while j < run_value.value {
-        out += [null]
-        j = j + 1
-      }
-    }
-  }
-
-  Ok(out)
-}
-
-pure decode_rle_string(data: Bytes, max_values: Int) -> Result[List[Str?], Error] {
-  var out: List[Str?] = []
-  var pos = 0
-  while pos < data.len() {
-    let count = read_sleb(data, pos)?
-    pos = count.next
-    if count.value > 0 {
-      let room = max_values - out.len()
-      return Err(error.failure("column limit exceeded")) when count.value > room
-      let item = read_string(data, pos, MAX_STRING_BYTES)?
-      pos = item.next
-      var j = 0
-      while j < count.value {
-        out += [item.value]
-        j = j + 1
-      }
-    } else if count.value < 0 {
-      let room = max_values - out.len()
-      return Err(error.failure("column limit exceeded")) when count.value < -room
-      let total = -count.value
-      var j = 0
-      while j < total {
-        let item = read_string(data, pos, MAX_STRING_BYTES)?
-        pos = item.next
-        out += [item.value]
-        j = j + 1
-      }
-    } else {
-      let run_value = read_uleb(data, pos)?
-      pos = run_value.next
-      let room = max_values - out.len()
-      return Err(error.failure("column limit exceeded")) when run_value.value > room
-      var j = 0
-      while j < run_value.value {
-        out += [null]
-        j = j + 1
-      }
-    }
-  }
-
-  Ok(out)
-}
-
-pure decode_boolean(data: Bytes, max_values: Int) -> Result[List[Bool], Error] {
-  var out = []
-  var pos = 0
-  var current = false
-  while pos < data.len() {
-    let count = read_uleb(data, pos)?
-    pos = count.next
-    let room = max_values - out.len()
-    return Err(error.failure("column limit exceeded")) when count.value > room
-    # Only the first run, of false, may be empty.
-    return Err(error.failure("column encoding is not canonical")) when count.value == 0 and (current or ! out.is_empty())
-    var j = 0
-    while j < count.value {
-      out += [current]
-      j = j + 1
-    }
-
-    current = ! current
-  }
-
-  Ok(out)
-}
-
-# Automerge rebuilds the changes of a saved document. It writes each column one
-# way, and only if it holds something, so any other form would no longer match
-# the hash of its change.
-pure check_runs(column: Bytes, values: List[Int?], signed_values: Bool) -> Result[Unit, Error] {
-  let canonical = values |> any . != null and column == encode_rle(values, signed_values)?
-  return Err(error.failure("column encoding is not canonical")) unless canonical
-  Ok(())
-}
-
-pure decode_uint_runs(column: Bytes, max_values: Int) -> Result[List[Int?], Error] {
-  let values = decode_rle_uint(column, max_values)?
-  check_runs(column, values, false)
-  Ok(values)
-}
-
-pure decode_uint_column(column: Bytes?, row_count: Int) -> Result[List[Int?], Error] {
-  guard column != null else {
-    return Ok(null_ints(row_count))
-  }
-
-  let values = decode_uint_runs(column, row_count)?
-  return Err(error.failure("column row count mismatch")) when values.len() != row_count
-  Ok(values)
-}
-
-pure decode_delta_column(column: Bytes?, row_count: Int) -> Result[List[Int?], Error] {
-  guard column != null else {
-    return Ok(null_ints(row_count))
-  }
-
-  let deltas = decode_rle_signed(column, row_count)?
-  check_runs(column, deltas, true)
-  return Err(error.failure("column row count mismatch")) when deltas.len() != row_count
-  var absolute = 0
-  let out: List[Int?] = collect {
-    for delta in deltas {
-      if delta == null {
-        yield null
-      } else {
-        absolute = add_checked(absolute, delta)?
-        yield absolute
-      }
-    }
-  }
-
-  Ok(out)
-}
-
-# A change names one key, so its key column is one run or a single value.
-pure decode_key_column(column: Bytes?, row_count: Int) -> Result[List[Str?], Error] {
-  guard column != null else {
-    return Ok(null_strings(row_count))
-  }
-
-  let values = decode_rle_string(column, row_count)?
-  return Err(error.failure("column row count mismatch")) when values.len() != row_count
-  guard let key = values[0] else {
-    return Err(error.failure("invalid key columns"))
-  }
-  return Err(error.failure("unsupported multiple keys")) when values |> any . != key
-  return Err(error.failure("column encoding is not canonical")) when column != encode_key_column(key, row_count)?
-  Ok(values)
+pure one_byte(actor: Str) -> Result[Int, Error] {
+  return Err(error.failure("unsupported actor id")) when actor.byte_len() != 2
+  Ok(f"0x{actor}" as Int)
 }
 
 pure resolve_actor(index: Int, author: Int, others: List[Int]) -> Result[Int, Error] {
@@ -573,115 +145,20 @@ pure resolve_actor(index: Int, author: Int, others: List[Int]) -> Result[Int, Er
   Ok(others[index - 1])
 }
 
-pure chunk_digest(payload: Bytes) -> Str {
-  payload.sha256().hex()
-}
-
 ## Decode one uncompressed Automerge change chunk containing only root map
 ## scalar string puts. Returns the property key and writes in operation order.
 export pure decode(data: Bytes) -> Result[Decoded, Error] {
-  return Err(error.failure("change limit exceeded")) when data.len() > MAX_CHANGE_BYTES
-  return Err(error.failure("truncated change header")) when data.len() < 10
-  let bad_magic = (data.byte_at(0) ?? -1) != 133
-    or (data.byte_at(1) ?? -1) != 111
-    or (data.byte_at(2) ?? -1) != 74
-    or (data.byte_at(3) ?? -1) != 131
-  return Err(error.failure("invalid change magic")) when bad_magic
-  return Err(error.failure("unsupported chunk type")) when (data.byte_at(8) ?? -1) != 1
+  let {envelope, hash: digest} = wire.open(data, MAX_CHANGE_BYTES)?
+  let {dependencies: dependency_hashes, seq, start_op, columns, ..} = envelope
+  let author = one_byte(envelope.actor)?
+  let others = [one_byte(other)? for other in envelope.others]
 
-  let length = read_uleb(data, 9)?
-  return Err(error.failure("change limit exceeded")) when length.value > MAX_CHANGE_BYTES or length.next > data.len()
-  return Err(error.failure("change length mismatch")) when length.value != data.len() - length.next
-  let checksum = data.slice(4, 4).hex()
-  let digest = chunk_digest(data.slice(8, data.len() - 8))
-  return Err(error.failure("invalid change checksum")) when checksum != digest.byte_slice(0, 8)
-
-  let body = data.slice(length.next, length.value)
-  var pos = 0
-  let dependencies = read_uleb(body, pos)?
-  return Err(error.failure("dependency limit exceeded")) when dependencies.value > MAX_DEPENDENCIES
-  let dependency_bytes = dependencies.value * 32
-  return Err(error.failure("truncated change")) when dependencies.next > body.len() or dependency_bytes > body.len() - dependencies.next
-  var di = 0
-  let dependency_hashes = collect {
-    while di < dependencies.value {
-      yield body.slice(dependencies.next + di * 32, 32).hex()
-      di = di + 1
-    }
-  }
-  pos = dependencies.next + dependency_bytes
-  let author_read = read_single_actor(body, pos)?
-  pos = author_read.next
-  let author = author_read.value
-  let sequence = read_uleb(body, pos)?
-  pos = sequence.next
-  let start_op = read_uleb(body, pos)?
-  pos = start_op.next
-  return Err(error.failure("invalid start op")) when start_op.value <= 0 or start_op.value > document.MAX_COUNTER
-  let timestamp = read_sleb(body, pos)?
-  pos = timestamp.next
-  let message = read_length_bytes(body, pos, MAX_CHANGE_BYTES)?
-  pos = message.next
-  return Err(error.failure("invalid UTF-8 message")) when message.value.utf8() is Err(_)
-  let other_count = read_uleb(body, pos)?
-  pos = other_count.next
-  return Err(error.failure("actor limit exceeded")) when other_count.value > MAX_ACTORS
-  var oi = 0
-  var last_other = -1
-  let others = collect {
-    while oi < other_count.value {
-      let other = read_single_actor(body, pos)?
-      # Automerge lists the other actors once each, in ascending order.
-      return Err(error.failure("invalid actor table")) when other.value <= last_other or other.value == author
-      last_other = other.value
-      pos = other.next
-      yield other.value
-      oi = oi + 1
-    }
-  }
-
-  let column_count = read_uleb(body, pos)?
-  pos = column_count.next
-  return Err(error.failure("column limit exceeded")) when column_count.value > MAX_COLUMNS
-  var previous = -1
-  var ci = 0
-  let specs = collect {
-    while ci < column_count.value {
-      let spec = read_uleb(body, pos)?
-      pos = spec.next
-      let length_read = read_uleb(body, pos)?
-      pos = length_read.next
-      return Err(error.failure("compressed columns unsupported")) when spec.value.bit_and(8) != 0
-      return Err(error.failure("unsupported mark")) when spec.value == COL_EXPAND or spec.value == COL_MARK_NAME
-      return Err(error.failure("invalid change columns")) when spec.value <= previous or ! known_column(spec.value)
-      return Err(error.failure("empty change column")) when length_read.value == 0
-      previous = spec.value
-      yield SpecLen(spec: spec.value, length: length_read.value)
-      ci = ci + 1
-    }
-  }
-
-  let available = body.len() - pos
-  var remaining = available
-  var offset = pos
-  let columns = collect {
-    for item in specs {
-      return Err(error.failure("column range overflow")) when item.length > remaining
-      let column = Column(item.spec, body.slice(offset, item.length))
-      offset = offset + item.length
-      remaining = remaining - item.length
-      yield column
-    }
-  }
-
-  return Err(error.failure("unsupported extra bytes")) when remaining != 0
-  let empty_data = empty_bytes()
-  let action_column = find_column(columns, COL_ACTION)
+  let action_column = wire.find_column(columns, wire.COL_ACTION)
   return Err(error.failure("missing action column")) when action_column == null
-  let actions = decode_uint_runs(action_column, MAX_OPERATIONS)?
+  let actions = wire.decode_uint_runs(action_column, MAX_OPERATIONS)?
   return Err(error.failure("change has no operations")) when actions.is_empty()
   let op_count = actions.len()
-  return Err(error.failure("operation counter limit exceeded")) when op_count - 1 > document.MAX_COUNTER - start_op.value
+  return Err(error.failure("operation counter limit exceeded")) when op_count - 1 > document.MAX_COUNTER - start_op
   var has_make_list = false
   var has_set = false
   var has_delete = false
@@ -701,15 +178,15 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   }
 
   return Err(error.failure("unsupported mixed operations")) when has_make_list and (has_set or has_delete)
-  let obj_actor_column = find_column(columns, COL_OBJ_ACTOR)
-  let obj_counter_column = find_column(columns, COL_OBJ_COUNTER)
+  let obj_actor_column = wire.find_column(columns, wire.COL_OBJ_ACTOR)
+  let obj_counter_column = wire.find_column(columns, wire.COL_OBJ_COUNTER)
   let obj_actor_missing = obj_actor_column == null
   let obj_counter_missing = obj_counter_column == null
   return Err(error.failure("invalid object columns")) when obj_actor_missing != obj_counter_missing
   var objects: List[document.Id?] = null_ids(op_count)
   if obj_actor_column != null {
-    let obj_actors = decode_uint_column(obj_actor_column, op_count)?
-    let obj_counters = decode_uint_column(obj_counter_column, op_count)?
+    let obj_actors = wire.decode_uint_column(obj_actor_column, op_count)?
+    let obj_counters = wire.decode_uint_column(obj_counter_column, op_count)?
     objects = collect {
       var index = 0
       while index < op_count {
@@ -735,9 +212,9 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     }
   }
 
-  let key_actors = decode_uint_column(find_column(columns, COL_KEY_ACTOR), op_count)?
-  let key_counters = decode_delta_column(find_column(columns, COL_KEY_COUNTER), op_count)?
-  let key_strings = decode_key_column(find_column(columns, COL_KEY_STRING), op_count)?
+  let key_actors = wire.decode_uint_column(wire.find_column(columns, wire.COL_KEY_ACTOR), op_count)?
+  let key_counters = wire.decode_delta_column(wire.find_column(columns, wire.COL_KEY_COUNTER), op_count)?
+  let key_strings = wire.decode_strings(wire.find_column(columns, wire.COL_KEY_STRING), op_count)?
   var chosen_key = ""
   var has_prop_key = false
   var has_seq_key = false
@@ -784,9 +261,9 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     }
   }
 
-  let insert_column = find_column(columns, COL_INSERT)
+  let insert_column = wire.find_column(columns, wire.COL_INSERT)
   return Err(error.failure("missing insert column")) when insert_column == null
-  let insert_flags = decode_boolean(insert_column, op_count)?
+  let insert_flags = wire.decode_booleans(insert_column, op_count)?
   return Err(error.failure("insert column row count mismatch")) when insert_flags.len() != op_count
   var has_insert_flag = false
   var has_plain_flag = false
@@ -836,11 +313,11 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     return Err(error.failure("unsupported key")) when ! has_prop_key
   }
 
-  let value_meta_column = find_column(columns, COL_VALUE_META)
+  let value_meta_column = wire.find_column(columns, wire.COL_VALUE_META)
   return Err(error.failure("missing value metadata column")) when value_meta_column == null
-  let metas = decode_uint_runs(value_meta_column, op_count)?
+  let metas = wire.decode_uint_runs(value_meta_column, op_count)?
   return Err(error.failure("value metadata row count mismatch")) when metas.len() != op_count
-  let raw = find_column(columns, COL_VALUE) ?? empty_data
+  let raw = wire.find_column(columns, wire.COL_VALUE) ?? b""
   var raw_offset = 0
   let values = collect {
     var index = 0
@@ -872,9 +349,9 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   }
 
   return Err(error.failure("value column length mismatch")) when raw_offset != raw.len()
-  let predecessor_count_column = find_column(columns, COL_PRED_COUNT)
+  let predecessor_count_column = wire.find_column(columns, wire.COL_PRED_COUNT)
   return Err(error.failure("missing predecessor count column")) when predecessor_count_column == null
-  let predecessor_counts_opt = decode_uint_runs(predecessor_count_column, op_count)?
+  let predecessor_counts_opt = wire.decode_uint_runs(predecessor_count_column, op_count)?
   return Err(error.failure("predecessor count row count mismatch")) when predecessor_counts_opt.len() != op_count
   var total_predecessors = 0
   let predecessor_counts = collect {
@@ -895,14 +372,14 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     return Err(error.failure("unsupported list predecessor")) when insert_flags[index] and predecessor_counts[index] != 0
   }
 
-  let predecessor_actor_column = find_column(columns, COL_PRED_ACTOR)
-  let predecessor_counter_column = find_column(columns, COL_PRED_COUNTER)
+  let predecessor_actor_column = wire.find_column(columns, wire.COL_PRED_ACTOR)
+  let predecessor_counter_column = wire.find_column(columns, wire.COL_PRED_COUNTER)
   var predecessor_actors = []
   var predecessor_counters = []
   if total_predecessors > 0 {
     return Err(error.failure("missing predecessor columns")) when predecessor_actor_column == null or predecessor_counter_column == null
-    predecessor_actors = decode_uint_column(predecessor_actor_column, total_predecessors)?
-    predecessor_counters = decode_delta_column(predecessor_counter_column, total_predecessors)?
+    predecessor_actors = wire.decode_uint_column(predecessor_actor_column, total_predecessors)?
+    predecessor_counters = wire.decode_delta_column(predecessor_counter_column, total_predecessors)?
   } else {
     return Err(error.failure("unexpected predecessor columns")) when predecessor_actor_column != null or predecessor_counter_column != null
   }
@@ -951,14 +428,14 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   return Err(error.failure("predecessor column length mismatch")) when cursor != total_predecessors
   return Err(error.failure("unused actor")) unless others |> all { |other| other in used_actors }
   if has_make_list {
-    let list_object = document.Id(actor: author, counter: start_op.value)
+    let list_object = document.Id(actor: author, counter: start_op)
     return Ok(
       Decoded(
         operation: MakeList(ListCreation(key: chosen_key, object: list_object)),
         hash: digest,
         actor: author,
-        seq: sequence.value,
-        start_op: start_op.value,
+        seq:,
+        start_op:,
         op_count:,
         dependencies: dependency_hashes,
       ),
@@ -969,7 +446,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     }
     let list_inserts: List[document.ListInsert] = collect {
       for index in range(op_count) {
-        let counter = add_checked(start_op.value, index)?
+        let counter = wire.add_checked(start_op, index)?
         if insert_flags[index] {
           yield document.ListInsert(actor: author, counter:, after: seq_keys[index], value: values[index])
         }
@@ -977,7 +454,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
     }
     let list_edits: List[document.ListEdit] = collect {
       for index in range(op_count) {
-        let counter = add_checked(start_op.value, index)?
+        let counter = wire.add_checked(start_op, index)?
         let value: Str? = if actions[index] == 3 { null } else { values[index] }
         if ! insert_flags[index] {
           guard let element = seq_keys[index] else {
@@ -998,8 +475,8 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
         operation: InsertValues(ListEdits(object: target, inserts: list_inserts, edits: list_edits)),
         hash: digest,
         actor: author,
-        seq: sequence.value,
-        start_op: start_op.value,
+        seq:,
+        start_op:,
         op_count:,
         dependencies: dependency_hashes,
       ),
@@ -1009,7 +486,7 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
   let writes = collect {
     var index = 0
     while index < op_count {
-      let counter = add_checked(start_op.value, index)?
+      let counter = wire.add_checked(start_op, index)?
       yield document.Write(actor: author, counter:, value: values[index], predecessors: predecessors_by_op[index])
       index = index + 1
     }
@@ -1020,130 +497,12 @@ export pure decode(data: Bytes) -> Result[Decoded, Error] {
       operation: SetValues(ScalarEdits(key: chosen_key, writes:)),
       hash: digest,
       actor: author,
-      seq: sequence.value,
-      start_op: start_op.value,
+      seq:,
+      start_op:,
       op_count:,
       dependencies: dependency_hashes,
     ),
   )
-}
-
-# Read lowercase hex of whole four-byte words, which is all this format needs.
-pure hex_bytes(text: Str, byte_count: Int) -> Result[Bytes, Error] {
-  return Err(error.failure("invalid hex length")) when text.byte_len() != byte_count * 2
-  return Err(error.failure("invalid hex digit")) unless HEX.matches(text)
-  let words = collect {
-    for word in range(byte_count / 4) {
-      yield bytes.pack_be(f"0x{text.byte_slice(word * 8, 8)}" as Int, 4)?
-    }
-  }
-  Ok(bytes.concat(words))
-}
-
-pure encode_uleb(value: Int) -> Result[Bytes, Error] {
-  return Err(error.failure("invalid unsigned integer")) when value < 0
-  var current = value
-  let out = collect {
-    loop {
-      guard current >= 128 else {
-        yield current
-        break
-      }
-
-      yield current.bit_and(127) + 128
-      current = current / 128
-    }
-  }
-  bytes.from_ints(out)
-}
-
-pure encode_sleb(value: Int) -> Result[Bytes, Error] {
-  var current = value
-  let out = collect {
-    loop {
-      let byte = (current % 128 + 128) % 128
-      current = (current - byte) / 128
-      if (current == 0 and byte.bit_and(64) == 0) or (current == -1 and byte.bit_and(64) != 0) {
-        yield byte
-        break
-      }
-
-      yield byte + 128
-    }
-  }
-  bytes.from_ints(out)
-}
-
-pure encode_rle_item(value: Int, signed_values: Bool) -> Result[Bytes, Error] {
-  if signed_values {
-    encode_sleb(value)
-  } else {
-    encode_uleb(value)
-  }
-}
-
-pure encode_rle(values: List[Int?], signed_values: Bool) -> Result[Bytes, Error] {
-  var index = 0
-  let parts: List[Bytes] = collect {
-    while index < values.len() {
-      let current = values[index]
-      var repeat_count = 1
-      while index + repeat_count < values.len() and values[index + repeat_count] == current {
-        repeat_count = repeat_count + 1
-      }
-
-      if current == null {
-        yield encode_sleb(0)?
-        yield encode_uleb(repeat_count)?
-        index = index + repeat_count
-      } else if repeat_count > 1 {
-        yield encode_sleb(repeat_count)?
-        yield encode_rle_item(current, signed_values)?
-        index = index + repeat_count
-      } else {
-        let items: List[Bytes] = collect {
-          while index < values.len() {
-            guard let item = values[index] else {
-              break
-            }
-            break when index + 1 < values.len() and values[index + 1] == item
-            yield encode_rle_item(item, signed_values)?
-            index = index + 1
-          }
-        }
-
-        yield encode_sleb(-items.len())?
-        yield bytes.concat(items)
-      }
-    }
-  }
-  Ok(bytes.concat(parts))
-}
-
-pure encode_delta(values: List[Int?]) -> Result[Bytes, Error] {
-  var previous = 0
-  let deltas: List[Int?] = collect {
-    for value in values {
-      if value == null {
-        yield null
-      } else {
-        yield value - previous
-        previous = value
-      }
-    }
-  }
-  encode_rle(deltas, true)
-}
-
-pure encode_key_column(value: Str, count: Int) -> Result[Bytes, Error] {
-  return Err(error.failure("invalid operation count")) when count <= 0
-  let raw = bytes.from_text(value)
-  let prefix = if count == 1 {
-    encode_sleb(-1)?
-  } else {
-    encode_sleb(count)?
-  }
-  Ok(bytes.concat([prefix, encode_uleb(raw.len())?, raw]))
 }
 
 pure check_header(actor: Int, seq: Int, dependencies: List[Str]) -> Result[Unit, Error] {
@@ -1176,35 +535,24 @@ pure seal(
   dependencies: List[Str],
   start_op: Int,
   others: List[Int],
-  columns: List[Column],
+  columns: List[wire.Column],
 ) -> Result[Sealed, Error] {
-  let dependency_parts = [hex_bytes(dependency, 32)? for dependency in dependencies]
-  let other_parts = [bytes.from_ints([1, other])? for other in others]
-  var body_parts: List[Bytes] = [
-    encode_uleb(dependencies.len())?,
-    @dependency_parts,
-    bytes.from_ints([1, actor])?,
-    encode_uleb(seq)?,
-    encode_uleb(start_op)?,
-    encode_sleb(timestamp)?,
-    encode_uleb(0)?,
-    encode_uleb(others.len())?,
-    @other_parts,
-    encode_uleb(columns.len())?,
-  ]
-  for column in columns {
-    body_parts += [encode_uleb(column.spec)?, encode_uleb(column.data.len())?]
-  }
+  let chunk = wire.frame(
+    wire.Envelope(
+      dependencies:,
+      actor: bytes.from_ints([actor])?.hex(),
+      seq:,
+      start_op:,
+      time: timestamp,
+      message: "",
+      others: [
+        bytes.from_ints([other])?.hex()
+        for other in others
+      ],
+      columns:,
+    ),
+  )?
 
-  for column in columns {
-    body_parts += [column.data]
-  }
-
-  let body = bytes.concat(body_parts)
-  let payload = bytes.concat([bytes.from_ints([1])?, encode_uleb(body.len())?, body])
-  let checksum = hex_bytes(chunk_digest(payload).byte_slice(0, 8), 4)?
-  let magic = bytes.from_ints([133, 111, 74, 131])?
-  let chunk = bytes.concat([magic, checksum, payload])
   return Err(error.failure("change limit exceeded")) when chunk.len() > MAX_CHANGE_BYTES
   Ok({chunk: chunk, decoded: decode(chunk)?})
 }
@@ -1246,7 +594,7 @@ pure seal_writes(spec: ChangeSpec) -> Result[Sealed, Error] {
   while index < edits.writes.len() {
     let write = edits.writes[index]
     return Err(error.failure("unsupported multiple actors")) when write.actor != spec.actor
-    let expected_counter = add_checked(start_op, index)?
+    let expected_counter = wire.add_checked(start_op, index)?
     return Err(error.failure("non-contiguous operation counters")) when write.counter != expected_counter
     return Err(error.failure("write limit exceeded")) when write.value.byte_len() > MAX_STRING_BYTES
     return Err(error.failure("predecessor limit exceeded")) when write.predecessors.len() > MAX_PREDECESSORS
@@ -1264,24 +612,24 @@ pure seal_writes(spec: ChangeSpec) -> Result[Sealed, Error] {
     index = index + 1
   }
 
-  let key_column = encode_key_column(edits.key, edits.writes.len())?
-  let insert_column = encode_uleb(edits.writes.len())?
-  let action_column = encode_rle(actions, false)?
-  let value_meta_column = encode_rle(metas, false)?
+  let key_column = wire.encode_key_column(edits.key, edits.writes.len())?
+  let insert_column = wire.encode_uleb(edits.writes.len())?
+  let action_column = wire.encode_rle(actions, false)?
+  let value_meta_column = wire.encode_rle(metas, false)?
   let raw_values = bytes.concat(value_parts)
-  let predecessor_count_column = encode_rle(predecessor_counts, false)?
-  let predecessor_actor_column = encode_rle(predecessor_actors, false)?
-  let predecessor_counter_column = encode_rle(predecessor_deltas, true)?
-  let columns: List[Column] = collect {
-    yield Column(COL_KEY_STRING, key_column)
-    yield Column(COL_INSERT, insert_column)
-    yield Column(COL_ACTION, action_column)
-    yield Column(COL_VALUE_META, value_meta_column)
-    yield Column(COL_VALUE, raw_values) unless raw_values.is_empty()
-    yield Column(COL_PRED_COUNT, predecessor_count_column)
+  let predecessor_count_column = wire.encode_rle(predecessor_counts, false)?
+  let predecessor_actor_column = wire.encode_rle(predecessor_actors, false)?
+  let predecessor_counter_column = wire.encode_rle(predecessor_deltas, true)?
+  let columns: List[wire.Column] = collect {
+    yield wire.Column(wire.COL_KEY_STRING, key_column)
+    yield wire.Column(wire.COL_INSERT, insert_column)
+    yield wire.Column(wire.COL_ACTION, action_column)
+    yield wire.Column(wire.COL_VALUE_META, value_meta_column)
+    yield wire.Column(wire.COL_VALUE, raw_values) unless raw_values.is_empty()
+    yield wire.Column(wire.COL_PRED_COUNT, predecessor_count_column)
     if ! predecessor_actors.is_empty() {
-      yield Column(COL_PRED_ACTOR, predecessor_actor_column)
-      yield Column(COL_PRED_COUNTER, predecessor_counter_column)
+      yield wire.Column(wire.COL_PRED_ACTOR, predecessor_actor_column)
+      yield wire.Column(wire.COL_PRED_COUNTER, predecessor_counter_column)
     }
   }
 
@@ -1294,11 +642,11 @@ pure seal_creation(spec: OperationSpec, creation: ListCreation) -> Result[Sealed
   return Err(error.failure("unsupported multiple actors")) when object.actor != spec.actor
   check_counters(object.counter, 1)
   let columns = [
-    Column(COL_KEY_STRING, encode_key_column(key, 1)?),
-    Column(COL_INSERT, encode_uleb(1)?),
-    Column(COL_ACTION, encode_rle([2], false)?),
-    Column(COL_VALUE_META, encode_rle([0], false)?),
-    Column(COL_PRED_COUNT, encode_rle([0], false)?),
+    wire.Column(wire.COL_KEY_STRING, wire.encode_key_column(key, 1)?),
+    wire.Column(wire.COL_INSERT, wire.encode_uleb(1)?),
+    wire.Column(wire.COL_ACTION, wire.encode_rle([2], false)?),
+    wire.Column(wire.COL_VALUE_META, wire.encode_rle([0], false)?),
+    wire.Column(wire.COL_PRED_COUNT, wire.encode_rle([0], false)?),
   ]
   seal(spec.actor, spec.seq, spec.timestamp, spec.dependencies, object.counter, [], columns)
 }
@@ -1449,19 +797,19 @@ pure seal_list_edits(spec: OperationSpec, edits: ListEdits) -> Result[Sealed, Er
   let predecessor_counters: List[Int?] = [predecessor.counter for predecessor in predecessors]
   let raw_values = bytes.concat(value_parts)
   # A column without values, or of nulls only, is left out.
-  let columns: List[Column] = collect {
-    yield Column(COL_OBJ_ACTOR, encode_rle([object_index for _ in rows], false)?)
-    yield Column(COL_OBJ_COUNTER, encode_rle([object.counter for _ in rows], false)?)
-    yield Column(COL_KEY_ACTOR, encode_rle(key_actors, false)?) when key_actors |> any . != null
-    yield Column(COL_KEY_COUNTER, encode_delta(key_counters)?)
-    yield Column(COL_INSERT, bytes.concat([encode_uleb(length)? for length in insert_runs]))
-    yield Column(COL_ACTION, encode_rle(actions, false)?)
-    yield Column(COL_VALUE_META, encode_rle(metas, false)?)
-    yield Column(COL_VALUE, raw_values) unless raw_values.is_empty()
-    yield Column(COL_PRED_COUNT, encode_rle(predecessor_counts, false)?)
+  let columns: List[wire.Column] = collect {
+    yield wire.Column(wire.COL_OBJ_ACTOR, wire.encode_rle([object_index for _ in rows], false)?)
+    yield wire.Column(wire.COL_OBJ_COUNTER, wire.encode_rle([object.counter for _ in rows], false)?)
+    yield wire.Column(wire.COL_KEY_ACTOR, wire.encode_rle(key_actors, false)?) when key_actors |> any . != null
+    yield wire.Column(wire.COL_KEY_COUNTER, wire.encode_delta(key_counters)?)
+    yield wire.Column(wire.COL_INSERT, bytes.concat([wire.encode_uleb(length)? for length in insert_runs]))
+    yield wire.Column(wire.COL_ACTION, wire.encode_rle(actions, false)?)
+    yield wire.Column(wire.COL_VALUE_META, wire.encode_rle(metas, false)?)
+    yield wire.Column(wire.COL_VALUE, raw_values) unless raw_values.is_empty()
+    yield wire.Column(wire.COL_PRED_COUNT, wire.encode_rle(predecessor_counts, false)?)
     if ! predecessors.is_empty() {
-      yield Column(COL_PRED_ACTOR, encode_rle(predecessor_actors, false)?)
-      yield Column(COL_PRED_COUNTER, encode_delta(predecessor_counters)?)
+      yield wire.Column(wire.COL_PRED_ACTOR, wire.encode_rle(predecessor_actors, false)?)
+      yield wire.Column(wire.COL_PRED_COUNTER, wire.encode_delta(predecessor_counters)?)
     }
   }
   seal(spec.actor, spec.seq, spec.timestamp, spec.dependencies, start_op, others, columns)
@@ -1516,8 +864,8 @@ export pure encode_overwrite(previous: Bytes, actor: Int, value: Str, timestamp:
     return Err(error.failure("unsupported overwrite source")) when edits.writes.len() != 1
     let prior = edits.writes[0]
     return Err(error.failure("unsupported multiple actors")) when prior.actor != decoded.actor
-    let next_counter = add_checked(prior.counter, 1)?
-    let next_seq = add_checked(decoded.seq, 1)?
+    let next_counter = wire.add_checked(prior.counter, 1)?
+    let next_seq = wire.add_checked(decoded.seq, 1)?
     encode(
       ChangeSpec(
         actor:,
@@ -1623,6 +971,12 @@ pure invalid_state(reason: Str) -> Result[Int, Error] {
   Err(error.failure(f"invalid state: {reason}"))
 }
 
+# Whether a change made by `record`, whose dependencies reach the counters in
+# `reach`, may refer to an operation.
+pure covered(record: ChangeRecord, reach: Map[Int], id: document.Id) -> Bool {
+  id.counter <= (reach.get(f"{id.actor}") ?? 0) or (id.actor == record.actor and id.counter >= record.start_op)
+}
+
 # Check that the parts of a state agree and return its highest operation counter.
 pure check_state(state: State) -> Result[Int, Error] {
   var highest = 0
@@ -1632,7 +986,7 @@ pure check_state(state: State) -> Result[Int, Error] {
   var latest: Map[Int] = {}
   for {key: hash, value: record} in state.changes {
     let {actor, seq, start_op, op_count, dependencies} = record
-    let _ = hex_bytes(hash, 32)?
+    let _ = wire.hex_bytes(hash, 32)?
     check_header(actor, seq, dependencies |> sort)
     check_counters(start_op, op_count)
     return invalid_state("actor sequence") when (state.actor_seqs.get(f"{actor}:{seq}") ?? "") != hash
@@ -1660,6 +1014,31 @@ pure check_state(state: State) -> Result[Int, Error] {
   return invalid_state("actor sequence") when latest != state.actor_latest
   return invalid_state("heads") when state.heads != [hash for {key: hash} in state.changes if hash not in named]
 
+  # For every change, the last operation of each actor among its ancestors. A
+  # change starts after its dependencies end, so this order meets them first.
+  let ordered = [{hash: hash, start_op: record.start_op} for {key: hash, value: record} in state.changes]
+    |> sort-by .start_op
+  var reaches: Map[Map[Int]] = {}
+  for {hash, ..} in ordered {
+    let {actor, seq, dependencies, ..} = state.changes.get(hash)?
+    var reach: Map[Int] = {}
+    for dependency in dependencies {
+      let earlier = state.changes.get(dependency)?
+      let own = f"{earlier.actor}"
+      reach[own] = last_op(earlier) when last_op(earlier) > (reach.get(own) ?? 0)
+      for {key: other, value: counter} in reaches.get(dependency)? {
+        reach[other] = counter when counter > (reach.get(other) ?? 0)
+      }
+    }
+
+    if seq > 1 {
+      let previous = state.changes.get(state.actor_seqs.get(f"{actor}:{seq - 1}")?)?
+      return invalid_state("broken actor sequence") when (reach.get(f"{actor}") ?? 0) < last_op(previous)
+    }
+
+    reaches[hash] = reach
+  }
+
   var used = 0
   for {key, value: doc} in state.registers {
     let _ = document.apply_all(doc, [])?
@@ -1668,19 +1047,22 @@ pure check_state(state: State) -> Result[Int, Error] {
       guard let owner = owners.get(f"{write.actor}:{write.counter}") else {
         return invalid_state("unowned write")
       }
-      return invalid_state("unowned write") when state.changes.get(owner)?.key != key
+      let record = state.changes.get(owner)?
+      return invalid_state("unowned write") when record.key != key
+      let reach = reaches.get(owner)?
+      return invalid_state("unrelated predecessor") unless write.predecessors |> all { |id| covered(record, reach, id) }
     }
 
     used = used + doc.writes.len()
   }
 
   return invalid_state("list objects") when state.list_objects.len() != state.lists.len()
-  var created: Map[Int] = {}
+  var created: Map[document.Id] = {}
   for {key: id, value: hash} in state.list_objects {
     return invalid_state("list objects") when (owners.get(id) ?? "") != hash
-    let key = state.changes.get(hash)?.key
+    let {key, actor, start_op, ..} = state.changes.get(hash)?
     return invalid_state("list objects") when key not in state.lists or key in created
-    created[key] = 1
+    created[key] = document.Id(actor:, counter: start_op)
   }
 
   used = used + state.list_objects.len()
@@ -1688,13 +1070,20 @@ pure check_state(state: State) -> Result[Int, Error] {
   var edits = 0
   for {key, value: doc} in state.lists {
     let _ = document.list_apply_all(doc, [])?
+    let object = created.get(key)?
     for edit in doc.edits {
       let id = f"{edit.actor}:{edit.counter}"
       guard let owner = owners.get(id) else {
         return invalid_state("list edits")
       }
       return invalid_state("list edits") when (state.list_edits.get(id) ?? "") != owner
-      return invalid_state("list edits") when state.changes.get(owner)?.key != key
+      let record = state.changes.get(owner)?
+      return invalid_state("list edits") when record.key != key
+      let reach = reaches.get(owner)?
+      let references = [object, edit.element, @edit.predecessors]
+      return invalid_state("unrelated list reference") unless references |> all { |reference|
+        covered(record, reach, reference)
+      }
     }
 
     edits = edits + doc.edits.len()
@@ -1704,7 +1093,13 @@ pure check_state(state: State) -> Result[Int, Error] {
         return invalid_state("list inserts")
       }
       return invalid_state("list inserts") when (state.list_inserts.get(id) ?? "") != owner
-      return invalid_state("list inserts") when state.changes.get(owner)?.key != key
+      let record = state.changes.get(owner)?
+      return invalid_state("list inserts") when record.key != key
+      let reach = reaches.get(owner)?
+      let references = if let after = insert.after { [object, after] } else { [object] }
+      return invalid_state("unrelated list reference") unless references |> all { |reference|
+        covered(record, reach, reference)
+      }
     }
 
     inserts = inserts + doc.inserts.len()
@@ -1718,7 +1113,8 @@ pure check_state(state: State) -> Result[Int, Error] {
 
 ## Check a state that may not come from this module's import functions. Its
 ## records, sequences, dependencies, heads, registers and lists must describe
-## the same operations. Change hashes cannot be checked without the changes.
+## the same operations, and the dependencies of every change must lead to all
+## that it refers to. Change hashes cannot be checked without the changes.
 export pure validate(state: State) -> Result[State, Error] {
   let _ = check_state(state)?
   Ok(state)
@@ -1946,8 +1342,9 @@ pure written_by(values: List[document.ListValue]) -> List[document.Id] {
 
 ## Make one change from a sequence of insertions, updates and deletions in one
 ## list. The change depends on the state's heads and takes the next operation
-## counters. As in Automerge, an update to the value an element without
-## conflicts already has makes no operation; a change with none is an error.
+## counters. As in Automerge, an update to the value an element already shows
+## only deletes the values in conflict with it, and makes no operation if there
+## are none. A change without operations is an error.
 export pure edit_list(
   state: State,
   actor: Int,
@@ -1980,9 +1377,14 @@ export pure edit_list(
       Update(index, value) => {
         fail "list index out of range" when index < 0 or index >= present.len()
         let {id: element, values} = present[index]
-        if values.len() > 1 or values[0].value != value {
-          let predecessors = written_by(values)
-          new_edits += [document.ListEdit(actor:, counter:, element:, value:, predecessors:)]
+        let ids = written_by(values)
+        if values[-1].value != value {
+          new_edits += [document.ListEdit(actor:, counter:, element:, value:, predecessors: ids)]
+          counter += 1
+        } else if ids.len() > 1 {
+          # The value stays, and what conflicts with it goes.
+          let predecessors = ids[..ids.len() - 1]
+          new_edits += [document.ListEdit(actor:, counter:, element:, value: null, predecessors:)]
           counter += 1
         }
       }

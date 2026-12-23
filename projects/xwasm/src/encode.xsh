@@ -283,6 +283,45 @@ pure encode_instr(ins: decode.Instr) -> Result[Bytes, EncodeError] {
     decode.I64Extend32S => byte_vec([196])?
     decode.MemorySize => byte_vec([63, 0])?
     decode.MemoryGrow => byte_vec([64, 0])?
+    decode.BrTable(targets, default) => {
+      let labels = vec_of([leb_u(d)? for d in targets])?
+      bytes.concat([byte_vec([14])?, labels, leb_u(default)?])
+    }
+    decode.CallIndirect(type_index, table) => bytes.concat([byte_vec([17])?, leb_u(type_index)?, leb_u(table)?])
+    decode.I32Clz => byte_vec([103])?
+    decode.I32Ctz => byte_vec([104])?
+    decode.I32Popcnt => byte_vec([105])?
+    decode.I32Rotl => byte_vec([119])?
+    decode.I32Rotr => byte_vec([120])?
+    decode.I64Clz => byte_vec([121])?
+    decode.I64Ctz => byte_vec([122])?
+    decode.I64Popcnt => byte_vec([123])?
+    decode.I64Rotl => byte_vec([137])?
+    decode.I64Rotr => byte_vec([138])?
+    decode.F32Eq => byte_vec([91])?
+    decode.F32Ne => byte_vec([92])?
+    decode.F32Lt => byte_vec([93])?
+    decode.F32Gt => byte_vec([94])?
+    decode.F32Le => byte_vec([95])?
+    decode.F32Ge => byte_vec([96])?
+    decode.F64Eq => byte_vec([97])?
+    decode.F64Ne => byte_vec([98])?
+    decode.F64Lt => byte_vec([99])?
+    decode.F64Gt => byte_vec([100])?
+    decode.F64Le => byte_vec([101])?
+    decode.F64Ge => byte_vec([102])?
+    decode.F32Ceil => byte_vec([141])?
+    decode.F32Floor => byte_vec([142])?
+    decode.F32Trunc => byte_vec([143])?
+    decode.F32Nearest => byte_vec([144])?
+    decode.F32Sqrt => byte_vec([145])?
+    decode.F32Copysign => byte_vec([152])?
+    decode.F64Ceil => byte_vec([155])?
+    decode.F64Floor => byte_vec([156])?
+    decode.F64Trunc => byte_vec([157])?
+    decode.F64Nearest => byte_vec([158])?
+    decode.F64Sqrt => byte_vec([159])?
+    decode.F64Copysign => byte_vec([166])?
   }
 }
 
@@ -334,7 +373,64 @@ pure encode_code(bodies: List[decode.FuncBody]) -> Result[Bytes, EncodeError] {
   section(10, payload)
 }
 
-## Encodes a decoded module back to binary form.
+pure limits(flags: Int, min: Int, max: Int) -> Result[Bytes, EncodeError] {
+  let low = bytes.concat([byte_vec([flags])?, leb_u(min)?])
+  if flags == 1 { bytes.concat([low, leb_u(max)?]) } else { low }
+}
+
+pure encode_tables(tables: List[decode.TableDef]) -> Result[Bytes, EncodeError] {
+  let parts = [bytes.concat([byte_vec([112])?, limits(t.flags, t.min, t.max)?]) for t in tables]
+  let payload = vec_of(parts)?
+  section(4, payload)
+}
+
+pure encode_expr(instrs: List[decode.Instr]) -> Result[Bytes, EncodeError] {
+  let parts = [encode_instr(ins)? for ins in instrs]
+  bytes.concat([@parts, byte_vec([11])?])
+}
+
+pure encode_globals(globals: List[decode.GlobalDef]) -> Result[Bytes, EncodeError] {
+  let parts = collect {
+    for g in globals {
+      let mutability = byte_vec([if g.mutable { 1 } else { 0 }])?
+      yield bytes.concat([val_type_byte(g.vt)?, mutability, encode_expr(g.init)?])
+    }
+  }
+
+  let payload = vec_of(parts)?
+  section(6, payload)
+}
+
+# Segments of table 0 use the short form.
+pure encode_elements(elements: List[decode.Element]) -> Result[Bytes, EncodeError] {
+  let parts = collect {
+    for e in elements {
+      let offset = encode_expr(e.offset)?
+      let funcs = vec_of([leb_u(f)? for f in e.funcs])?
+      if e.table == 0 {
+        yield bytes.concat([byte_vec([0])?, offset, funcs])
+      } else {
+        yield bytes.concat([byte_vec([2])?, leb_u(e.table)?, offset, byte_vec([0])?, funcs])
+      }
+    }
+  }
+
+  let payload = vec_of(parts)?
+  section(9, payload)
+}
+
+pure encode_data(segments: List[decode.Data]) -> Result[Bytes, EncodeError] {
+  let parts = collect {
+    for d in segments {
+      yield bytes.concat([byte_vec([0])?, encode_expr(d.offset)?, leb_u(d.bytes.len())?, d.bytes])
+    }
+  }
+
+  let payload = vec_of(parts)?
+  section(11, payload)
+}
+
+## Encodes a decoded module back to binary form, without custom and data count sections.
 export pure encode(m: decode.WasmModule) -> Result[Bytes, EncodeError] {
   let parts = collect {
     yield byte_vec([0, 97, 115, 109, 1, 0, 0, 0])?
@@ -342,11 +438,21 @@ export pure encode(m: decode.WasmModule) -> Result[Bytes, EncodeError] {
 
     yield encode_func_types(m.func_types)? unless m.func_types.is_empty()
 
+    yield encode_tables(m.tables)? unless m.tables.is_empty()
+
     yield encode_memories(m.memories)? unless m.memories.is_empty()
+
+    yield encode_globals(m.globals)? unless m.globals.is_empty()
 
     yield encode_exports(m.exports)? unless m.exports.is_empty()
 
+    if let func = m.start { yield section(8, leb_u(func)?)? }
+
+    yield encode_elements(m.elements)? unless m.elements.is_empty()
+
     yield encode_code(m.bodies)? unless m.bodies.is_empty()
+
+    yield encode_data(m.data)? unless m.data.is_empty()
   }
 
   Ok(bytes.concat(parts))

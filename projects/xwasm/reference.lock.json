@@ -18,7 +18,7 @@
       "name": "WABT",
       "repo": "https://github.com/WebAssembly/wabt",
       "commit": "4fdb5de2550cb2816fbeb2c84de5d7b55d469257",
-      "status": "Built locally with CMake and Ninja. wast2json and wasm-validate verified two memory.wast cases. wat2wasm and wasm-interp produce the execution goldens (reference/execution.sh). wasm-validate decides the verdicts in reference/malformed.txt (reference/malformed.sh).",
+      "status": "Built locally with CMake and Ninja. wast2json and wasm-validate verified two memory.wast cases. wat2wasm and wasm-interp produce the execution goldens (reference/execution.sh). spectest-interp runs the official scripts of test/old-spec (reference/spec.sh); the submodule third_party/testsuite is empty in the archive and pinned as test_suite below. wasm-validate decides the verdicts in reference/malformed.txt (reference/malformed.sh).",
       "archive_sha256": "a38d9ac1e3c07aa3f98790ea870ce9f89a51b20cf7342a88cd8ed0ec1fb154c2"
     },
     {
@@ -41,7 +41,7 @@
       "provenance": "Assembled by the lane from the spec text. Expected results were computed by hand. See README.md."
     },
     "wat2wasm": {
-      "files": ["calls.wasm", "numeric.wasm", "memory.wasm", "integers.wasm", "words.wasm", "float_bits.wasm", "work-256.wasm", "work-4096.wasm"],
+      "files": ["calls.wasm", "state.wasm", "numeric.wasm", "memory.wasm", "integers.wasm", "words.wasm", "float_bits.wasm", "work-256.wasm", "work-4096.wasm"],
       "provenance": "Output of the pinned WABT wat2wasm. dev/oracle xwasm assembles each again and compares the bytes. The *.expected files are wasm-interp output."
     },
     "wast2json": {
@@ -50,6 +50,15 @@
     }
   },
   "verified": "2026-12-20",
+  "test_suite": {
+    "name": "WebAssembly core test suite",
+    "repo": "https://github.com/WebAssembly/testsuite",
+    "commit": "d76759e746f3564a03f6106ae19679742f2a1831",
+    "status": "The commit WABT 4fdb5de2 pins as its submodule third_party/testsuite. reference/spec.sh runs the scripts at its top level except simd_*.wast.",
+    "archive": "https://codeload.github.com/WebAssembly/testsuite/tar.gz/d76759e746f3564a03f6106ae19679742f2a1831",
+    "archive_sha256": "1a6f74ab546bcccf748012d360b72f584ef3b322441c472d99d4f497aba07601",
+    "license": "Apache-2.0"
+  },
   "memory_corpus": {
     "source": "test/core/memory.wast",
     "sha256": "fd3d84dd0bd5f6632eff0c29249329194df9fbae146d2769f717ec849080e31a",

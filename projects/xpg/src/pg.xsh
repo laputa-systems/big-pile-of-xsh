@@ -99,6 +99,15 @@ export const MAX_EXTENDED_ROWS = 1024
 
 const MAX_BODY = 16777216
 
+## Bytes of backend messages one request may keep. Each message counts with
+## `MESSAGE_COST` bytes more than its body, so that empty rows count too.
+export const MAX_REPLY = 67108864
+
+const MESSAGE_COST = 256
+
+# Code of a CancelRequest, sent in place of a protocol version.
+const CANCEL_CODE = 80877102
+
 ## The int4 Oid for `int4`.
 export const OID_INT4 = 23
 
@@ -273,11 +282,15 @@ export pure framed_message(kind: Str, payload: Bytes) -> Result[Bytes, PgError] 
   bytes.concat([one_byte(first)?, len_bytes, payload])
 }
 
-## Startup message. `settings` holds a name and a value in turn.
+## Startup message. `settings` holds a name and a value in turn. A NUL would
+## end a text early and turn the rest into further settings, so it is refused.
 export pure startup_message(user: Str, database: Str, settings: List[Str] = []) -> Result[Bytes, PgError] {
+  let texts = ["user", user, "database", database, @settings]
+  for text in texts { fail .Protocol("NUL in a startup setting") when "\0" in text }
+
   let parts = collect {
     yield i32_bytes(196608)?
-    for text in ["user", user, "database", database, @settings] { yield @[text_bytes(text)?, zero_byte()?] }
+    for text in texts { yield @[text_bytes(text)?, zero_byte()?] }
 
     yield zero_byte()?
   }
@@ -365,8 +378,14 @@ export pure terminate_message() -> Result[Bytes, PgError] {
   framed_message("X", b"")
 }
 
-## parse_backend_key_data (public).
+## CancelRequest for a server process. It has no message kind.
+export pure cancel_message(pid: Int, key: Int) -> Result[Bytes, PgError] {
+  bytes.concat([i32_bytes(16)?, i32_bytes(CANCEL_CODE)?, i32_signed_bytes(pid)?, i32_signed_bytes(key)?])
+}
+
+## Process id and key from BackendKeyData. The key has four bytes in protocol 3.0.
 export pure parse_backend_key_data(body: Bytes) -> Result[KeyData, PgError] {
+  fail .Protocol("invalid BackendKeyData length") when body.len() != 8
   let pid = be32_signed_at(body, 0)?
   let key = be32_signed_at(body, 4)?
   Ok({pid: pid, key: key})
@@ -582,8 +601,16 @@ export proc send_all(conn: PgConn, data: Bytes) -> Result[Unit, PgError] {
 
 ## recv_exact (public).
 export proc recv_exact(conn: PgConn, want: Int) -> Result[Bytes, PgError] {
-  var got = 0
+  return Ok(b"") when want == 0
+
+  let first = conn.sock.recv(want) ?? { return Err(PgError.Io(f"recv failed: {.message}")) }
+  return Ok(first) when first.len() == want
+
+  var got = first.len()
+  fail .Io(f"connection closed while reading {want} bytes") when got == 0
+
   let chunks: List[Bytes] = collect {
+    yield first
     while got < want {
       match conn.sock.recv(want - got) {
         Ok(chunk) => {
@@ -602,13 +629,14 @@ export proc recv_exact(conn: PgConn, want: Int) -> Result[Bytes, PgError] {
   bytes.concat(chunks)
 }
 
-## read_message (public).
-export proc read_message(conn: PgConn) -> Result[WireMessage, PgError] {
-  let head = recv_exact(conn, 5)?
-  let kind_byte = head.byte_at(0) ?? -1
-  fail .Protocol("message header is empty") when kind_byte < 0
-
-  let length = be32_signed_at(head, 1)?
+## Read one message. `head` holds the bytes of its header that were read before.
+export proc read_message(conn: PgConn, head = b"") -> Result[WireMessage, PgError] {
+  let header = if head.is_empty() {
+    recv_exact(conn, 5)?
+  } else {
+    bytes.concat([head, recv_exact(conn, 5 - head.len())?])
+  }
+  let length = be32_signed_at(header, 1)?
   fail .Protocol(f"message length {length} is below minimum 4") when length < 4
 
   if length - 4 > MAX_BODY {
@@ -616,7 +644,7 @@ export proc read_message(conn: PgConn) -> Result[WireMessage, PgError] {
   }
 
   let body = recv_exact(conn, length - 4)?
-  Ok({kind: utf8_of(one_byte(kind_byte)?)?, body: body})
+  Ok(WireMessage(kind: utf8_of(header[..1])?, body:))
 }
 
 ## Messages of one successful request, without notices, settings and
@@ -627,7 +655,15 @@ type Reply = {conn: PgConn, messages: List[WireMessage], failure: PgError?}
 
 ## Send one request and read through its ReadyForQuery. Every request goes
 ## through here. `frames` ends in Sync when `extended`, otherwise it is one
-## Query. A reply of more than `limit` bytes is dropped and refused.
+## Query. A reply that counts more than `max_reply` bytes is read to its end,
+## dropped and refused. The server still runs all of the request.
+##
+## With `cancel_after`, a request that has not ended after that time is
+## canceled once over a second connection. Its reply is still read to the
+## end, so it is `Server` with code 57014, or the result if that came first, or
+## `Protocol` if the reply passed `max_reply` before the cancel took effect.
+## The server has the signal before this returns, so it cannot stop the next
+## request. If the cancel itself fails, the connection is closed.
 ##
 ## After an error the connection is either in step with the server or
 ## closed. It is closed after `Io`, `Closed`, `Auth` and a `Server` error of
@@ -637,11 +673,13 @@ export proc exchange(
   conn: PgConn,
   frames: List[Bytes],
   extended: Bool,
-  limit: Int? = null,
+  max_reply = MAX_REPLY,
+  cancel_after: Duration? = null,
 ) -> Result[Exchange, PgError] {
+  fail .Protocol(f"max_reply must be between 1 and {MAX_REPLY}") when max_reply < 1 or max_reply > MAX_REPLY
   fail .Closed("connection is closed") when conn.closed
 
-  let reply = converse(conn, bytes.concat(frames), extended, limit) ?? { |lost|
+  let reply = converse(conn, bytes.concat(frames), extended, max_reply, cancel_after) ?? { |lost|
     let _ = conn.sock.close()
     if let PgError.Protocol {message} = lost { return Err(PgError.Closed(f"connection closed: {message}")) }
 
@@ -654,15 +692,32 @@ export proc exchange(
 
 # An Err from here means that the place in the message stream is lost. An
 # error that leaves it known is the `failure` of the reply.
-proc converse(conn: PgConn, request: Bytes, extended: Bool, limit: Int?) -> Result[Reply, PgError] {
+proc converse(
+  conn: PgConn,
+  request: Bytes,
+  extended: Bool,
+  max_reply: Int,
+  cancel_after: Duration?,
+) -> Result[Reply, PgError] {
   var working = conn
   var messages: List[WireMessage] = []
   var held = 0
   var failure: PgError? = null
   var refusing = false
+  let begun = monotonic()?
+  var limit = cancel_after
   send_all(working, request)
   loop {
-    let msg = read_message(working)?
+    var head = b""
+    if let most = limit {
+      head = begins(conn, most, begun)?
+      if head.is_empty() {
+        cancel(cancel_key(conn))
+        limit = null
+      }
+    }
+
+    let msg = read_message(working, head:)?
     if refusing and msg.kind == "3" {
       refusing = false
       continue
@@ -689,11 +744,9 @@ proc converse(conn: PgConn, request: Bytes, extended: Bool, limit: Int?) -> Resu
       }
       "H" => failure = failure ?? PgError.Protocol("COPY is not supported")
       "1" | "2" | "3" | "C" | "D" | "I" | "T" | "c" | "d" | "n" | "s" | "t" => {
-        held += msg.body.len()
-        if let most = limit {
-          if held > most {
-            failure = failure ?? PgError.Protocol(f"reply exceeds {most / 1048576} MiB guard")
-          }
+        held += msg.body.len() + MESSAGE_COST
+        if held > max_reply {
+          failure = failure ?? PgError.Protocol(f"reply exceeds the limit of {max_reply} bytes")
         }
 
         if failure == null { messages += [msg] } else { messages = [] }
@@ -701,6 +754,27 @@ proc converse(conn: PgConn, request: Bytes, extended: Bool, limit: Int?) -> Resu
       else => fail .Protocol(f"unexpected message {msg.kind}")
     }
   }
+}
+
+# First bytes of the next message, or none if the time is over, also when
+# data waits. Else a reply that keeps coming would never be canceled.
+proc begins(conn: PgConn, most: Duration, begun: Int) -> Result[Bytes, PgError] {
+  let passed = time.millis((monotonic()? - begun) / 1000000)
+  return Ok(b"") when passed >= most
+
+  match conn.sock.recv(5, timeout: most - passed) {
+    Ok(data) => {
+      fail .Io("connection closed while waiting for a message") when data.is_empty()
+      Ok(data)
+    }
+    Err(.Timeout) => Ok(b"")
+    Err(e) => Err(.Io(f"recv failed: {e.message}"))
+  }
+}
+
+proc monotonic() -> Result[Int, PgError] {
+  if let Ok(now) = time.monotonic() { return Ok(now) }
+  fail .Io("no monotonic clock")
 }
 
 # A server that waits for COPY data ignores the Sync of the request. One
@@ -766,15 +840,31 @@ export type BatchOutcome = {conn: PgConn, results: List[QueryResult]}
 
 ## Run one simple-query message. Empty input returns no results.
 ## A server error discards earlier results and drains through ReadyForQuery.
-export proc query_all(conn: PgConn, sql: Str) -> Result[BatchOutcome, PgError] {
-  let done = exchange(conn, [query_message(sql)?], false)?
+## So does a reply over `max_reply` bytes in all, at most MAX_REPLY. Rows
+## without a description before or a CommandComplete after them are refused.
+export proc query_all(
+  conn: PgConn,
+  sql: Str,
+  max_reply = MAX_REPLY,
+  cancel_after: Duration? = null,
+) -> Result[BatchOutcome, PgError] {
+  let done = exchange(conn, [query_message(sql)?], false, max_reply:, cancel_after:)?
+  # True between RowDescription and CommandComplete.
+  var described = false
+  # True after the end of a statement, or of an empty input.
+  var ended = false
   var columns: List[Column] = []
   var rows: List[Row] = []
   var results: List[QueryResult] = []
   for msg in done.messages {
     match msg.kind {
-      "T" => columns = parse_row_description(msg.body)?
+      "T" => {
+        fail .Protocol("missing CommandComplete") when described
+        columns = parse_row_description(msg.body)?
+        described = true
+      }
       "D" => {
+        fail .Protocol("DataRow without RowDescription") unless described
         let row = parse_data_row(msg.body, columns.len())?
         rows += [row]
       }
@@ -783,19 +873,28 @@ export proc query_all(conn: PgConn, sql: Str) -> Result[BatchOutcome, PgError] {
         results += [{command_tag: tag_parsed.value, columns: columns, rows: rows}]
         columns = []
         rows = []
+        described = false
+        ended = true
       }
-      "I" => {}
+      "I" => ended = true
       else => fail .Protocol(f"unexpected message {msg.kind} during query")
     }
   }
+
+  fail .Protocol("missing CommandComplete") when described or ! ended
 
   Ok({conn: done.conn, results: results})
 }
 
 ## Return one result or an empty result for empty input. Multiple completed
 ## statements fail after execution. Use query_all to retain their results.
-export proc query(conn: PgConn, sql: Str) -> Result[QueryOutcome, PgError] {
-  let batch = query_all(conn, sql)?
+export proc query(
+  conn: PgConn,
+  sql: Str,
+  max_reply = MAX_REPLY,
+  cancel_after: Duration? = null,
+) -> Result[QueryOutcome, PgError] {
+  let batch = query_all(conn, sql, max_reply:, cancel_after:)?
   fail .Protocol("multiple results received, use query_all") when batch.results.len() > 1
   if batch.results.is_empty() {
     return Ok({conn: batch.conn, result: {command_tag: "", columns: [], rows: []}})
@@ -860,6 +959,38 @@ export proc query_params(
 
   fail .Protocol("missing Execute completion") unless complete
   Ok(ExtendedOutcome(conn: done.conn, result: QueryResult(command_tag:, columns:, rows:), suspended:))
+}
+
+## What `cancel` needs to know. The key is a secret: whoever has it can stop
+## the requests of its connection.
+export type CancelKey = {host: Str, port: Int, pid: Int, key: Int}
+
+## The key for `cancel`. It holds no socket, so another worker or process can use it.
+export pure cancel_key(conn: PgConn) -> CancelKey {
+  CancelKey(host: conn.host, port: conn.port, pid: conn.backend_pid, key: conn.backend_key)
+}
+
+## Ask the server, over a second connection, to stop the request that runs on
+## the connection of `target`. Ok means that the server took the request, also
+## if the key is wrong or nothing runs. A stopped request returns `Server`
+## with code 57014, and its connection stays in step. A cancel that comes
+## after the request ended can stop the next one.
+export proc cancel(target: CancelKey, timeout = 10s) -> Result[Unit, PgError] {
+  fail .Protocol("the server gave no cancellation key") when target.pid == 0
+
+  let sock = net.connect(target.host, target.port, timeout:) ?? {
+    return Err(PgError.Io(f"connect to {target.host}:{target.port} failed: {.message}"))
+  }
+  let answer = deliver_cancel(sock, cancel_message(target.pid, target.key)?, timeout)
+  let _ = sock.close()
+  answer
+}
+
+# The server closes the connection, without a reply, after it has acted.
+proc deliver_cancel(sock: TcpConnection, message: Bytes, timeout: Duration) -> Result[Unit, PgError] {
+  let _ = sock.send(message, timeout:) ?? { return Err(PgError.Io(f"send failed: {.message}")) }
+  let reply = sock.recv(1, timeout:) ?? { return Err(PgError.Io(f"recv failed: {.message}")) }
+  fail .Protocol("unexpected reply to a cancel request") unless reply.is_empty()
 }
 
 ## Send Terminate and close the socket. A connection that is already closed,

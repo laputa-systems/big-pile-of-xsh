@@ -272,12 +272,13 @@ pure export_module(kind: decode.ExportKind) -> decode.WasmModule {
   )
 }
 
-test unsupported_table_export {
-  assert validate.validate_module(export_module(.Table)) is Err(.Unsupported(1))
-}
-
-test unsupported_global_export {
-  assert validate.validate_module(export_module(.Global)) is Err(.Unsupported(3))
+test table_and_global_exports_need_a_definition {
+  assert validate.validate_module(export_module(.Table)) is Err(.BadExportIndex(0))
+  assert validate.validate_module(export_module(.Global)) is Err(.BadExportIndex(0))
+  let tables = [decode.TableDef(flags: 0, min: 0, max: -1)]
+  assert validate.validate_module({...export_module(.Table), tables: tables}) is Ok(_)
+  let globals = [decode.GlobalDef(.I32, false, [.I32Const(0)])]
+  assert validate.validate_module({...export_module(.Global), globals: globals}) is Ok(_)
 }
 
 test supported_func_and_mem_exports {

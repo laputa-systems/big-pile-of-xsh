@@ -46,6 +46,9 @@ feedback index before filing.
 - **Impact:** SCRAM and TLS are hard-blocked in L1; the client
   refuses all auth requests with `PgError.Auth` and sends no
   `SSLRequest`. This is a documented boundary, not a workaround.
+- **Smallest missing pieces (2026-12-22):** one PBKDF2 function and one client
+  handshake. `crypto.hmac_sha256_verify` and `random.secure_bytes` cover the rest.
+  See "What SCRAM and TLS need" in PARITY.md.
 - **Severity:** high for PostgreSQL parity (SCRAM is the
   default password method in modern servers).
 
@@ -147,6 +150,36 @@ pure f() -> Result[Int, E] {
 }
 let r = f()
 print f"{r is Err(_)}"
+```
+
+## 12. An open socket is reported as closed in a `par-map` worker (diagnostics, medium)
+
+A `TcpConnection` belongs to the worker that opened it. Only the contract of
+`TcpListener.accept` says so. On `fefd5975`, a worker that uses a captured one gets
+"send: the socket is closed", while the same send works before and after. With
+one item in the list the worker runs in place and the send succeeds. Expected:
+an error that says that the connection belongs to another worker, also for a
+list of one. The first test of `pg.cancel` ran the query in one worker and the
+cancel in another, and waited forever for a request that was never sent.
+
+```xsh
+let listener = net.listen("127.0.0.1", 0)?
+let client = net.connect("127.0.0.1", listener.port)?
+let server = listener.accept()?
+let told = [1, 2] |> par-map(jobs: 2) { |n| if let Err(e) = client.send(b"hi") { e.message } else { "sent" } } |> collect()
+print f"worker: {told[0]}"
+print f"main:   {client.send(b"hi") is Ok(_)}"
+```
+
+## 13. A list literal does not take an optional element type from `==` (inference, low)
+
+With `rows: List[Str?]`, `rows == ["a"]` is refused: "expected List[Str?], found
+List[Str]". `rows[0] == "a"` works, and so does a literal bound with its type.
+This is the list form of FB-26.
+
+```xsh
+let flat: List[Str?] = ["a"]
+print f"{flat == ["a"]}"
 ```
 
 ## Not deficiencies (verified working)
