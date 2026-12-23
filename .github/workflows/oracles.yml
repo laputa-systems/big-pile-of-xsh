@@ -1,0 +1,71 @@
+# Compares every lane with its pinned reference on both Linux architectures. The
+# comparisons take minutes and download the references, so they run only when a
+# reference, a comparison or the tool pin changes, or by hand.
+name: oracles
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/oracles.yml
+      - dev/oracle
+      - sources.lock.json
+      - "projects/*/reference.lock.json"
+      - "projects/*/reference/**"
+      - "projects/*/oracle/**"
+      - "projects/xgrpc/dev/oracle/**"
+
+permissions: {}
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.head_ref || github.run_id }}"
+  cancel-in-progress: true
+
+env:
+  XSH_MODULE_PATH: ""
+  XSH_PREPARED_CACHE: "off"
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+jobs:
+  oracle:
+    name: ${{ matrix.lane }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm]
+        lane: [xnats, xarrow, xgrpc, xpg, xwasm, xcrdt, xical, xgeo]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.5
+          cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
+          enable-cache: false
+      - name: Install the reference build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends bison cmake flex jq musl-tools ninja-build unzip
+          uv python install 3.14.11
+          # dev/oracle reads its pins with jaq, whose options these are too.
+          mkdir "$RUNNER_TEMP/bin"
+          ln -s "$(command -v jq)" "$RUNNER_TEMP/bin/jaq"
+          command -v python3.14 || ln -s "$(uv python find 3.14.11)" "$RUNNER_TEMP/bin/python3.14"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Compare with the reference
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          tools=$(dev/acquire)
+          PATH="$tools:$PATH" dev/oracle "$LANE"
