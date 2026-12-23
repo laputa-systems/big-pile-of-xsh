@@ -233,21 +233,20 @@ pure onsets_of(component: calendar.Component, first_year: Int, last_year: Int) -
   Ok([Onset(at:, from_offset:, to_offset:) for at in instants])
 }
 
-pure find_zone(source: calendar.Calendar, tzid: Str) -> Result[Int, ZoneError] {
-  var found = null
-  for index in range(source.components.len()) {
-    let component = source.components[index]
+## The index of the component that defines each TZID, or -1 for a TZID defined more
+## than once. Read them once to resolve many zones of one calendar.
+export pure definitions(source: calendar.Calendar) -> Result[Map[Int], ZoneError] {
+  var found: Map[Int] = {}
+  var index = -1
+  for component in source.components {
+    index += 1
     if component.depth == 1 and component.name.upper() == "VTIMEZONE" {
-      let name = content.decode_text(needed(component, "TZID")?.value) ?? ""
-      if name == tzid {
-        return Err(RepeatedZone(tzid)) when found != null
-        found = index
-      }
+      let tzid = content.decode_text(needed(component, "TZID")?.value) ?? ""
+      found[tzid] = if tzid in found { -1 } else { index }
     }
   }
 
-  return Ok(found) when found != null
-  Err(MissingZone(tzid))
+  Ok(found)
 }
 
 pure year_start(year: Int) -> Result[Int, ZoneError] {
@@ -266,11 +265,25 @@ pure year_start(year: Int) -> Result[Int, ZoneError] {
 ## Resolve the VTIMEZONE a TZID names for a window of UTC years.
 ## Before its first onset a zone uses that onset's TZOFFSETFROM.
 export pure resolve(source: calendar.Calendar, tzid: Str, first_year: Int, last_year: Int) -> Result[Zone, ZoneError] {
+  resolve_defined(source, definitions(source)?, tzid, first_year, last_year)
+}
+
+## `resolve` with the `definitions` of the calendar already read.
+export pure resolve_defined(
+  source: calendar.Calendar,
+  defined: Map[Int],
+  tzid: Str,
+  first_year: Int,
+  last_year: Int,
+) -> Result[Zone, ZoneError] {
   return Err(InvalidWindow) when first_year < 2 or last_year > 9997 or last_year < first_year
   return Err(InvalidWindow) when last_year - first_year >= MAX_WINDOW_YEARS
-  let index = find_zone(source, tzid)?
+  return Err(MissingZone(tzid)) when tzid not in defined
+  let index = defined[tzid]
+  return Err(RepeatedZone(tzid)) when index < 0
   var onsets: List[Onset] = []
-  for component in source.components[index + 1..] {
+  for position in range(index + 1, source.components.len()) {
+    let component = source.components[position]
     break when component.depth < 2
     let name = component.name.upper()
     return Err(InvalidZone) when component.depth != 2 or name not in ["STANDARD", "DAYLIGHT"]

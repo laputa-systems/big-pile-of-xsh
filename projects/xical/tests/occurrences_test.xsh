@@ -224,3 +224,13 @@ test expansion_is_bounded {
   let hasty = zone("N", "20240310T020000", "20240311T020000")
   assert refusal(hasty + event("u", "DTSTART;TZID=N:20240105T090000\r\n")) == "close-changes:N"
 }
+
+test a_calendar_with_many_zones_is_expanded {
+  let count = 300
+  let many = [zone(f"Z{index}", "20240310T020000", "20241103T020000") for index in range(count)]
+  let events = [event(f"{index}", f"DTSTART;TZID=Z{index}:20240105T090000\r\n") for index in range(count)]
+  assert refusal(many.join("") + events.join("")) == "300 occurrences"
+  let twice = zone("Z0", "20240310T020000", "20241103T020000")
+  assert refusal(many.join("") + twice + events[1]) == "1 occurrences"
+  assert refusal(many.join("") + twice + events[0]) == "repeated-zone:Z0"
+}

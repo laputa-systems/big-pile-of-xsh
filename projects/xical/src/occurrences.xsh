@@ -249,7 +249,13 @@ pure zone_years(plans: List[Plan]) -> Map[Years] {
 }
 
 # Join the zone's changes over consecutive resolved windows.
-pure clock_of(source: calendar.Calendar, tzid: Str, first: Int, last: Int) -> Result[Clock, OccurrenceError] {
+pure clock_of(
+  source: calendar.Calendar,
+  definitions: Map[Int],
+  tzid: Str,
+  first: Int,
+  last: Int,
+) -> Result[Clock, OccurrenceError] {
   return Err(ZoneSpan(tzid)) when first < 2 or last > 9997 or last - first >= MAX_ZONE_YEARS
   var limits = []
   var gaps = []
@@ -258,7 +264,7 @@ pure clock_of(source: calendar.Calendar, tzid: Str, first: Int, last: Int) -> Re
   var year = first
   while year <= last {
     let end = if year + zones.MAX_WINDOW_YEARS - 1 < last { year + zones.MAX_WINDOW_YEARS - 1 } else { last }
-    guard let zone = zones.resolve(source, tzid, year, end) else { |error|
+    guard let zone = zones.resolve_defined(source, definitions, tzid, year, end) else { |error|
       return Err(Zone(error))
     }
     offsets += [zone.rules.initial_offset] when offsets.is_empty()
@@ -421,9 +427,13 @@ pure clocks_of(source: calendar.Calendar, plans: List[Plan], to: Int) -> Result[
   let window_year = timezone.civil_day(floor_div(to, DAY)).year
   let spans = zone_years(plans)
   var clocks: Map[Clock] = {}
+  return Ok(clocks) when spans.is_empty()
+  guard let definitions = zones.definitions(source) else { |error|
+    return Err(Zone(error))
+  }
   for {key, value} in spans {
     let last = if window_year > value.last { window_year } else { value.last }
-    clocks[key] = clock_of(source, key, value.first - 1, last + MAX_DAYS / 365 + 1)?
+    clocks[key] = clock_of(source, definitions, key, value.first - 1, last + MAX_DAYS / 365 + 1)?
   }
 
   Ok(clocks)
