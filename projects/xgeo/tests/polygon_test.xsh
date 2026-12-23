@@ -132,3 +132,9 @@ test loop_over_the_antimeridian_must_stay_clear_of_longitude_zero {
   let around_zero = [geo.LatLng(lat: vertex.lat, lng: vertex.lng + 2.2) for vertex in SAN_FRANCISCO]
   assert count(polygon.Polygon(outer: PACIFIC, holes: [around_zero]), 1) == 48
 }
+
+test empty_holes_cost_nothing {
+  let holes: List[List[geo.LatLng]] = [[] for _ in range(100000)]
+  assert count(polygon.Polygon(outer: SAN_FRANCISCO, holes:), 9) == 1253
+  assert count(polygon.Polygon(outer: SAN_FRANCISCO, holes: holes + [HOLE]), 9) == 1214
+}
