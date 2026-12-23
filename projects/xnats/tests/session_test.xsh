@@ -1,6 +1,7 @@
 ##! The client that outlives its connection, against the XSH broker, and header
 ##! blocks. What nats.go does in the same place is compared in
 ##! oracle/session_test.go.
+use client
 use headers
 use session
 
@@ -124,6 +125,38 @@ test a_drain_keeps_what_has_come { |ctx|
   assert closed.ok
   assert closed.session.kept.is_empty()
   let _ = broker.handle.cancel()
+}
+
+# The server that never answers is this test, which only listens.
+test a_silent_server_ends_the_handshake {
+  let listener = net.listen("127.0.0.1", 0)?
+  let before = time.monotonic()?
+  assert client.handshake("127.0.0.1", listener.port, 300) is Err(_)
+  let took = (time.monotonic()? - before) / 1000000
+  assert took >= 300 and took < 2500, f"{took}"
+  let _ = listener.close()
+}
+
+test info_sets_the_limits {
+  let listener = net.listen("127.0.0.1", 0)?
+  let conn = net.connect("127.0.0.1", listener.port, timeout: 3 * 1s)?
+  let plain = client.Client(conn:, buf: b"", next_sid: 1, inbox_n: 1)
+  let told = client.informed(plain, "{\"headers\": true, \"max_payload\": 3}")?
+  assert told.headers and told.max_payload == 3
+  let _ = client.publish(told, "a", null, b"abc")?
+  match client.publish(told, "a", null, b"abcd") {
+    Ok(_) => test.fail("larger than the server takes")
+    Err(failure) => assert failure.message == "maximum payload exceeded"
+  }
+
+  let older = client.informed(told, "{}")?
+  assert ! older.headers and older.max_payload == 1048576
+  for bad in ["", "[]", "{\"max_payload\": \"3\"}", "{\"max_payload\": 1.5}"] {
+    assert client.informed(plain, bad) is Err(_), bad
+  }
+
+  let _ = conn.close()
+  let _ = listener.close()
 }
 
 # `TestHeaderCodec` compares 2,000 more with nats.go.

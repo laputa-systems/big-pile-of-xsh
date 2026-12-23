@@ -11,18 +11,38 @@ use frame
 ## Most bytes of messages that `ping` keeps while it waits for PONG.
 export const MAX_KEPT = 8388608
 
-## Client-side connection state: the socket, unread bytes, next sid, and whether
-## the server takes headers.
-export type Client = {conn: TcpConnection, buf: Bytes, next_sid: Int, inbox_n: Int, headers: Bool = false}
+## Largest message that a client reads, header block included. A server may be
+## told to allow more, although nats-server warns above this size.
+export const MAX_DELIVERY = 8388608
+
+## Client-side connection state: the socket, unread bytes, next sid, and from
+## INFO whether the server takes headers and the largest message it takes.
+export type Client = {
+  conn: TcpConnection,
+  buf: Bytes,
+  next_sid: Int,
+  inbox_n: Int,
+  headers: Bool = false,
+  max_payload: Int = frame.MAX_PAYLOAD,
+}
+
+# How long one read may take: five seconds, or what is left until the time `ends`
+# of the monotonic clock.
+proc patience(ends: Int?) -> Result[Duration, Error] {
+  return Ok(5s) when ends == null
+  let left = ends - time.monotonic()? / 1000000
+  fail "the server did not answer in time" when left <= 0
+  Ok(time.millis(left))
+}
 
 # Reads one complete frame, buffering partial input across recv calls.
 type ReadFrame = {frame: frame.Frame, buf: Bytes}
 
-proc read_frame(client: Client) -> Result[ReadFrame] {
+proc read_frame(client: Client, ends: Int?) -> Result[ReadFrame] {
   var buf = client.buf
   loop {
     # An incomplete frame has a bounded length, so `buf` has one too.
-    if let Ok(parsed) = frame.parse_frame(buf) {
+    if let Ok(parsed) = frame.parse_frame(buf, max_payload: MAX_DELIVERY) {
       guard parsed == null else {
         let fr = parsed
         return Ok({frame: fr, buf: buf[fr.consumed..]})
@@ -31,7 +51,7 @@ proc read_frame(client: Client) -> Result[ReadFrame] {
       fail "malformed frame from server"
     }
 
-    let chunk = client.conn.recv(65536, timeout: 5 * 1s)?
+    let chunk = client.conn.recv(65536, timeout: patience(ends)?)?
     if chunk.is_empty() { fail "connection closed by server" }
     buf = bytes.concat([buf, chunk])
   }
@@ -39,10 +59,10 @@ proc read_frame(client: Client) -> Result[ReadFrame] {
 
 # Reads frames until a message or a PONG. Answers PING, stops at -ERR, and passes
 # over the rest (+OK and INFO).
-proc read_event(client: Client) -> Result[ReadFrame, Error] {
+proc read_event(client: Client, ends: Int? = null) -> Result[ReadFrame, Error] {
   var buf = client.buf
   loop {
-    let got = read_frame({...client, buf: buf})?
+    let got = read_frame({...client, buf: buf}, ends)?
     buf = got.buf
     match got.frame.kind {
       "MSG" | "HMSG" | "PONG" => return Ok(got)
@@ -56,7 +76,7 @@ proc read_event(client: Client) -> Result[ReadFrame, Error] {
 # Reads one CRLF-terminated line (used for the initial INFO frame).
 type ReadLine = {line: Bytes, buf: Bytes}
 
-proc read_line(client: Client) -> Result[ReadLine] {
+proc read_line(client: Client, ends: Int?) -> Result[ReadLine] {
   var buf = client.buf
   loop {
     let idx = buf.find(b"\r\n")
@@ -66,43 +86,77 @@ proc read_line(client: Client) -> Result[ReadLine] {
     }
 
     if buf.len() > frame.MAX_HEADER + 1 { fail "line too long" }
-    let chunk = client.conn.recv(65536, timeout: 5 * 1s)?
+    let chunk = client.conn.recv(65536, timeout: patience(ends)?)?
     if chunk.is_empty() { fail "connection closed by server" }
     buf = bytes.concat([buf, chunk])
   }
 }
 
-## Connects to a NATS server, reads INFO, and sends CONNECT.
-export proc connect(host: Str, port: Int, timeout = 5s) [net, error] -> Result[Client, Error] {
-  let conn = net.connect(host, port, timeout: 5 * 1s)?
+## Takes over what an INFO says, given as the JSON after the word.
+export pure informed(client: Client, text: Str) -> Result[Client, Error] {
+  if let Ok(fields is Record) = json.decode(text) {
+    if let largest is Int = fields.get("max_payload") ?? frame.MAX_PAYLOAD {
+      return Ok({...client, headers: (fields.get("headers") ?? false) == true, max_payload: largest})
+    }
+  }
+
+  fail "malformed INFO"
+}
+
+# Reads INFO and sends CONNECT.
+proc greet(conn: TcpConnection, ends: Int?) -> Result[Client, Error] {
   let start: Client = Client(conn:, buf: b"", next_sid: 1, inbox_n: 1)
-  let info = read_line(start)?
+  let info = read_line(start, ends)?
   let text = info.line as Str
   if ! text.starts_with("INFO ") { fail "expected INFO" }
-  let offered = if let Ok(fields is Record) = json.decode(text.byte_slice(5, text.byte_len() - 5)) {
-    fields.get("headers") ?? false
-  } else {
-    fail "malformed INFO"
-  }
-  let headers = offered == true
+  let ready = informed({...start, buf: info.buf}, text.byte_slice(5, text.byte_len() - 5))?
   let _ = conn.send(
     bytes.from_text(
-      f"CONNECT {{\"verbose\":false,\"pedantic\":false,\"user\":\"\",\"pass\":\"\",\"name\":\"xnats\",\"lang\":\"xsh\",\"version\":\"0.1.0\",\"headers\":{headers},\"no_responders\":{headers}}}\r\n",
+      f"CONNECT {{\"verbose\":false,\"pedantic\":false,\"user\":\"\",\"pass\":\"\",\"name\":\"xnats\",\"lang\":\"xsh\",\"version\":\"0.1.0\",\"headers\":{ready.headers},\"no_responders\":{ready.headers}}}\r\n",
     ),
-    timeout:,
+    timeout: patience(ends)?,
   )?
-  Ok({...start, buf: info.buf, headers: headers})
+  Ok(ready)
+}
+
+## Connects to a NATS server, reads INFO, and sends CONNECT.
+export proc connect(host: Str, port: Int) [net, time, error] -> Result[Client, Error] {
+  greet(net.connect(host, port, timeout: 5s)?, null)
+}
+
+## Connects and waits for the first PONG. The connection may take `timeout_ms`
+## and everything after it as long again, as in nats.go.
+export proc handshake(host: Str, port: Int, timeout_ms: Int) [net, time, error] -> Result[Client, Error] {
+  let conn = net.connect(host, port, timeout: time.millis(timeout_ms))?
+  let ends = time.monotonic()? / 1000000 + timeout_ms
+  match greet(conn, ends) {
+    Ok(link) => match pong(link, ends) {
+      Ok(ready) => Ok(ready)
+      Err(failure) => {
+        let _ = conn.close()
+        Err(failure)
+      }
+    }
+    Err(failure) => {
+      let _ = conn.close()
+      Err(failure)
+    }
+  }
 }
 
 ## Sends PING and waits for PONG. Messages that arrive first are kept, in order,
 ## for `next_msg`.
-export proc ping(client: Client) [net, error] -> Result[Client, Error] {
-  let _ = client.conn.send(b"PING\r\n", timeout: 5 * 1s)?
+export proc ping(client: Client) [net, time, error] -> Result[Client, Error] {
+  pong(client, null)
+}
+
+proc pong(client: Client, ends: Int?) -> Result[Client, Error] {
+  let _ = client.conn.send(b"PING\r\n", timeout: patience(ends)?)?
   var kept = []
   var held = 0
   var buf = client.buf
   loop {
-    let got = read_event({...client, buf: buf})?
+    let got = read_event({...client, buf: buf}, ends:)?
     if got.frame.kind == "PONG" { return Ok({...client, buf: bytes.concat([@kept, got.buf])}) }
     let data = frame.encode_line(got.frame.tokens)
     kept += [data, got.frame.header, got.frame.payload, b"\r\n"]
@@ -127,13 +181,15 @@ export proc subscribe(client: Client, subject: Str, queue: Str?) [net, error] ->
   {client: {...client, next_sid: sid + 1}, sid: sid}
 }
 
-## Publishes one message; `reply_to` is null for a plain publish.
+## Publishes one message; `reply_to` is null for a plain publish. One that is
+## larger than the server takes is refused.
 export proc publish(
   client: Client,
   subject: Str,
   reply_to: Str?,
   payload: Bytes,
 ) [net, error] -> Result[Client, Error] {
+  fail "maximum payload exceeded" when payload.len() > client.max_payload
   let _ = client.conn.send(frame.encode_pub(subject, reply_to, payload), timeout: 5 * 1s)?
   Ok(client)
 }
@@ -142,7 +198,7 @@ export proc publish(
 type NextMsg = {client: Client, frame: frame.Frame}
 
 ## Waits for the next message. A PONG that nobody waited for is passed over.
-export proc next_msg(client: Client) [net, error] -> Result[NextMsg, Error] {
+export proc next_msg(client: Client) [net, time, error] -> Result[NextMsg, Error] {
   var buf = client.buf
   loop {
     let got = read_event({...client, buf: buf})?
@@ -154,7 +210,7 @@ export proc next_msg(client: Client) [net, error] -> Result[NextMsg, Error] {
 ## Request/reply: subscribes to a fresh _INBOX subject, publishes to the
 ## service subject with the inbox as reply-to, and waits for one reply. Fails when
 ## the server says that nobody listens there.
-export proc request(client: Client, subject: Str, payload: Bytes) [net, error] -> Result[NextMsg, Error] {
+export proc request(client: Client, subject: Str, payload: Bytes) [net, time, error] -> Result[NextMsg, Error] {
   let inbox = f"_INBOX.{client.inbox_n}"
   let sub = subscribe(client, inbox, null)
   let pub = publish(sub.client, subject, inbox, payload)?

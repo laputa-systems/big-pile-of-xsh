@@ -17,6 +17,7 @@ export const MAX_KEPT = 67108864
 # Bytes read ahead by calls that do not wait.
 const MAX_AHEAD = 1048576
 
+# For the connection, and again for all of the handshake.
 const CONNECT_TIMEOUT_MS = 2000
 const SEND_TIMEOUT_MS = 5000
 
@@ -69,7 +70,7 @@ proc now_ms() -> Result[Int, Error] {
 ## Connects for the first time. That fails at once when nobody answers.
 export proc open(host: Str, port: Int, rules: Rules) [net, env, time, error] -> Result[Session, Error] {
   if rules.wait_ms < 0 or rules.max_reconnects < 0 or rules.buffer < 0 { fail "a reconnect rule is negative" }
-  let link = client.ping(client.connect(host, port, timeout: time.millis(CONNECT_TIMEOUT_MS))?)?
+  let link = client.handshake(host, port, CONNECT_TIMEOUT_MS)?
   Ok(
     Session(
       host:,
@@ -131,18 +132,10 @@ pure renewal(session: Session) -> Bytes {
 }
 
 proc renew(session: Session) -> Result[client.Client, Error] {
-  let link = client.connect(session.host, session.port, timeout: time.millis(CONNECT_TIMEOUT_MS))?
-  match client.ping(link) {
-    Ok(ready) => {
-      if let Ok(_) = ready.conn.send(renewal(session), timeout: time.millis(SEND_TIMEOUT_MS)) { return Ok(ready) }
-      let _ = ready.conn.close()
-      fail "connection lost again"
-    }
-    Err(failure) => {
-      let _ = link.conn.close()
-      Err(failure)
-    }
-  }
+  let link = client.handshake(session.host, session.port, CONNECT_TIMEOUT_MS)?
+  if let Ok(_) = link.conn.send(renewal(session), timeout: time.millis(SEND_TIMEOUT_MS)) { return Ok(link) }
+  let _ = link.conn.close()
+  fail "connection lost again"
 }
 
 # Makes the next attempt to reconnect when it is due.
@@ -220,7 +213,7 @@ pure received(session: Session, message: frame.Frame) -> Session {
 proc read_frames(start: Session) -> Result[Session, Error] {
   var session = start
   loop {
-    guard let parsed = frame.parse_frame(session.link.buf) else { return lost(session) }
+    guard let parsed = frame.parse_frame(session.link.buf, max_payload: client.MAX_DELIVERY) else { return lost(session) }
     guard parsed != null else { return Ok(session) }
     session = {...session, link: {...session.link, buf: session.link.buf[parsed.consumed..]}}
     match parsed.kind {
@@ -233,6 +226,8 @@ proc read_frames(start: Session) -> Result[Session, Error] {
       }
       # After most of these the server closes, which the next read finds.
       "-ERR" => session = {...session, last_error: parsed.tokens[1..].join(" ")}
+      # What the server takes can change while it runs.
+      "INFO" => session = {...session, link: client.informed(session.link, parsed.tokens[1..].join("")) ?? session.link}
       else => {}
     }
   }
@@ -346,8 +341,8 @@ export proc publish(
 
   let header = headers.encode(fields)?
   fail "invalid subject" unless no_space(subject) and (reply_to == null or no_space(reply_to))
-  fail "maximum payload exceeded" when header.len() + payload.len() > frame.MAX_PAYLOAD
-  fail "headers not supported by server" when ! header.is_empty() and ! before.link.headers
+  fail "headers not supported by this server" when ! header.is_empty() and ! before.link.headers
+  fail "maximum payload exceeded" when header.len() + payload.len() > before.link.max_payload
   let session = look(before)?
   if session.status is .Closed { fail "connection closed" }
   let data = if header.is_empty() {

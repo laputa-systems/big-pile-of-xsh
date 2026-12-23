@@ -2,7 +2,7 @@
 use client
 
 ## Connects, pings, subscribes to `demo`, publishes, and reads one message.
-cli main demo(host: Str, port: Int) [net, error, io] -> Result[Int, Error] {
+cli main demo(host: Str, port: Int) [net, time, error, io] -> Result[Int, Error] {
   let c0 = client.connect(host, port)?
   let c1 = client.ping(c0)?
   print "PING ok"
