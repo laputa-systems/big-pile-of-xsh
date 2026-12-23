@@ -117,6 +117,7 @@ export type Frame = {
   else_pc: Int,
   end_pc: Int,
   height: Int,
+  params: List[decode.ValType],
   results: List[decode.ValType],
   skipped: Bool,
 }
@@ -708,10 +709,14 @@ pure drop_last(st: List[Int]) -> List[Int] {
   st[..st.len() - 1]
 }
 
-pure block_results(bt: decode.BlockType) -> List[decode.ValType] {
+const NOTHING = decode.FuncType(params: [], results: [])
+
+# The values a block takes and leaves.
+pure block_signature(m: decode.WasmModule, bt: decode.BlockType) -> decode.FuncType {
   match bt {
-    decode.Empty => []
-    decode.Val(t) => [t]
+    decode.Empty => NOTHING
+    decode.Val(t) => {params: [], results: [t]}
+    decode.Type(index) => m.types[index]
   }
 }
 
@@ -751,31 +756,40 @@ pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallRe
     match ins {
       decode.Unreachable => return halt(Unreachable, chunks, size, remaining, globals, tables, segments)
       decode.Nop => {}
-      decode.Block(bt) => frames = frames + [
-        {
-          kind: 0,
-          entry: pc,
-          else_pc: -1,
-          end_pc: ends[pc],
-          height: stack.len(),
-          results: block_results(bt),
-          skipped: false,
-        },
-      ]
-      decode.Loop(bt) => frames = frames + [
-        {
-          kind: 1,
-          entry: pc,
-          else_pc: -1,
-          end_pc: ends[pc],
-          height: stack.len(),
-          results: block_results(bt),
-          skipped: false,
-        },
-      ]
+      decode.Block(bt) => {
+        let signature = block_signature(inst.module, bt)
+        frames = frames + [
+          {
+            kind: 0,
+            entry: pc,
+            else_pc: -1,
+            end_pc: ends[pc],
+            height: stack.len() - signature.params.len(),
+            params: signature.params,
+            results: signature.results,
+            skipped: false,
+          },
+        ]
+      }
+      decode.Loop(bt) => {
+        let signature = block_signature(inst.module, bt)
+        frames = frames + [
+          {
+            kind: 1,
+            entry: pc,
+            else_pc: -1,
+            end_pc: ends[pc],
+            height: stack.len() - signature.params.len(),
+            params: signature.params,
+            results: signature.results,
+            skipped: false,
+          },
+        ]
+      }
       decode.If(bt) => {
         let popped = pop_val(stack)
         stack = popped.stack
+        let signature = block_signature(inst.module, bt)
         if popped.value == 0 {
           let target: Int = if elses[pc] >= 0 { elses[pc] + 1 } else { ends[pc] }
           frames = frames + [
@@ -784,8 +798,9 @@ pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallRe
               entry: pc,
               else_pc: elses[pc],
               end_pc: ends[pc],
-              height: stack.len(),
-              results: block_results(bt),
+              height: stack.len() - signature.params.len(),
+              params: signature.params,
+              results: signature.results,
               skipped: true,
             },
           ]
@@ -797,8 +812,9 @@ pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallRe
               entry: pc,
               else_pc: elses[pc],
               end_pc: ends[pc],
-              height: stack.len(),
-              results: block_results(bt),
+              height: stack.len() - signature.params.len(),
+              params: signature.params,
+              results: signature.results,
               skipped: false,
             },
           ]
@@ -1682,7 +1698,11 @@ pure execute(inst: Instance, entry: Int, args: List[Value], fuel: Int) -> CallRe
         let f: Frame = frames[depth]
         if f.kind == 1 {
           pc = f.entry - 1
-          stack = truncate_to(stack, f.height)
+          stack = if f.params.is_empty() {
+            truncate_to(stack, f.height)
+          } else {
+            keep_results(stack, f.height, f.params)
+          }
           frames = frames_up_to(frames, depth - 1)
         } else {
           pc = f.end_pc - 1

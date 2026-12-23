@@ -133,6 +133,7 @@ pure encode_block_type(bt: decode.BlockType) -> Result[Bytes, EncodeError] {
   match bt {
     decode.Empty => byte_vec([64])?
     decode.Val(v) => val_type_byte(v)
+    decode.Type(index) => leb_s(index)
   }
 }
 

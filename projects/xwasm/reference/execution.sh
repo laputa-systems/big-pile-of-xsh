@@ -28,6 +28,8 @@ wat2wasm reference/state.wat -o "$out/state.wasm"
 compare state 35
 wat2wasm reference/bulk.wat -o "$out/bulk.wasm"
 compare bulk 61
+wat2wasm reference/blocks.wat -o "$out/blocks.wasm"
+compare blocks 14
 for part in numeric memory float; do
     xsh reference/operations.xsh "$part" > "$out/$part.wat"
     wat2wasm "$out/$part.wat" -o "$out/$part.wasm"

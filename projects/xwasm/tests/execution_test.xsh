@@ -34,6 +34,8 @@ proc matches(root: Path, name: Str, count: Int) [fs, error] {
   }
 }
 
+test blocks_with_several_values_match_wabt { |ctx| matches(ctx.core_dir, "blocks", 14) }
+
 test bulk_operations_match_wabt { |ctx| matches(ctx.core_dir, "bulk", 61) }
 
 test float_operations_match_wabt { |ctx| matches(ctx.core_dir, "float", 2884) }
@@ -65,7 +67,7 @@ pure with_body(
 }
 
 test wabt_modules_encode_back_to_the_same_bytes { |ctx|
-  for name in ["calls", "numeric", "memory", "state", "bulk", "float"] {
+  for name in ["calls", "numeric", "memory", "state", "bulk", "blocks", "float"] {
     let raw = (ctx.core_dir / p"fixtures" / f"{name}.wasm").read_bytes()?
     if let Ok(m) = decode.decode(raw) {
       if let Ok(copy) = encode.encode(m) { assert copy == raw, name } else { test.fail(f"{name} did not encode") }

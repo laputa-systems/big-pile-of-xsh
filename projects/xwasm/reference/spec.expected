@@ -16,8 +16,7 @@ binary-leb128 6 assert_malformed unsupported: imports
 binary-leb128 30 module passed
 binary-leb128 1 module unsupported: 64-bit memories and tables
 binary-leb128 3 module unsupported: imports
-binary 97 assert_malformed passed
-binary 1 assert_malformed unsupported: block types given by a type index
+binary 98 assert_malformed passed
 binary 8 assert_malformed unsupported: imports
 binary 20 module passed
 binary0 2 assert_malformed passed
@@ -170,19 +169,17 @@ core-binary-leb128 2 assert_malformed unsupported: encodings that WABT accepts t
 core-binary-leb128 6 assert_malformed unsupported: imports
 core-binary-leb128 30 module passed
 core-binary-leb128 3 module unsupported: imports
-core-binary 99 assert_malformed passed
-core-binary 1 assert_malformed unsupported: block types given by a type index
+core-binary 100 assert_malformed passed
 core-binary 8 assert_malformed unsupported: encodings that WABT accepts too
 core-binary 8 assert_malformed unsupported: imports
 core-binary 20 module passed
-core-block 133 assert_invalid passed
-core-block 22 assert_invalid unsupported: block types given by a type index
+core-block 155 assert_invalid passed
 core-block 15 assert_malformed unsupported: text format
-core-block 52 assert_return unsupported: block types given by a type index
-core-block 1 module unsupported: block types given by a type index
+core-block 52 assert_return passed
+core-block 1 module passed
 core-br 20 assert_invalid passed
-core-br 76 assert_return unsupported: block types given by a type index
-core-br 1 module unsupported: block types given by a type index
+core-br 76 assert_return passed
+core-br 1 module passed
 core-br_if 29 assert_invalid passed
 core-br_if 88 assert_return passed
 core-br_if 1 module passed
@@ -268,9 +265,9 @@ core-f64_bitwise 1 module passed
 core-f64_cmp 6 assert_invalid passed
 core-f64_cmp 2400 assert_return passed
 core-f64_cmp 1 module passed
-core-fac 1 assert_exhaustion unsupported: block types given by a type index
-core-fac 6 assert_return unsupported: block types given by a type index
-core-fac 1 module unsupported: block types given by a type index
+core-fac 1 assert_exhaustion passed
+core-fac 6 assert_return passed
+core-fac 1 module passed
 core-float_exprs 10 action passed
 core-float_exprs 819 assert_return passed
 core-float_exprs 98 module passed
@@ -286,10 +283,8 @@ core-forward 4 assert_return passed
 core-forward 1 module passed
 core-func 49 assert_invalid passed
 core-func 23 assert_malformed unsupported: text format
-core-func 7 assert_return passed
-core-func 89 assert_return unsupported: block types given by a type index
-core-func 3 module passed
-core-func 1 module unsupported: block types given by a type index
+core-func 96 assert_return passed
+core-func 4 module passed
 core-func_ptrs 1 action unsupported: imports
 core-func_ptrs 6 assert_invalid passed
 core-func_ptrs 1 assert_invalid unsupported: imports
@@ -319,12 +314,11 @@ core-i64 2 assert_malformed unsupported: text format
 core-i64 374 assert_return passed
 core-i64 10 assert_trap passed
 core-i64 1 module passed
-core-if 60 assert_invalid passed
-core-if 32 assert_invalid unsupported: block types given by a type index
+core-if 92 assert_invalid passed
 core-if 24 assert_malformed unsupported: text format
-core-if 123 assert_return unsupported: block types given by a type index
-core-if 1 assert_trap unsupported: block types given by a type index
-core-if 1 module unsupported: block types given by a type index
+core-if 123 assert_return passed
+core-if 1 assert_trap passed
+core-if 1 module passed
 core-imports 3 assert_invalid unsupported: imports
 core-imports 1 assert_invalid unsupported: multiple memories
 core-imports 16 assert_malformed unsupported: text format
@@ -370,11 +364,10 @@ core-local_set 1 module passed
 core-local_tee 41 assert_invalid passed
 core-local_tee 55 assert_return passed
 core-local_tee 1 module passed
-core-loop 15 assert_invalid passed
-core-loop 12 assert_invalid unsupported: block types given by a type index
+core-loop 27 assert_invalid passed
 core-loop 15 assert_malformed unsupported: text format
-core-loop 77 assert_return unsupported: block types given by a type index
-core-loop 1 module unsupported: block types given by a type index
+core-loop 77 assert_return passed
+core-loop 1 module passed
 core-memory 16 assert_invalid passed
 core-memory 1 assert_invalid unsupported: imports
 core-memory 1 assert_invalid unsupported: multiple memories
@@ -553,28 +546,24 @@ total 171 action passed
 total 64 action unsupported: 64-bit memories and tables
 total 54 action unsupported: imports
 total 4 action unsupported: reference types
-total 14 assert_exhaustion passed
+total 15 assert_exhaustion passed
 total 2 assert_exhaustion unsupported: 64-bit memories and tables
-total 1 assert_exhaustion unsupported: block types given by a type index
-total 1657 assert_invalid passed
+total 1723 assert_invalid passed
 total 278 assert_invalid unsupported: 64-bit memories and tables
-total 66 assert_invalid unsupported: block types given by a type index
 total 6 assert_invalid unsupported: constant expressions other than one const
 total 34 assert_invalid unsupported: imports
 total 2 assert_invalid unsupported: multiple memories
 total 8 assert_invalid unsupported: reference instructions
 total 70 assert_invalid unsupported: reference types
 total 6 assert_invalid unsupported: text format
-total 489 assert_malformed passed
+total 491 assert_malformed passed
 total 1 assert_malformed unsupported: 64-bit memories and tables
-total 2 assert_malformed unsupported: block types given by a type index
 total 10 assert_malformed unsupported: encodings that WABT accepts too
 total 382 assert_malformed unsupported: imports
 total 2 assert_malformed unsupported: multiple memories
 total 675 assert_malformed unsupported: text format
-total 28754 assert_return passed
+total 29177 assert_return passed
 total 1237 assert_return unsupported: 64-bit memories and tables
-total 423 assert_return unsupported: block types given by a type index
 total 22 assert_return unsupported: calls longer than 400,000 instructions
 total 8 assert_return unsupported: calls nested more than 64 deep
 total 983 assert_return unsupported: imports
@@ -582,9 +571,8 @@ total 4 assert_return unsupported: reference instructions
 total 622 assert_return unsupported: reference types
 total 15 assert_return unsupported: results that depend on a module with imports
 total 36 assert_return unsupported: vector types
-total 2504 assert_trap passed
+total 2505 assert_trap passed
 total 259 assert_trap unsupported: 64-bit memories and tables
-total 1 assert_trap unsupported: block types given by a type index
 total 1770 assert_trap unsupported: imports
 total 4 assert_trap unsupported: reference instructions
 total 54 assert_trap unsupported: reference types
@@ -593,9 +581,8 @@ total 4 assert_trap unsupported: vector types
 total 19 assert_uninstantiable passed
 total 15 assert_uninstantiable unsupported: imports
 total 206 assert_unlinkable unsupported: imports
-total 1187 module passed
+total 1193 module passed
 total 135 module unsupported: 64-bit memories and tables
-total 6 module unsupported: block types given by a type index
 total 245 module unsupported: imports
 total 1 module unsupported: memories above 1024 pages
 total 5 module unsupported: multiple memories

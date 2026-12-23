@@ -20,7 +20,7 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Section order / duplicate / unknown-section rejection | yes | done | `decode_out_of_order`, `decode_duplicate_section`, `decode_unknown_section` |
 | Encoder: decode→encode byte round-trip | yes | done | `tests/encode_test.xsh` (5 round-trips + empty-module decode) |
 | Inspector CLI (`src/main.xsh`) | yes | done | run on all 5 fixtures: `valid` |
-| Cross-check vs WABT / wasm-tools | yes | partial | 68 WAT cases, 195 raw modules, 57 feature cases and the memory maximum cases below. wasm-tools remains open. |
+| Cross-check vs WABT / wasm-tools | yes | partial | 68 WAT cases, 206 raw modules, 57 feature cases and the memory maximum cases below. wasm-tools remains open. |
 
 ## L2 — validation
 
@@ -61,16 +61,16 @@ See [choose.wat](reference/choose.wat).
 
 ### Malformed modules
 
-[malformed.txt](reference/malformed.txt) holds 195 modules as bytes, for errors
+[malformed.txt](reference/malformed.txt) holds 206 modules as bytes, for errors
 that WAT cannot express. `reference/malformed.sh`, which `dev/oracle xwasm` runs,
 writes each one to a file and gives that file to WABT's `wasm-validate` and to
 xwasm. `tests/malformed_test.xsh` checks the same rows without WABT.
 
 | Verdict | Rows | Meaning |
 |---|---:|---|
-| valid | 56 | Both accept |
-| invalid | 126 | Both reject |
-| refused | 13 | WABT accepts, xwasm rejects |
+| valid | 61 | Both accept |
+| invalid | 133 | Both reject |
+| refused | 12 | WABT accepts, xwasm rejects |
 
 The rows cover LEB128 lengths and ranges up to 2^63 - 1 for sizes, counts,
 offsets, limits, indices and constants; value types; export names that are not
@@ -85,7 +85,6 @@ xwasm refuses these on purpose:
 - `v128`, `funcref` and `externref`
 - a value type written in more than one byte. The specification defines one
   byte; WABT reads a signed LEB128 number.
-- a block type that is a type index
 - tables and segments of `externref`, and tables with 64-bit indices
 - integer arithmetic in a constant expression
 - more than 1,000,000 locals in all functions together. A body of seven bytes can
@@ -94,8 +93,8 @@ xwasm refuses these on purpose:
 ### Named features
 
 [features.txt](reference/features.txt) holds 57 modules. WABT accepts 40 of them with
-all features enabled. xwasm refuses 37 of these and names the feature; it accepts the
-other three, whose features it now supports. WABT rejects the remaining 17, which
+all features enabled. xwasm refuses 33 of these and names the feature; it accepts the
+other seven, whose features it now supports. WABT rejects the remaining 17, which
 resemble an unsupported feature, and xwasm names none.
 `reference/features.sh`, which `dev/oracle xwasm` runs, compares both and checks the
 last line of `src/main.xsh` for three modules; `tests/malformed_test.xsh` checks
@@ -165,16 +164,16 @@ these exact binaries. These are the two official corpus cases compared.
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
 | i32/i64 arithmetic, wrapping, signed/unsigned div/rem traps | yes | partial | Every operation the interpreter supports matches WABT on 14 operand pairs, or 9 values for the unary ones (`numeric` in [execution cases](#execution-cases)). `reference/integers.wat` and `reference/words.wat` hold older boundary cases. |
-| Control flow: block/loop/br/br_if/br_table/if/else/end/return | yes | done | `sum_to_*` (loop + br_if break), `spin_fuel_exhausted`, plus execution regressions `if_else_result_false_adds_else_arm`, `if_else_result_true_adds_then_arm`, `nested_if_else_matches_arms`, `br_to_function_label_zero_frames`, `br_if_to_function_label_zero_frames`, `br_to_function_label_from_block`, `br_result_takes_stack_top`, `br_if_result_takes_stack_top`, `loop_backedge_keeps_zero_values` |
+| Control flow: block/loop/br/br_if/br_table/if/else/end/return | yes | done | `sum_to_*` (loop + br_if break), `spin_fuel_exhausted`, plus execution regressions `if_else_result_false_adds_else_arm`, `if_else_result_true_adds_then_arm`, `nested_if_else_matches_arms`, `br_to_function_label_zero_frames`, `br_if_to_function_label_zero_frames`, `br_to_function_label_from_block`, `br_result_takes_stack_top`, `br_if_result_takes_stack_top`, `loop_backedge_keeps_zero_values`. Blocks with operands or several results, given by a type index: 14 results in [blocks.wat](reference/blocks.wat). |
 | Memory load/store (i32/i64/f32/f64, sub-byte widths, offset) | yes | done | All 14 loads and 9 stores match WABT at 14 addresses each: aligned, across words and chunks, the last address that fits, one past it, and sums above 2^32, which trap instead of wrapping. `memory` in [execution cases](#execution-cases). |
 | Calls (nested, depth-capped) | yes | done | `reference/calls.wat`: recursion, mutual recursion, argument order, memory shared both ways between caller and callee, writes kept after a trap. The depth cap of 64 callers is lower than WABT's, so only unbounded recursion is compared. |
 | Globals, funcref tables, `call_indirect`, segments, start, `memory.grow` | yes | done | 35 results in [state.wat](reference/state.wat): type mismatch, empty slot and out-of-range index traps, overlapping segments, a write kept after a trap, growth to and past the maximum. Growth stops at 1024 pages. A segment out of bounds or a trap in the start function makes `instantiate` fail: `a_trap_while_starting_is_reported`. |
-| Traps: unreachable, div-by-zero, overflow, memory bounds, call depth, fuel exhaustion, bad export, bad arguments | yes | done | 416 of the 4,211 WABT cases trap and the class matches. Fuel, bad exports and bad arguments have no WABT counterpart: `fuel_is_shared_with_callees`, `bad_export`, `arguments_must_match_the_function_type` |
+| Traps: unreachable, div-by-zero, overflow, memory bounds, call depth, fuel exhaustion, bad export, bad arguments | yes | done | 416 of the 4,225 WABT cases trap and the class matches. Fuel, bad exports and bad arguments have no WABT counterpart: `fuel_is_shared_with_callees`, `bad_export`, `arguments_must_match_the_function_type` |
 | Bulk memory and table instructions: `memory.init/copy/fill`, `data.drop`, `table.init/copy`, `elem.drop` | yes | done | 61 results in [bulk.wat](reference/bulk.wat): overlapping copies in both directions, chunk edges, zero lengths at and past the end, dropped, active and declarative segments, null slots, and no write before a trap. `table.get/set/grow/size/fill` are excluded with the reference types. |
 | Saturating float-to-integer conversions | yes | done | All eight on 52 single or 58 double patterns: `float` in [execution cases](#execution-cases) |
 | Fuel (instruction) budget | yes | done | One budget for a call and everything it calls: `fuel_is_shared_with_callees`, `spin_fuel_exhausted`. A bulk instruction also costs one unit for every eight bytes or for every table slot, so fuel still bounds the work: `bulk_instructions_spend_fuel_by_size` |
 | Float arithmetic, comparisons, rounding and conversions (f32, f64) | yes | done | 2,444 results in `float`, [execution cases](#execution-cases), plus every float command of the [official scripts](#official-scripts) that needs no other missing feature. A computed NaN is always the positive canonical one, which the specification allows for `nan:canonical` and `nan:arithmetic`; `abs`, `neg`, `copysign`, loads, stores and reinterpretations keep the bits of a NaN. |
-| Imports, SIMD, GC, reference types, typed function references, tail calls, exception handling, threads, multi-memory, 64-bit memories, table initializers, multi-value blocks | no | excluded | The decoder or validator rejects them. `decode.unsupported` and `validate.unsupported` name the feature, and give null for a defect. See [named features](#named-features). |
+| Imports, SIMD, GC, reference types, typed function references, tail calls, exception handling, threads, multi-memory, 64-bit memories, table initializers | no | excluded | The decoder or validator rejects them. `decode.unsupported` and `validate.unsupported` name the feature, and give null for a defect. See [named features](#named-features). |
 
 ## Execution cases
 
@@ -189,6 +188,7 @@ the class is compared. The WABT output is stored as `fixtures/*.expected`, so
 |---|---|---:|---:|
 | `calls` | [calls.wat](reference/calls.wat) | 30 | 4 |
 | `state` | [state.wat](reference/state.wat) | 35 | 8 |
+| `blocks` | [blocks.wat](reference/blocks.wat) | 14 | 0 |
 | `bulk` | [bulk.wat](reference/bulk.wat) | 61 | 27 |
 | `numeric` | [operations.xsh](reference/operations.xsh) | 842 | 18 |
 | `memory` | [operations.xsh](reference/operations.xsh) | 359 | 161 |
@@ -245,16 +245,16 @@ allows; the table counts them as unsupported.
 | Command | Passed | Unsupported |
 |---|---:|---:|
 | `register` | 0 | 27 |
-| `assert_exhaustion` | 14 | 3 |
-| `assert_malformed` | 489 | 1072 |
-| `module` | 1187 | 427 |
-| `assert_return` | 28754 | 3350 |
-| `assert_trap` | 2504 | 2094 |
+| `assert_exhaustion` | 15 | 2 |
+| `assert_malformed` | 491 | 1070 |
+| `module` | 1193 | 421 |
+| `assert_return` | 29177 | 2927 |
+| `assert_trap` | 2505 | 2093 |
 | `assert_uninstantiable` | 19 | 15 |
 | `assert_unlinkable` | 0 | 206 |
-| `assert_invalid` | 1657 | 470 |
+| `assert_invalid` | 1723 | 404 |
 | `action` | 171 | 122 |
-| total | 34795 | 7786 |
+| total | 35294 | 7287 |
 
 | Reason | Commands |
 |---|---:|
@@ -262,7 +262,6 @@ allows; the table counts them as unsupported.
 | 64-bit memories and tables | 1976 |
 | reference types | 776 |
 | text format | 681 |
-| block types given by a type index | 499 |
 | vector types | 41 |
 | reference instructions | 22 |
 | calls longer than 400,000 instructions | 22 |
@@ -363,13 +362,13 @@ into a chunk copies that chunk, because the instance still holds the old one.
 Reproduce a row with `fixtures/memory_work.sh PAGES COUNT STRIDE OUT.wasm` and
 `fixtures/memory_work.xsh OUT.wasm`; the old interpreter is at `a1a50fe`.
 
-Bulk memory, more tables per call and float instructions enlarge the interpreter's
-loop. The integer path did not get slower. XSH `6a1d52c9`, 1 page, stride 8:
+Bulk memory, float instructions and block operands enlarge the interpreter's loop.
+The integer path did not get slower. XSH `6a1d52c9`, 1 page, stride 8:
 
 | Version | COUNT 0 (M) | COUNT 400 (M) | Difference (M) |
 |---|---:|---:|---:|
 | `e88bf8d` | 1,180 | 2,836 | 1,656 |
-| with bulk memory and floats | 1,468 | 3,114 | 1,645 |
+| with bulk memory, floats and block operands | 1,493 | 3,143 | 1,649 |
 
 A run without work costs more because the sources that XSH checks first are longer.
 

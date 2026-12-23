@@ -75,17 +75,17 @@ executed by any test — only controlled fixtures and synthetic instructions.
 ## Status
 
 All 177 one-byte opcodes and the 15 bulk and saturating instructions execute.
-4,211 results of multi-function calls, loops, globals, tables, segments, a start
+4,225 results of multi-function calls, loops, multi-value blocks, globals, tables, segments, a start
 function, integer, float, memory and bulk operations and traps match the pinned WABT
 interpreter. Store cost does not depend on memory size.
 
 Of 42,581 commands in the official core scripts without SIMD and the memory64
-scripts, 34,795 pass, 7,786 are unsupported, and none fails. Most of
+scripts, 35,294 pass, 7,287 are unsupported, and none fails. Most of
 the unsupported ones need imports or 64-bit memories and tables. `PARITY.md` has
 the counts by reason.
 
 The two official memory-limit fixtures match the pinned WABT validator. So do
-the verdicts on 195 raw modules, except for 13 that WABT
+the verdicts on 206 raw modules, except for 12 that WABT
 accepts and xwasm refuses on purpose (`PARITY.md`).
 Pinned WABT also agrees on store, local and alignment validation and both i64
 select outcomes. Structured block/loop/if/else typing, branch/return label

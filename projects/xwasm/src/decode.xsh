@@ -27,12 +27,10 @@ export enum DecodeError {
     BadFuncIndex(Int),
     BadLocalIndex(Int),
     BadMemoryIndex(Int),
-    BadBlockTypeIndex(Int),
     BadTableType(Int),
     BadTableLimits(Int),
     BadElementKind(Int),
     BadDataSegment(Int),
-    BlockTypeIndex(Int),
     MemoryIndexed(Int),
     BadMutability(Int),
     BadSegment(Int),
@@ -75,8 +73,9 @@ export type Export = {name: Str, kind: ExportKind, index: Int}
 ## Memory limits: flags byte plus minimum (and maximum when flags & 1).
 export type Memory = {flags: Int, min: Int, max: Int}
 
-## Block type: empty, or a single value type.
-export enum BlockType { Empty, Val(ValType) }
+## Block type: empty, a single value type, or the index of a function type that also
+## gives the values a block takes from the stack.
+export enum BlockType { Empty, Val(ValType), Type(Int) }
 
 ## Memory access immediate: alignment exponent and byte offset.
 export type MemArg = {align: Int, offset: Int}
@@ -747,7 +746,7 @@ pure decode_memarg(data: Bytes, pos: Int) -> Result[MemArgRead, DecodeError] {
 }
 
 # A block type is 0x40, a value type, or a type index written as a nonnegative
-# s33. Only the first two are supported.
+# s33. The validator checks the index.
 pure block_type(data: Bytes, pos: Int) -> Result[BlockTypeRead, DecodeError] {
   let b = byte_at(data, pos)?
   if b == 64 {
@@ -757,7 +756,7 @@ pure block_type(data: Bytes, pos: Int) -> Result[BlockTypeRead, DecodeError] {
     Ok({bt: Val(v.vt), next: v.next})
   } else if b < 64 or b >= 128 {
     let index = read_s33(data, pos)?
-    if index.value < 0 { Err(BadBlockType(b)) } else { Err(BadBlockTypeIndex(index.value)) }
+    if index.value < 0 { Err(BadBlockType(b)) } else { Ok({bt: Type(index.value), next: index.next}) }
   } else {
     Err(BadBlockType(b))
   }
@@ -1304,12 +1303,8 @@ pure section_rank(id: Int) -> Int {
 
 # An instruction decoder does not know the module. An index it refused belongs to
 # an unsupported feature when the module defines what it names, and is an error otherwise.
-pure in_module(e: DecodeError, types: Int, memories: Int) -> DecodeError {
-  match e {
-    BadBlockTypeIndex(index) => if index < types { BlockTypeIndex(index) } else { e }
-    BadMemoryIndex(index) => if index < memories { MemoryIndexed(index) } else { e }
-    else => e
-  }
+pure in_module(e: DecodeError, memories: Int) -> DecodeError {
+  if let BadMemoryIndex(index) = e { if index < memories { MemoryIndexed(index) } else { e } } else { e }
 }
 
 ## Decodes a complete module from `data`.
@@ -1384,7 +1379,7 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
     } else if sid == 10 {
       match decode_bodies(data, start, end) {
         Ok(read) => bodies = read
-        Err(e) => return Err(in_module(e, types.len(), memories.len()))
+        Err(e) => return Err(in_module(e, memories.len()))
       }
     } else if sid == 11 {
       segments = decode_data(data, start, end)?
@@ -1485,7 +1480,6 @@ export pure unsupported(e: DecodeError) -> Str? {
       }
     }
     MemoryIndexed(_) => "multiple memories"
-    BlockTypeIndex(_) => "block types given by a type index"
     BadValType(byte) => type_feature(byte)
     BadBlockType(byte) => type_feature(byte)
     BadTableType(byte) => {
