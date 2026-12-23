@@ -202,8 +202,22 @@ func TestFlushOfALostMessage(t *testing.T) {
 			}
 			conn.Close()
 			second, reader := s.accept(t)
-			fmt.Fprint(second, "PONG\r\nPONG\r\n")
-			done <- readUntil(t, reader, "kept")
+			var lines []string
+			for {
+				line, err := reader.ReadString('\n')
+				if err != nil {
+					break
+				}
+				if line == "PING\r\n" {
+					fmt.Fprint(second, "PONG\r\n")
+					continue
+				}
+				lines = append(lines, line)
+				if line == "kept\r\n" {
+					break
+				}
+			}
+			done <- lines
 		}()
 		all := answers(t, c, "pub a lost", "flush 3000", "pub a kept", "next 500")
 		return append(all, <-done...)
@@ -248,4 +262,49 @@ func TestEndBehindUnread(t *testing.T) {
 		all = append(all, answers(t, c, "pub a one", "pub a two", "next 1000", "next 1000")...)
 		return append(all, <-done...)
 	})
+}
+
+// Waiting for something else keeps every message, in order, and the work for
+// each does not grow with their number.
+func TestManyKept(t *testing.T) {
+	port := startReference(t, "")
+	c := openXsh(t, port, 100, 5, 1000)
+	answers(t, c, "sub a", "flush 2000")
+	other, err := nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	index := 0
+	round := func(count int) time.Duration {
+		t.Helper()
+		for i := range count {
+			other.Publish("a", fmt.Appendf(nil, "%d", index+i))
+		}
+		if err := other.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if got := c.do(t, "flush 30000"); got != "ok" {
+			t.Fatal(got)
+		}
+		if got := c.do(t, "status"); !strings.HasSuffix(got, fmt.Sprintf(" kept=%d", count)) {
+			t.Fatal(got)
+		}
+		for range count {
+			if got, want := c.do(t, "next 0"), fmt.Sprintf("MSG 1 a - - %x", fmt.Sprint(index)); got != want {
+				t.Fatalf("%q, want %q", got, want)
+			}
+			index++
+		}
+		if got := c.do(t, "next 0"); got != "none" {
+			t.Fatal(got)
+		}
+		return time.Since(start)
+	}
+	few, many := round(1000), round(16000)
+	t.Logf("1,000 messages in %v, 16,000 in %v", few, many)
+	if many > 40*few {
+		t.Errorf("16 times the messages took %.0f times as long", many.Seconds()/few.Seconds())
+	}
 }

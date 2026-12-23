@@ -12,6 +12,7 @@ use frame
 use headers
 
 ## Most bytes of messages kept for later while a call waits for something else.
+## The line that each came with counts as well.
 export const MAX_KEPT = 67108864
 
 # Most bytes read ahead by one call that does not wait, and most that such calls
@@ -19,6 +20,11 @@ export const MAX_KEPT = 67108864
 const MAX_AHEAD = 1048576
 
 # For the connection, and again for all of the handshake.
+# `kept` collects small messages in its last block up to the first size, and
+# joins blocks up to the second.
+const SMALL_BLOCK = 16384
+const LARGE_BLOCK = 4194304
+
 const CONNECT_TIMEOUT_MS = 2000
 const SEND_TIMEOUT_MS = 5000
 
@@ -36,7 +42,9 @@ export type Message = {sid: Int, subject: Str, reply_to: Str?, header: Bytes, pa
 export enum Phase { Connected, Reconnecting, Draining, Closed }
 
 ## One session. `reconnects` counts successful ones and `attempts` the failures
-## since then. `dropped` counts messages that did not fit in `kept`, and `pings`
+## since then. `kept` holds the frames of `kept_count` messages in order, joined
+## to a few blocks, because a change to a record costs time for every item of its
+## lists. `dropped` counts messages that did not fit in `kept`, and `pings`
 ## those that this connection has not answered. `breaks` counts the times that
 ## something already sent may have been lost. A request waits for `answer` on
 ## the subject `awaited`. `last_error` is the last -ERR of the server.
@@ -48,7 +56,8 @@ export type Session = {
   link: client.Client,
   subs: List[Subscription],
   next_sid: Int,
-  kept: List[Message],
+  kept: List[Bytes],
+  kept_count: Int,
   kept_bytes: Int,
   dropped: Int,
   pending: List[Bytes],
@@ -84,6 +93,7 @@ export proc open(host: Str, port: Int, rules: Rules) [net, env, time, error] -> 
       subs: [],
       next_sid: 1,
       kept: [],
+      kept_count: 0,
       kept_bytes: 0,
       dropped: 0,
       pending: [],
@@ -163,11 +173,40 @@ proc revive(session: Session) -> Result[Session, Error] {
   Ok({...session, attempts: attempts, retry_at: now_ms()? + session.rules.wait_ms})
 }
 
+pure message_of(message: frame.Frame) -> Message {
+  let plain = if message.kind == "HMSG" { 5 } else { 4 }
+  Message(
+    sid: message.tokens[2].parse_int_decimal() ?? 0,
+    subject: message.tokens[1],
+    reply_to: if message.tokens.len() > plain {
+      message.tokens[3]
+    } else {
+      null
+    },
+    header: message.header,
+    payload: message.payload,
+  )
+}
+
+# Appends one frame. A full last block is joined with those before it that are
+# not much larger, so sizes at least halve from one block to the next.
+pure keep(kept: List[Bytes], raw: Bytes) -> List[Bytes] {
+  return [raw] when kept.is_empty()
+  var count = kept.len() - 1
+  var last = kept[count]
+  return kept[..count] + [bytes.concat([last, raw])] when last.len() + raw.len() <= SMALL_BLOCK
+  while count > 0 and kept[count - 1].len() < 2 * last.len() and kept[count - 1].len() + last.len() <= LARGE_BLOCK {
+    last = bytes.concat([kept[count - 1], last])
+    count -= 1
+  }
+
+  kept[..count] + [last, raw]
+}
+
 # Counts one message for its subscription. Messages for a subscription that
 # ended are dropped.
-pure received(session: Session, message: frame.Frame) -> Session {
+pure received(session: Session, message: frame.Frame, raw: Bytes) -> Session {
   let sid = message.tokens[2].parse_int_decimal() ?? 0
-  let plain = if message.kind == "HMSG" { 5 } else { 4 }
   var known = false
   let subs: List[Subscription] = collect {
     for sub in session.subs {
@@ -182,26 +221,20 @@ pure received(session: Session, message: frame.Frame) -> Session {
     }
   }
   return session unless known
-  let got = Message(
-    sid:,
-    subject: message.tokens[1],
-    reply_to: if message.tokens.len() > plain {
-      message.tokens[3]
-    } else {
-      null
-    },
-    header: message.header,
-    payload: message.payload,
-  )
   if sid == session.inbox_sid {
     # Anything else for the inbox answers a request that has ended.
-    return session unless got.subject == session.awaited
-    return {...session, awaited: "", answer: got}
+    return session unless message.tokens[1] == session.awaited
+    return {...session, awaited: "", answer: message_of(message)}
   }
 
-  let size = got.header.len() + got.payload.len()
-  return {...session, subs: subs, dropped: session.dropped + 1} when session.kept_bytes + size > MAX_KEPT
-  {...session, subs: subs, kept: session.kept + [got], kept_bytes: session.kept_bytes + size}
+  return {...session, subs: subs, dropped: session.dropped + 1} when session.kept_bytes + raw.len() > MAX_KEPT
+  {
+    ...session,
+    subs: subs,
+    kept: keep(session.kept, raw),
+    kept_count: session.kept_count + 1,
+    kept_bytes: session.kept_bytes + raw.len(),
+  }
 }
 
 # Handles every complete frame that was read.
@@ -212,9 +245,10 @@ proc read_frames(start: Session) -> Result[Session, Error] {
       return lost(session)
     }
     guard parsed != null else { return Ok(session) }
+    let raw = session.link.buf[..parsed.consumed]
     session = {...session, link: {...session.link, buf: session.link.buf[parsed.consumed..]}}
     match parsed.kind {
-      "MSG" | "HMSG" => session = received(session, parsed)
+      "MSG" | "HMSG" => session = received(session, parsed, raw)
       "PONG" => session = {...session, pings: if session.pings > 0 { session.pings - 1 } else { 0 }}
       "PING" => {
         if session.link.conn.send(b"PONG\r\n", timeout: time.millis(SEND_TIMEOUT_MS)) is Err(_) {
@@ -385,17 +419,25 @@ export proc publish(
 ## the session is closed.
 export type Next = {session: Session, message: Message?}
 
-proc take(session: Session, index: Int) -> Next {
-  let message = session.kept[index]
-  let size = message.header.len() + message.payload.len()
-  {
-    session: {
-      ...session,
-      kept: session.kept[..index] + session.kept[index + 1..],
-      kept_bytes: session.kept_bytes - size,
-    },
-    message: message,
+# Takes the first message that was kept.
+proc take(session: Session) -> Result[Next, Error] {
+  let first = session.kept[0]
+  guard let parsed = frame.parse_frame(first, max_payload: client.MAX_DELIVERY) else {
+    fail "a kept message is damaged"
   }
+  guard parsed != null else { fail "a kept message is cut" }
+  let left: List[Bytes] = if parsed.consumed < first.len() { [first[parsed.consumed..]] } else { [] }
+  Ok(
+    {
+      session: {
+        ...session,
+        kept: left + session.kept[1..],
+        kept_count: session.kept_count - 1,
+        kept_bytes: session.kept_bytes - parsed.consumed,
+      },
+      message: message_of(parsed),
+    },
+  )
 }
 
 ## Waits for the next message of any subscription, reconnecting if need be.
@@ -403,7 +445,7 @@ export proc next_message(before: Session, timeout_ms: Int) [net, time, error] ->
   let deadline = now_ms()? + timeout_ms
   var session = before
   loop {
-    guard session.kept.is_empty() else { return Ok(take(session, 0)) }
+    guard session.kept.is_empty() else { return take(session) }
     let left = deadline - now_ms()?
     return Ok({session: session, message: null}) when left < 0 or session.status is .Closed
     session = turn(session, left)?

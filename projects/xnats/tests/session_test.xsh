@@ -190,6 +190,19 @@ test a_publish_finds_the_end_behind_unread_messages { |ctx|
   let _ = broker.handle.cancel()
 }
 
+test what_is_kept_has_a_limit { |ctx|
+  let broker = start(ctx.core_dir, 0)?
+  let one = b"MSG a 1 1\r\nx\r\n"
+  let scene = played(session.subscribe(connected(broker.port, session.Rules())?, "a")?, bytes.concat([one, one]))?
+  let full = {...scene.session, kept_bytes: session.MAX_KEPT - one.len()}
+  let looked = session.publish(session.publish({...scene.session, kept_bytes: 0}, "b", b"")?, "b", b"")?
+  assert looked.kept_count == 2 and looked.kept_bytes == 2 * one.len() and looked.dropped == 0
+  let _ = scene.server.send(bytes.concat([one, one]), timeout: 3 * 1s)?
+  let waited = session.flush(full, 100)?.session
+  assert waited.kept_count == 1 and waited.kept_bytes == session.MAX_KEPT and waited.dropped == 1
+  let _ = broker.handle.cancel()
+}
+
 test a_drain_may_be_asked_for_again { |ctx|
   let broker = start(ctx.core_dir, 0)?
   let scene = played(session.subscribe(connected(broker.port, session.Rules())?, "a")?, b"")?
