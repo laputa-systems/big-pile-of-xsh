@@ -127,6 +127,97 @@ test a_drain_keeps_what_has_come { |ctx|
   let _ = broker.handle.cancel()
 }
 
+type Played = {session: session.Session, server: TcpConnection}
+
+# Puts a connection whose other end is this test under a session. When that ends
+# the session finds its broker again.
+proc played(from: session.Session, sent: Bytes) -> Result[Played, Error] {
+  let listener = net.listen("127.0.0.1", 0)?
+  let conn = net.connect("127.0.0.1", listener.port, timeout: 3 * 1s)?
+  let server = listener.accept(timeout: 3 * 1s)?
+  let _ = server.send(sent, timeout: 3 * 1s)?
+  let _ = listener.close()
+  Ok({session: {...from, link: {...from.link, conn: conn, buf: b""}}, server: server})
+}
+
+test a_refused_request_changes_nothing { |ctx|
+  let broker = start(ctx.core_dir, 0)?
+  var here = connected(broker.port, session.Rules())?
+  for bad in [" x", ""] { assert session.request(here, bad, b"x", 100) is Err(_), bad }
+  assert session.request(here, "a", b"x", 100, fields: [headers.Field(name: "a b", value: "")]) is Err(_)
+  here = session.subscribe(here, "a")?
+  here = session.publish(here, "a", b"hears")?
+  let got = session.next_message(here, 3000)?
+  assert payload(got) == b"hears"
+  # Draining, a first request cannot subscribe for its answer.
+  let drained = session.drain(got.session, 3000)?.session
+  assert session.request(drained, "a", b"x", 100) is Err(_)
+  let _ = broker.handle.cancel()
+}
+
+test a_flush_knows_that_its_connection_ended { |ctx|
+  let broker = start(ctx.core_dir, 0)?
+  let scene = played(connected(broker.port, session.Rules(wait_ms: 10))?, b"")?
+  let sent = session.publish(scene.session, "a", b"lost")?
+  let _ = scene.server.close()
+  let first = session.flush(sent, 3000)?
+  assert ! first.ok
+  assert first.session.status is .Reconnecting
+  # What waits for the next connection is covered by a flush that waits as well.
+  let second = session.flush(session.publish(first.session, "a", b"kept")?, 3000)?
+  assert second.ok and second.session.reconnects == 1
+  let again = played(second.session, b"")?
+  let _ = again.server.close()
+  let closed = session.close(session.next_message(again.session, 0)?.session, 1000)?
+  assert ! closed.ok
+  let _ = broker.handle.cancel()
+}
+
+test a_publish_finds_the_end_behind_unread_messages { |ctx|
+  let broker = start(ctx.core_dir, 0)?
+  let subscribed = session.subscribe(connected(broker.port, session.Rules(wait_ms: 10))?, "a")?
+  let large = b"y".repeat(200000)?
+  let scene = played(subscribed, bytes.concat([b"MSG a 1 200000\r\n", large, b"\r\n"]))?
+  let _ = scene.server.close()
+  time.sleep(50ms)
+  let here = session.publish(scene.session, "a", b"one")?
+  assert here.status is .Reconnecting
+  assert here.pending_bytes == b"PUB a 3\r\none\r\n".len()
+  let first = session.next_message(here, 0)?
+  assert payload(first) == large
+  let second = session.next_message(first.session, 3000)?
+  assert payload(second) == b"one"
+  let _ = broker.handle.cancel()
+}
+
+test a_drain_may_be_asked_for_again { |ctx|
+  let broker = start(ctx.core_dir, 0)?
+  let scene = played(session.subscribe(connected(broker.port, session.Rules())?, "a")?, b"")?
+  let first = session.drain(scene.session, 30)?
+  assert ! first.ok
+  let second = session.drain(first.session, 30)?
+  assert ! second.ok
+  # The server gets to the UNSUB late, and to each PING after it.
+  let _ = scene.server.send(b"MSG a 1 1\r\nx\r\nPONG\r\nPONG\r\nPONG\r\n", timeout: 3 * 1s)?
+  let third = session.drain(second.session, 3000)?
+  assert third.ok and third.session.subs.is_empty()
+  let got = session.next_message(third.session, 0)?
+  assert payload(got) == b"x"
+  assert session.publish(got.session, "a", b"")?.status is .Draining
+  # The end of the connection does not take the message that came with it.
+  let other = played(session.subscribe(connected(broker.port, session.Rules())?, "a")?, b"")?
+  let late = session.drain(other.session, 30)?.session
+  let _ = other.server.send(b"MSG a 1 1\r\nz\r\n", timeout: 3 * 1s)?
+  let _ = other.server.close()
+  time.sleep(50ms)
+  let after = session.publish(late, "a", b"answer")?
+  assert after.status is .Closed
+  let kept = session.next_message(after, 0)?
+  assert payload(kept) == b"z"
+  assert session.publish(kept.session, "a", b"") is Err(_)
+  let _ = broker.handle.cancel()
+}
+
 # The server that never answers is this test, which only listens.
 test a_silent_server_ends_the_handshake {
   let listener = net.listen("127.0.0.1", 0)?

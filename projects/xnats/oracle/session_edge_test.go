@@ -1,6 +1,7 @@
 package oracle
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -150,4 +151,101 @@ func TestSilentServer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The second connection dies while it is given the buffer. Nobody can tell what
+// the server had of it, so nats.go does not send it to the third.
+func TestBufferIsSentOnce(t *testing.T) {
+	alike(t, func(t *testing.T, open opener) []string {
+		s := newScriptedServer(t)
+		c, conn, _ := dial(t, s, open, 300, 10, 8<<20)
+		conn.Close()
+		all := answers(t, c, "next 100", "pub small first")
+		for range 7 {
+			all = append(all, answers(t, c, "fill big 1000000")...)
+		}
+		type third struct {
+			conn   net.Conn
+			reader *bufio.Reader
+		}
+		next := make(chan third, 1)
+		go func() {
+			second, reader := s.accept(t)
+			readUntil(t, reader, "first")
+			second.(*net.TCPConn).SetLinger(0)
+			second.Close()
+			conn, reader := s.accept(t)
+			next <- third{conn, reader}
+		}()
+		all = append(all, answers(t, c, "next 2500")...)
+		again := <-next
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			fmt.Fprint(again.conn, "PONG\r\nPONG\r\n")
+		}()
+		all = append(all, answers(t, c, "pub small second")...)
+		return append(all, readUntil(t, again.reader, "second")...)
+	})
+}
+
+// The server reads a message and closes before it answers the PING.
+func TestFlushOfALostMessage(t *testing.T) {
+	got := alike(t, func(t *testing.T, open opener) []string {
+		s := newScriptedServer(t)
+		c, conn, reader := dial(t, s, open, 100, 10, 8<<20)
+		done := make(chan []string, 1)
+		go func() {
+			for {
+				if line, err := reader.ReadString('\n'); err != nil || line == "PING\r\n" {
+					break
+				}
+			}
+			conn.Close()
+			second, reader := s.accept(t)
+			fmt.Fprint(second, "PONG\r\nPONG\r\n")
+			done <- readUntil(t, reader, "kept")
+		}()
+		all := answers(t, c, "pub a lost", "flush 3000", "pub a kept", "next 500")
+		return append(all, <-done...)
+	})
+	if got[1] != "flush 3000: late" {
+		t.Errorf("%q", got)
+	}
+}
+
+// A request that is refused leaves the client as it was, also when it is the
+// first and a message is waiting to be read.
+func TestRefusedRequest(t *testing.T) {
+	port := startReference(t, "max_payload: 100")
+	alike(t, func(t *testing.T, open opener) []string {
+		c := open.open(t, port, 100, 5, 1000)
+		all := answers(t, c, "sub a", "flush 2000", "pub a one")
+		time.Sleep(200 * time.Millisecond)
+		for _, command := range []string{"request  x 100", "request a " + strings.Repeat("x", 101) + " 100"} {
+			// nats.go names itself in what it gives for a request.
+			all = append(all, strings.Replace(c.do(t, command), "nats: ", "error ", 1))
+		}
+		return append(all, answers(t, c, "sub b", "pub b two", "next 2000", "next 2000", "next 50")...)
+	})
+}
+
+// The end of the connection waits behind more than one read. What is published
+// then goes to the next connection.
+func TestEndBehindUnread(t *testing.T) {
+	alike(t, func(t *testing.T, open opener) []string {
+		s := newScriptedServer(t)
+		c, conn, reader := dial(t, s, open, 300, 10, 8<<20)
+		all := answers(t, c, "sub a")
+		reader.ReadString('\n')
+		fmt.Fprintf(conn, "MSG a 1 500000\r\n%s\r\n", strings.Repeat("y", 500000))
+		conn.Close()
+		time.Sleep(100 * time.Millisecond)
+		done := make(chan []string, 1)
+		go func() {
+			_, reader := s.accept(t)
+			done <- readUntil(t, reader, "two")
+		}()
+		all = append(all, answers(t, c, "pub a one", "pub a two", "next 1000", "next 1000")...)
+		return append(all, <-done...)
+	})
 }
