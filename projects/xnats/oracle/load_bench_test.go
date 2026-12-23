@@ -87,7 +87,9 @@ type loadMember struct {
 
 // load sends a burst and then a paced stream from one connection to
 // subscribers that each have their own, and checks every delivery: payload,
-// order, and once for each plain subscriber and each queue group.
+// order, and once for each plain subscriber and each queue group. The delay of a
+// paced message counts from when it was due, and the publisher waits for
+// nothing, so a broker that stops for a while delays every message due then.
 func load(b *testing.B, broker brokerProcess, plain, queues int) {
 	burst, paced, pace := 8000, 2000, 2500*time.Microsecond
 	if n := os.Getenv("LOAD_BURST"); n != "" {
@@ -130,11 +132,11 @@ func load(b *testing.B, broker brokerProcess, plain, queues int) {
 	}
 	publisher := connect(b, broker)
 	copies := int64(plain + queues)
-	send := func(index int) {
+	send := func(index int, due time.Time) {
 		data := make([]byte, loadBytes)
 		binary.LittleEndian.PutUint32(data, uint32(index))
 		copy(data[12:], loadFill(index))
-		binary.LittleEndian.PutUint64(data[4:], uint64(time.Since(start)))
+		binary.LittleEndian.PutUint64(data[4:], uint64(due.Sub(start)))
 		if err := publisher.Publish("load.x", data); err != nil {
 			b.Fatal(err)
 		}
@@ -150,7 +152,7 @@ func load(b *testing.B, broker brokerProcess, plain, queues int) {
 	before, _, _ := brokerUse(b, broker)
 	b.ResetTimer()
 	for i := range burst {
-		send(i)
+		send(i, time.Now())
 	}
 	if err := publisher.Flush(); err != nil {
 		b.Fatal(err)
@@ -162,11 +164,8 @@ func load(b *testing.B, broker brokerProcess, plain, queues int) {
 	next := time.Now()
 	for i := burst; i < total; i++ {
 		time.Sleep(time.Until(next))
+		send(i, next)
 		next = next.Add(pace)
-		send(i)
-		if err := publisher.Flush(); err != nil {
-			b.Fatal(err)
-		}
 	}
 	wait(total)
 	time.Sleep(20 * time.Millisecond)
@@ -201,6 +200,7 @@ func load(b *testing.B, broker brokerProcess, plain, queues int) {
 	b.ReportMetric(float64(int64(burst)*copies)/took.Seconds(), "deliveries/s")
 	b.ReportMetric(at(0.5), "p50-us")
 	b.ReportMetric(at(0.99), "p99-us")
+	b.ReportMetric(at(1), "max-us")
 	b.ReportMetric(float64((after-before).Microseconds())/float64(burst), "cpu-us/msg")
 	b.ReportMetric(float64((pacedCPU-after).Microseconds())/float64(paced), "paced-cpu-us/msg")
 	b.ReportMetric(peak/1024, "peak-KiB")
