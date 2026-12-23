@@ -107,3 +107,28 @@ test invalid_polygons_are_rejected {
   let crowded = [SAN_FRANCISCO[index % 6] for index in range(170000)]
   assert polygon.polygon_to_cells(polygon.Polygon(crowded), 3, LIMIT) is Err(.TooMuchWork)
 }
+
+# Thirty degrees of latitude from 170 east across the antimeridian to `end` degrees of longitude.
+pure wide_box(end: Float) -> List[geo.LatLng] {
+  let corners = [[0.0, 170.0], [0.0, -90.0], [0.0, end], [30.0, end], [30.0, -90.0], [30.0, 170.0]]
+  [geo.LatLng(lat: geo.degs_to_rads(corner[0]), lng: geo.degs_to_rads(corner[1])) for corner in corners]
+}
+
+test loop_over_the_antimeridian_must_stay_clear_of_longitude_zero {
+  assert count(polygon.Polygon(wide_box(-1.0)), 1) == 108
+  assert count(polygon.Polygon(wide_box(-1.0)), 2) == 772
+  assert count(polygon.Polygon(wide_box(-0.000000001)), 1) == 109
+  assert count(polygon.Polygon(wide_box(-0.000000001)), 2) == 777
+
+  # The same shapes seen from the other side, and one that reaches 0 between two vertices.
+  let mirrored = [geo.LatLng(lat: vertex.lat, lng: -vertex.lng) for vertex in wide_box(0.0)]
+  let small = polygon.Polygon(SAN_FRANCISCO)
+  for ring in [wide_box(0.0), wide_box(-0.0), wide_box(0.000000001), wide_box(1.0), mirrored] {
+    assert polygon.polygon_to_cells(polygon.Polygon(ring), 1, LIMIT) is Err(.InvalidPolygon)
+    assert polygon.polygon_to_cells({...small, holes: [ring]}, 1, LIMIT) is Err(.InvalidPolygon)
+  }
+
+  # Longitude 0 alone and the antimeridian in another loop are no obstacle.
+  let around_zero = [geo.LatLng(lat: vertex.lat, lng: vertex.lng + 2.2) for vertex in SAN_FRANCISCO]
+  assert count(polygon.Polygon(outer: PACIFIC, holes: [around_zero]), 1) == 48
+}

@@ -16,7 +16,8 @@ export const MAX_WORK = 20000000
 
 ## An outer loop and the holes in it, in radians. Loops close themselves and wind either way.
 ## A side spans less than 180 degrees of longitude: a longer one is taken to cross the
-## antimeridian. A loop around a pole is not supported, as in H3.
+## antimeridian. A loop around a pole is not supported, as in H3, and neither is one that
+## crosses the antimeridian and also reaches longitude 0.
 export type Polygon = {outer: List[geo.LatLng], holes: List[List[geo.LatLng]] = []}
 
 const PI = 3.141592653589793
@@ -496,10 +497,31 @@ pure around_pole(vertices: List[geo.LatLng]) -> Bool {
   turned.abs() > PI
 }
 
+# A loop across the antimeridian is measured in longitudes from 0 to 360 degrees. One that also
+# touches or crosses longitude 0 does not fit there, and H3 returns wrong cells for it.
+pure reaches_both_meridians(vertices: List[geo.LatLng]) -> Bool {
+  return false when vertices.is_empty()
+  var antimeridian = false
+  var zero = false
+  var last = vertices[-1]
+  for vertex in vertices {
+    if (vertex.lng - last.lng).abs() > PI {
+      antimeridian = true
+    } else if vertex.lng * last.lng <= 0.0 {
+      zero = true
+    }
+
+    last = vertex
+  }
+
+  antimeridian and zero
+}
+
 ## The cells whose centers lie in a polygon, in ascending order. More than `max_cells` of them
 ## give `TooManyCells` before they are listed. A vertex that is not a latitude within 90 and a
-## longitude within 180 degrees gives `InvalidLatLng`, a loop around a pole `InvalidPolygon` and a polygon with too many vertices for
-## its extent and resolution `TooMuchWork`.
+## longitude within 180 degrees gives `InvalidLatLng`. A loop around a pole, or one that crosses
+## the antimeridian and also reaches longitude 0, gives `InvalidPolygon`. A polygon with too
+## many vertices for its extent and resolution gives `TooMuchWork`.
 export pure polygon_to_cells(polygon: Polygon, resolution: Int, max_cells: Int) -> Result[List[Int], cell.CellError] {
   fail .UnsupportedResolution when resolution < 0 or resolution > 15
   let rings = [polygon.outer] + polygon.holes
@@ -510,7 +532,7 @@ export pure polygon_to_cells(polygon: Polygon, resolution: Int, max_cells: Int) 
   }
 
   for vertices in rings {
-    fail .InvalidPolygon when around_pole(vertices)
+    fail .InvalidPolygon when around_pole(vertices) or reaches_both_meridians(vertices)
   }
 
   fail .TooManyCells when max_cells < 0 or max_cells > MAX_CELLS
