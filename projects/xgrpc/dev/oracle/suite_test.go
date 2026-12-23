@@ -25,13 +25,13 @@ import (
 
 // This is not the official conformance runner. That program needs the headers
 // of abseil-cpp and jsoncpp, which are not in the pinned archives. suite below
-// copies, by hand, the cases with a Protobuf payload from
+// copies, by hand, the cases that build a Protobuf payload in
 // conformance/binary_json_conformance_suite.cc at the pinned commit, with
-// upstream's test names, input bytes and levels. Go's dynamicpb takes the place
-// of the C++ runtime when an answer is judged. Cases with JSON input, and the
-// opt-in performance cases, are not copied.
+// upstream's test names, input bytes and levels. json_cases_test.go reads the
+// JSON cases from that file. Go's dynamicpb and protojson take the place of the
+// C++ runtime when an answer is judged. The opt-in performance cases are left out.
 //
-// Upstream's own Python testee is run on the copy. The cases it fails must be
+// Upstream's own Python testee is run on the cases. Those it fails must be
 // those that conformance/failure_list_python.txt names, and all others must
 // pass. That checks the copied cases and the judging. It cannot show that no
 // case of the C++ file is missing. The counts below are pinned so that a case
@@ -50,18 +50,23 @@ const (
 type judgement int
 
 const (
-	mustFail    judgement = iota // parse_error
-	sameMessage                  // a payload equal to want as a message
-	sameBytes                    // exactly the bytes of want
-	failOrSame                   // parse_error, or as sameMessage
-	jsonOutput                   // JSON was asked for, only "skipped" is understood here
-	noReference                  // Go has no such type, only "skipped" is understood here
+	mustFail     judgement = iota // parse_error
+	sameMessage                   // a payload equal to want as a message
+	sameBytes                     // exactly the bytes of want
+	failOrSame                    // parse_error, or as sameMessage
+	mustNotWrite                  // serialize_error
+	validated                     // JSON that valid accepts
+	noReference                   // Go has no such type, only "skipped" is understood here
 )
 
 type suiteCase struct {
 	name, kind string
 	data, want []byte
 	judge      judgement
+	fromJSON   bool // data is JSON
+	asJSON     bool // JSON was asked for
+	ignore     bool // unknown fields in JSON input are ignored
+	valid      func(object) bool
 }
 
 type pair struct{ in, out []byte }
@@ -73,6 +78,7 @@ type suite struct {
 	id    string // Proto2, Proto3, Editions_Proto2 ...
 	md    protoreflect.MessageDescriptor
 	cases []suiteCase
+	used  map[string]bool // validators
 }
 
 func cat(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
@@ -142,7 +148,7 @@ func (s *suite) proto3() bool { return s.kind == allTypes3 || s.kind == editions
 
 func (s *suite) add(level, name, suffix string, data, want []byte, judge judgement) {
 	name = level + "." + s.id + ".ProtobufInput." + name + suffix
-	s.cases = append(s.cases, suiteCase{name, s.kind, data, want, judge})
+	s.cases = append(s.cases, suiteCase{name: name, kind: s.kind, data: data, want: want, judge: judge})
 }
 
 func (s *suite) fails(name string, data ...[]byte) {
@@ -152,7 +158,11 @@ func (s *suite) fails(name string, data ...[]byte) {
 // valid is RunValidProtobufTest, which asks for Protobuf and for JSON.
 func (s *suite) valid(level, name string, data, want []byte) {
 	s.add(level, name, ".ProtobufOutput", data, want, sameMessage)
-	s.add(level, name, ".JsonOutput", data, want, jsonOutput)
+	s.asJSON(level, name, data, want, sameMessage)
+}
+
+func (s *suite) asJSON(level, name string, data, want []byte, judge judgement) {
+	s.json(level, "ProtobufInput."+name+".JsonOutput", suiteCase{data: data, want: want, judge: judge, asJSON: true})
 }
 
 func (s *suite) exact(level, name string, data, want []byte) {
@@ -196,7 +206,7 @@ func (s *suite) member(kind protoreflect.Kind, other bool) protoreflect.FieldDes
 // parsed gives the bytes of a message in text format.
 func (s *suite) parsed(source string) []byte {
 	m := dynamicpb.NewMessage(s.md)
-	if err := prototext.Unmarshal([]byte(source), m); err != nil {
+	if err := (prototext.UnmarshalOptions{Resolver: dynamicpb.NewTypes(s.r.files)}).Unmarshal([]byte(source), m); err != nil {
 		s.t.Fatalf("%s: %v", source, err)
 	}
 	raw, err := proto.Marshal(m)
@@ -591,15 +601,17 @@ func openSuite(t *testing.T) (*reference, []suiteCase) {
 	build(editions3, "Editions_Proto3", (*suite).all)
 	build(editions2, "Editions_Proto2", (*suite).all)
 	build(edition2023, "Editions", (*suite).edition)
-	later := func(name string, data []byte) func(*suite) {
+	later := func(level, name string, data []byte) func(*suite) {
 		return func(s *suite) {
-			s.add("Required", name, ".ProtobufOutput", data, data, noReference)
-			s.add("Required", name, ".JsonOutput", data, data, jsonOutput)
+			s.add(level, name, ".ProtobufOutput", data, data, noReference)
+			s.asJSON(level, name, data, data, noReference)
 		}
 	}
-	build(edition2026, "Edition2026", later("ValidInt32", num(1, 99)))
-	build(unstable, "EditionUnstable", later("ValidBytes", length(13, []byte("foo"))))
-	build(unstable, "EditionUnstable", later("ValidMap.Bytes", length(15, length(1, []byte("foo")), length(2, []byte("barbaz")))))
+	build(edition2026, "Edition2026", later("Required", "ValidInt32", num(1, 99)))
+	build(edition2026, "Edition2026", later("Recommended", "ValidEnumEmptyJsonOption", cat(num(2, 7), num(6, 1), num(7, 1))))
+	build(unstable, "EditionUnstable", later("Required", "ValidBytes", length(13, []byte("foo"))))
+	build(unstable, "EditionUnstable", later("Required", "ValidMap.Bytes", length(15, length(1, []byte("foo")), length(2, []byte("barbaz")))))
+	cases = append(cases, r.jsonCases(t)...)
 	names := map[string]bool{}
 	for _, c := range cases {
 		if names[c.name] {
@@ -665,18 +677,26 @@ func (p *testee) stop(t *testing.T) {
 }
 
 func (c suiteCase) request() []byte {
-	format, category := uint64(1), uint64(1)
-	if c.judge == jsonOutput {
+	payload, format, category := 1, uint64(1), uint64(1)
+	if c.asJSON {
 		format = 2
 	}
-	return cat(length(1, c.data), num(3, format), length(4, []byte(c.kind)), num(5, category))
+	if c.fromJSON {
+		payload, category = 2, 2
+	}
+	if c.ignore {
+		category = 3
+	}
+	return cat(length(payload, c.data), num(3, format), length(4, []byte(c.kind)), num(5, category))
 }
 
 // Response fields of conformance.proto.
 const (
 	parseError      = 1
 	protobufPayload = 3
+	jsonPayload     = 4
 	skipped         = 5
+	serializeError  = 6
 )
 
 // verdict returns why an answer is wrong, or "".
@@ -684,11 +704,21 @@ func (r *reference) verdict(t *testing.T, c suiteCase, number int, value []byte)
 	if number == parseError && (c.judge == mustFail || c.judge == failOrSame) {
 		return ""
 	}
-	if number != protobufPayload || c.judge == mustFail || c.judge == jsonOutput {
+	if number == serializeError && c.judge == mustNotWrite {
+		return ""
+	}
+	asked := protobufPayload
+	if c.asJSON {
+		asked = jsonPayload
+	}
+	if number != asked || c.judge == mustFail || c.judge == mustNotWrite {
 		return fmt.Sprintf("answered field %d: %.60q", number, value)
 	}
 	if c.judge == noReference {
 		return "answered a case that this runner cannot judge"
+	}
+	if c.asJSON {
+		return r.judgeJSON(t, c, value)
 	}
 	if c.judge == sameBytes {
 		if !bytes.Equal(value, c.want) {
@@ -718,29 +748,36 @@ var skippedRejects = map[string]bool{
 	"Required.Proto2.ProtobufInput.InvalidMessageSetEncoding.TruncatedItemFollowedByValidItem": true,
 }
 
+func (c suiteCase) level() string {
+	level, _, _ := strings.Cut(c.name, ".")
+	return level
+}
+
 func (c suiteCase) maySkip() bool {
-	return c.judge == jsonOutput || c.judge == noReference || skippedRejects[c.name]
+	return c.fromJSON || c.judge == noReference || skippedRejects[c.name]
 }
 
 // Pinned results: passed, then skipped by the reason given.
 var (
-	xshTally = tally{passed: 2999, skipped: map[string]int{
-		"output is not Protobuf": 1257,
+	xshTally = tally{passed: map[string]int{"Recommended": 1034, "Required": 3285}, skipped: map[string]int{
+		"input is not Protobuf": 2016,
 		allTypes2 + ".MessageSetCorrect uses message_set_wire_format": 14,
-		"no message type " + edition2026:                              1,
-		"no message type " + unstable:                                 2,
+		"no message type " + edition2026:                              4,
+		"no message type " + unstable:                                 4,
 	}}
-	pythonTally = tally{passed: 2975, skipped: map[string]int{}}
+	pythonTally = tally{passed: map[string]int{"Recommended": 1456, "Required": 4643}, skipped: map[string]int{}}
 )
 
 func (o tally) requireCounts(t *testing.T, want tally, failed, total int) {
 	t.Helper()
-	if o.passed != want.passed || len(o.failed) != failed || !maps.Equal(o.skipped, want.skipped) {
-		t.Errorf("%d passed, %d failed, skipped %v; want %d, %d, %v", o.passed, len(o.failed), o.skipped, want.passed, failed, want.skipped)
+	if !maps.Equal(o.passed, want.passed) || len(o.failed) != failed || !maps.Equal(o.skipped, want.skipped) {
+		t.Errorf("passed %v, %d failed, skipped %v; want %v, %d, %v", o.passed, len(o.failed), o.skipped, want.passed, failed, want.skipped)
 	}
-	sum := want.passed + failed
-	for _, n := range want.skipped {
-		sum += n
+	sum := failed
+	for _, counts := range []map[string]int{want.passed, want.skipped} {
+		for _, n := range counts {
+			sum += n
+		}
 	}
 	if total != sum {
 		t.Errorf("%d cases, want %d", total, sum)
@@ -748,13 +785,13 @@ func (o tally) requireCounts(t *testing.T, want tally, failed, total int) {
 }
 
 type tally struct {
-	passed  int
+	passed  map[string]int // by level
 	skipped map[string]int
 	failed  map[string]string
 }
 
 func (r *reference) runSuite(t *testing.T, p *testee, cases []suiteCase) tally {
-	out := tally{skipped: map[string]int{}, failed: map[string]string{}}
+	out := tally{passed: map[string]int{}, skipped: map[string]int{}, failed: map[string]string{}}
 	for _, c := range cases {
 		number, value, err := p.ask(c.request())
 		if err != nil {
@@ -771,7 +808,7 @@ func (r *reference) runSuite(t *testing.T, p *testee, cases []suiteCase) tally {
 		if problem := r.verdict(t, c, number, value); problem != "" {
 			out.failed[c.name] = problem
 		} else {
-			out.passed++
+			out.passed[c.level()]++
 		}
 	}
 	p.stop(t)
@@ -784,7 +821,7 @@ func (o tally) log(t *testing.T, who string, total int) {
 		t.Logf("%s skipped %d: %s", who, o.skipped[reason], reason)
 		sum += o.skipped[reason]
 	}
-	t.Logf("%s: %d cases, %d passed, %d skipped, %d failed", who, total, o.passed, sum, len(o.failed))
+	t.Logf("%s: %d cases, passed %v, %d skipped, %d failed", who, total, o.passed, sum, len(o.failed))
 }
 
 // Extensions are unknown fields in xgrpc, so nothing tells that this one is text.
@@ -849,7 +886,7 @@ func TestSuitePython(t *testing.T) {
 	r, all := openSuite(t)
 	var cases []suiteCase
 	for _, c := range all {
-		if c.judge != jsonOutput && c.judge != noReference {
+		if c.judge != noReference {
 			cases = append(cases, c)
 		}
 	}
@@ -863,7 +900,7 @@ func TestSuitePython(t *testing.T) {
 	for _, line := range strings.Split(string(raw), "\n") {
 		name, _, _ := strings.Cut(line, "#")
 		name = strings.TrimSpace(name)
-		if name == "" || strings.Contains(name, ".JsonInput.") {
+		if name == "" {
 			continue
 		}
 		pattern := regexp.MustCompile("^" + strings.ReplaceAll(regexp.QuoteMeta(name), `\*`, `[^.]*`) + "$")
@@ -888,5 +925,5 @@ func TestSuitePython(t *testing.T) {
 		}
 	}
 	result.log(t, "upstream Python", len(cases))
-	result.requireCounts(t, pythonTally, 29, len(cases))
+	result.requireCounts(t, pythonTally, 181, len(cases))
 }

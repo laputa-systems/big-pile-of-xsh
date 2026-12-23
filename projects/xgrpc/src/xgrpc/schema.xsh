@@ -16,9 +16,11 @@ export error SchemaError =
 
 ## One field. `presence` tells whether a zero value differs from an absent
 ## one. `oneof` is null outside a oneof. `group` marks the proto2 group
-## encoding, `map` a repeated field whose type is a map entry.
+## encoding, `map` a repeated field whose type is a map entry. `json_name`
+## is the name in JSON, as declared or made from the field's name.
 export type Field = {
   desc: message.FieldDesc,
+  json_name: Str,
   required: Bool,
   presence: Bool,
   group: Bool,
@@ -40,8 +42,9 @@ export type MessageType = {
 }
 
 ## One enum type. A closed enum comes from a proto2 file
-## or has the feature `enum_type = CLOSED`.
-export type EnumType = {name: Str, closed: Bool, names: Map[Int, Str]}
+## or has the feature `enum_type = CLOSED`. `names` has the first name of each
+## number and `numbers` the number of every name.
+export type EnumType = {name: Str, closed: Bool, names: Map[Int, Str], numbers: Map[Int]}
 
 ## One RPC method with resolved message type names.
 export type Method = {
@@ -204,6 +207,7 @@ pure field_schema() -> message.Schema {
       text(6, "type_name"),
       child(8, "options", repeated: false),
       integer(9, "oneof_index"),
+      text(10, "json_name"),
       flag(17, "proto3_optional"),
     ],
   )
@@ -394,6 +398,16 @@ pure options_of(raw: message.Decoded, schema: message.Schema) -> Result[message.
   if let body = payload_of(raw, "options") { Ok(parse(schema, body)?) } else { Ok(null) }
 }
 
+## The JSON name that protoc makes from a field's name.
+export pure lower_camel(name: Str) -> Str {
+  let words = name.split("_")
+  [words[0], @[capitalized(word) for word in words[1..]]].join("")
+}
+
+pure capitalized(word: Str) -> Str {
+  if word == "" { "" } else { f"{word.byte_slice(0, 1).upper()}{word.byte_slice(1)}" }
+}
+
 pure is_packable(kind: message.Kind) -> Bool {
   match kind {
     message.StrKind | .BytesKind | .Nested => false
@@ -469,11 +483,14 @@ pure load_field(data: Bytes, scope: Str, outer: Features, oneofs: Int, in_entry:
     }
   }
 
+  let declared_name = text_of(raw, "json_name")
+  let json_name = if declared_name == "" { lower_camel(name) } else { declared_name }
   let is_explicit = own.field_presence != .Implicit
   let presence = ! repeated and (is_explicit or oneof != null or kind == .Nested)
   Ok(
     Field(
       desc: message.FieldDesc(number:, name:, kind:, repeated:, packed:, type_name:),
+      json_name:,
       required: label == 2 or (own.field_presence == .Required and ! repeated and oneof == null),
       presence:,
       group: type_number == 10 or (own.is_delimited and kind == .Nested),
@@ -593,6 +610,7 @@ pure load_enum(data: Bytes, scope: Str, outer: Features, budget: Int) -> Result[
   let bodies = payloads(raw, "value")
   let left = spend(budget, scope, 1 + bodies.len())?
   var values: Map[Int, Str] = {}
+  var numbers: Map[Int] = {}
   # The names of values belong to the scope around the enum.
   var names = [name]
   for item in bodies {
@@ -603,11 +621,12 @@ pure load_enum(data: Bytes, scope: Str, outer: Features, budget: Int) -> Result[
     # An alias keeps the first name.
     if number not in values { values[number] = named(value, "")? }
 
+    numbers[named(value, "")?] = number
     names += [named(value, scope)?]
   }
 
   fail .Invalid(scope: name, detail: "enum without values") when values.is_empty()
-  Ok(Types(messages: [], enums: [EnumType(name:, closed: is_closed, names: values)], names:, budget: left))
+  Ok(Types(messages: [], enums: [EnumType(name:, closed: is_closed, names: values, numbers:)], names:, budget: left))
 }
 
 pure load_service(data: Bytes, scope: Str, budget: Int) -> Result[Service, SchemaError] {
@@ -634,7 +653,7 @@ pure load_service(data: Bytes, scope: Str, budget: Int) -> Result[Service, Schem
 
 # The name that protoc gives to the entry type of a map field.
 pure entry_name(field: Str) -> Str {
-  let words = [f"{word.byte_slice(0, 1).upper()}{word.byte_slice(1)}" for word in field.split("_") if word != ""]
+  let words = [capitalized(word) for word in field.split("_")]
   f"{words.join("")}Entry"
 }
 

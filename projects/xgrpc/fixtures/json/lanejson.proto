@@ -1,0 +1,50 @@
+// The well-known types, and fields whose JSON differs from the plain form.
+syntax = "proto3";
+
+package xgrpc.lanejson;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/wrappers.proto";
+
+message Known {
+  int32 small_number = 1;
+  uint64 large_number = 2;
+  sfixed64 signed_number = 3;
+  float half = 4;
+  double full = 5;
+  bytes raw_data = 6;
+  Color color = 7;
+  repeated Color colors = 8;
+  string text = 9 [json_name = "the text"];
+  optional bool flag = 10;
+  map<uint64, string> names = 11;
+  map<bool, Known> children = 12;
+  google.protobuf.Timestamp at = 13;
+  google.protobuf.Duration span = 14;
+  google.protobuf.FieldMask mask = 15;
+  google.protobuf.Struct record = 16;
+  google.protobuf.Value value = 17;
+  google.protobuf.ListValue list = 18;
+  google.protobuf.Any any = 19;
+  google.protobuf.Int64Value count = 20;
+  google.protobuf.FloatValue ratio = 21;
+  google.protobuf.BytesValue blob = 22;
+
+  oneof choice {
+    google.protobuf.NullValue nothing = 23;
+    uint32 something = 24;
+  }
+
+  repeated google.protobuf.Value values = 25;
+}
+
+enum Color {
+  option allow_alias = true;
+  COLOR_NONE = 0;
+  COLOR_RED = 1;
+  COLOR_CRIMSON = 1;
+}

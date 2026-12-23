@@ -2,6 +2,7 @@
 
 use bytes
 use xgrpc.message
+use xgrpc.protojson
 use xgrpc.schema
 use xgrpc.show
 use xgrpc.typed
@@ -175,7 +176,19 @@ proc decode_rows(pool: schema.Pool, rows: Path) [fs, error, io] {
   }
 }
 
-## Modes: `load SET...`, `schema SET`, `decode SET ROWS`, `generate SET TYPE SEED COUNT`.
+# Each row as JSON on one line.
+proc write_json(pool: schema.Pool, rows: Path) [fs, error, io] {
+  for line in rows.lines()? {
+    let row = line.split(" ")
+    match protojson.encode(pool, typed.decode(pool, row[0], row[1].base64_decode()?)?) {
+      Ok(text) => print f"ok {text}"
+      Err(error) => print f"error {error.message}"
+    }
+  }
+}
+
+## Modes: `load SET...`, `schema SET`, `decode SET ROWS`, `json SET ROWS`,
+## `generate SET TYPE SEED COUNT`.
 proc main(mode: Str, set: Path, ...rest: List[Str]) [fs, error, io] {
   if mode == "load" {
     for path in [set, @[fp"{item}" for item in rest]] {
@@ -192,6 +205,7 @@ proc main(mode: Str, set: Path, ...rest: List[Str]) [fs, error, io] {
   match mode {
     "schema" => describe(pool)
     "decode" => decode_rows(pool, fp"{rest[0]}")?
+    "json" => write_json(pool, fp"{rest[0]}")?
     "generate" => {
       let seed = rest[1] as Int
       for index in range(rest[2] as Int) {

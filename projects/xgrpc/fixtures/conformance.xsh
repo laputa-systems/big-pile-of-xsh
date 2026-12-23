@@ -1,4 +1,5 @@
-##! A conformance testee for Protobuf payloads. It speaks the pipe protocol
+##! A conformance testee for Protobuf payloads. It answers with Protobuf or
+##! JSON. It speaks the pipe protocol
 ##! of upstream's conformance_test_runner: four bytes of little-endian
 ##! length and a ConformanceRequest on stdin, the same for a
 ##! ConformanceResponse on stdout, until stdin ends.
@@ -9,12 +10,14 @@
 use bytes
 use io
 use xgrpc.message
+use xgrpc.protojson
 use xgrpc.schema
 use xgrpc.typed
 
 const REQUEST = "conformance.ConformanceRequest"
 const RESPONSE = "conformance.ConformanceResponse"
 const PROTOBUF = 1
+const JSON = 2
 
 # A request holds a payload of at most 4 MiB and three short fields.
 const MAX_REQUEST = 4198400
@@ -67,20 +70,30 @@ pure blob_of(value: message.Value?) -> Bytes {
   b""
 }
 
+pure written(pool: schema.Pool, item: typed.Message, format: Int) -> Map[message.Value] {
+  if format == JSON {
+    return match protojson.encode(pool, item) {
+      Ok(text) => answer("json_payload", .Text(text)),
+      Err(error) => answer("serialize_error", .Text(error.message)),
+    }
+  }
+
+  match typed.encode(pool, item) {
+    Ok(data) => answer("protobuf_payload", .Blob(data))
+    Err(error) => answer("serialize_error", .Text(error.message))
+  }
+}
+
 pure respond(pool: schema.Pool, request: typed.Message) -> Result[Map[message.Value]] {
   let input = scalar_of(pool, request, "protobuf_payload")?
   return Ok(skip("input is not Protobuf")) when input == null
 
-  return Ok(skip("output is not Protobuf")) when number_of(pool, request, "requested_output_format")? != PROTOBUF
+  let format = number_of(pool, request, "requested_output_format")?
+  return Ok(skip("output is neither Protobuf nor JSON")) unless format in [PROTOBUF, JSON]
 
   let kind = if let name = scalar_of(pool, request, "message_type")? { message.text_of(name) ?? "" } else { "" }
   match typed.decode(pool, kind, blob_of(input)) {
-    Ok(item) => {
-      match typed.encode(pool, item) {
-        Ok(data) => Ok(answer("protobuf_payload", .Blob(data)))
-        Err(error) => Ok(answer("serialize_error", .Text(error.message)))
-      }
-    }
+    Ok(item) => Ok(written(pool, item, format))
     Err(typed.TypedError.UnknownType {name}) => Ok(skip(f"no message type {name}"))
     Err(typed.TypedError.UnsupportedType {name, detail}) => Ok(skip(f"{name} uses {detail}"))
     Err(error) => Ok(answer("parse_error", .Text(error.message)))

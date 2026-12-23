@@ -19,6 +19,8 @@ implementation — see
   oneofs, enums, and service and method metadata, with type names resolved.
 - `src/xgrpc/typed.xsh` — decodes, merges, builds and encodes typed messages
   of a loaded set.
+- `src/xgrpc/protojson.xsh` — writes a typed message as JSON, with the forms of
+  the well-known types.
 - `src/xgrpc/show.xsh` — compact text of a typed message.
 - `src/xgrpc/descriptor.xsh` — bounded FileDescriptorProto decoder using
   the message codec: file name/package/syntax, top-level message names and
@@ -27,14 +29,14 @@ implementation — see
   oneof, source info and Editions are rejected explicitly.
 - `src/xgrpc/frame.xsh` — gRPC message framing (1-byte flag + 4-byte
   big-endian length) and HTTP/2 9-byte frame headers.
-- `tests/` — 79 tests: typed messages against Go goldens, golden vectors from the Go protobuf oracle,
+- `tests/` — 83 tests: typed messages and their JSON against Go goldens, golden vectors from the Go protobuf oracle,
   descriptorpb FileDescriptorProto goldens, roundtrips, packed/unpacked
   equivalence, packed fixed-width goldens and malformed lengths, IEEE
   binary32/binary64 boundary and rounding regressions, negative cases, and
   `tests/http2_exposure.xsh` (HTTP/1.1 head parser rejects the HTTP/2
   client preface and a binary SETTINGS frame header; see FEEDBACK.md F-01).
-- `fixtures/conformance.xsh` — testee for upstream's conformance protocol,
-  Protobuf payloads only. PARITY.md has the results and says which runner was used.
+- `fixtures/conformance.xsh` — testee for upstream's conformance protocol:
+  Protobuf input, Protobuf or JSON output. PARITY.md has the results and says which runner was used.
 - `reference.lock.json` — pins and golden-oracle provenance.
 - `PARITY.md` — parity ledger. `FEEDBACK.md` — XSH deficiencies found.
 
@@ -67,6 +69,8 @@ let data = typed.encode(pool, point)?
 let again = typed.decode(pool, "xgrpc.lane2.Point", data)?
 ```
 
+`protojson.encode(pool, point)?` gives `{"x":3,"y":-4}`.
+
 `protoc` is a development tool here. At run time only the descriptor set is
 needed. `decode`, `merge` and `encode` take limits, by default 4 MiB and 100
 nested levels.
@@ -90,10 +94,10 @@ nested levels.
 ## Status
 
 Implemented: wire codec, flat schema codec, typed messages for proto2,
-proto3 and edition 2023 descriptor sets, a conformance testee, FileDescriptorProto metadata decoder and framing
+proto3 and edition 2023 descriptor sets, their JSON form as output, a conformance testee, FileDescriptorProto metadata decoder and framing
 helpers.
 Not supported (see PARITY.md): editions other than 2023, extension values as typed fields,
-MessageSet, default values, JSON and text formats, `.proto` parsing and code
-generation, conversions for well-known types, HTTP/2 transport (current XSH exposure audit in FEEDBACK.md F-01),
+MessageSet, default values, JSON input, the text format, `.proto` parsing and code
+generation, HTTP/2 transport (current XSH exposure audit in FEEDBACK.md F-01),
 metadata/status/trailers, TLS, compression, deadlines/cancellation, and any
 RPC client/server.

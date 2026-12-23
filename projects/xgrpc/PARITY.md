@@ -29,8 +29,8 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 | FileDescriptorProto decoder, full schema | not extended | `descriptor.decode_file` still rejects nested types, enums, services, options, oneofs and Editions (tests/descriptor.xsh `rejects_unsupported_descriptor_scope`). Use `schema.load` for those. |
 | Code generation from .proto | deferred | L2; no generator framework per campaign rules |
 | Maps, oneof, presence, evolution in the flat `message` codec | unsupported | Use `typed`, next section. |
-| Well-known types (Timestamp, Duration, wrappers, Any) | deferred | L2; wrapperspb goldens verified at wire level only |
-| JSON mapping | deferred | out of L1 scope |
+| Well-known types (Timestamp, Duration, wrappers, Any) | JSON output only | See "JSON". On the wire they are plain messages |
+| JSON mapping | output done, input deferred | See "JSON" |
 
 
 ## Typed messages from a descriptor set
@@ -58,8 +58,8 @@ runs, and by the goldens in [tests/typed.xsh](tests/typed.xsh).
 | MessageSet types | unsupported, `TypedError.UnsupportedType` when used |
 | Extension values | kept as unknown fields, not typed. Declarations are ignored |
 | Default values, options other than `packed`, `map_entry` and `message_set_wire_format` | ignored |
-| Well-known types | plain messages, no Timestamp, Any or wrapper conversions |
-| JSON and text formats, code generation, `.proto` parsing | not attempted |
+| Well-known types | plain messages, apart from their JSON form |
+| Text format, code generation, `.proto` parsing | not attempted |
 
 The comparison uses protoc 37.1, Go `dynamicpb` v1.36.12, and the pinned pure
 Python runtime through upstream's own `conformance/conformance_python.py`. That
@@ -169,6 +169,33 @@ The flat `message` codec is stricter than the references in two ways that
 `typed` is not: it rejects a field with another wire type instead of keeping it
 as unknown, and a varint above 32 bits in a 32-bit field instead of truncating.
 
+## JSON
+
+`protojson.encode` writes a typed message by the ProtoJSON mapping: JSON names,
+enums by name, 64-bit integers as strings, bytes as padded base64, `NaN`,
+`Infinity` and `-Infinity` as strings, maps as objects, and the forms of Any,
+Timestamp, Duration, FieldMask, Struct, Value, ListValue, the nine wrappers and
+NullValue. Floats have the fewest digits that read back as the same binary32 or
+binary64 number.
+
+| Case | What `encode` does |
+|---|---|
+| Absent fields | left out. There is no option to write them, or to keep proto names or enum numbers |
+| Unknown fields, and so extension values | left out |
+| Timestamp or Duration out of range, or nanoseconds with the wrong sign | refused |
+| FieldMask path that would not read back | refused |
+| Value without a kind, or with a number that is not finite | refused, like Go. C++ leaves out an empty Value |
+| Any whose type is not in the pool, or whose URL has no `/` | refused |
+| Empty in an Any | `{"@type": ...}`. Go adds `"value":{}`, which upstream's C++ reader refuses |
+| Limits | those of `typed`: 4 MiB of output and 100 levels by default, counted as on the wire |
+
+[json_test.go](dev/oracle/json_test.go) compares it with Go `protojson` v1.36.12.
+Of 1,500 seeded messages both write 1,331 and refuse 169. Each pair is the same
+document, where numbers are compared as exact fractions, so the digits must agree
+too. Go also reads the same message from both, with the sign of each zero.
+[tests/protojson.xsh](tests/protojson.xsh) holds 46 more from Go, 31 written and 15
+refused, compared as text.
+
 ## Conformance suite
 
 [fixtures/conformance.xsh](fixtures/conformance.xsh) is a testee for upstream's
@@ -177,33 +204,44 @@ conformance protocol: a length and a `ConformanceRequest` on stdin, a length and
 C++ program that needs the headers of abseil-cpp and jsoncpp, which are not in the
 pinned archives.
 
-[suite_test.go](dev/oracle/suite_test.go) replaces it. It holds a hand copy of the
-cases with a Protobuf payload from `binary_json_conformance_suite.cc` at the pinned
-commit, with upstream's names, bytes and levels, and judges the answers with Go
-`dynamicpb` where upstream uses C++. Upstream's Python testee is run on 3,004 of
-these cases, without those that ask for JSON or that Go cannot judge. It passes 2,975
-and fails 29, and these are the cases that upstream's `failure_list_python.txt`
-names for Protobuf input. So the 29 names exist in the copy, and each other case
-has the answer that upstream's runtime gives. This cannot show that the copy is
-complete: apart from the 29 names, nothing compares it with upstream's list of cases.
+[suite_test.go](dev/oracle/suite_test.go) replaces it. It takes the cases of
+`binary_json_conformance_suite.cc` at the pinned commit, with upstream's names,
+bytes and levels, from two places. Those that build a Protobuf payload are copied by
+hand. The JSON cases are read from the C++ file itself by
+[json_cases_test.go](dev/oracle/json_cases_test.go), which fails on a call that it does
+not understand. Two loops, five messages built in C++ and 28 validators are written
+again in Go.
+
+Go judges the answers where upstream uses C++. A Protobuf answer is parsed with
+`dynamicpb` and compared as a message. A JSON answer is handled as upstream does it:
+it is parsed back, here with `protojson`, and the resulting message is compared with
+the expected one. For the validator cases it is read as strict JSON, without duplicate
+names, and the validator looks at the values.
+
+Upstream's Python testee is run on all 6,280 cases of types that Go can load. It passes
+6,099 and fails 181, and these are exactly the cases that upstream's
+`failure_list_python.txt` names. So each name on that list exists here, and each other
+case has the answer that upstream's runtime gives. This cannot show that the hand
+copy is complete.
 
 The test pins every count of both runs, so a case cannot disappear unnoticed. A skip counts
-only for JSON output, for a type that Go cannot judge, and for four invalid MessageSet
+only for JSON input, for a type that Go cannot judge, and for four invalid MessageSet
 inputs named in the test. Any other skip is a failure.
 
-| 4,274 cases | Count |
-|---|---:|
-| Passed | 2,999 |
-| Skipped, JSON output asked for | 1,257 |
-| Skipped, MessageSet | 14 |
-| Skipped, editions 2026 and unstable | 3 |
-| Failed | 1 |
+| 6,358 cases | Required | Recommended | All |
+|---|---:|---:|---:|
+| Passed, Protobuf output | 2,029 | 970 | 2,999 |
+| Passed, JSON output | 1,256 | 64 | 1,320 |
+| Skipped, JSON input | | | 2,016 |
+| Skipped, MessageSet | | | 14 |
+| Skipped, editions 2026 and unstable | | | 8 |
+| Failed | 0 | 1 | 1 |
 
 The failure is `Recommended.Editions.ProtobufInput.RejectInvalidUtf8.String.Extension`:
 extensions are unknown fields here, so nothing says that the bytes are text. The
 Python runtime fails it too.
 
-Not copied: every case with JSON or text format input, and upstream's performance
+Not included: every case with text format input, and upstream's performance
 cases, which its runner only runs on request. One case failed at first,
 `BadTag_OverlongVarint`: a tag of more than five bytes was accepted. It is now
 rejected, although Go and Python accept it.
@@ -320,7 +358,7 @@ for the independent reference.
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean.
-- `.tools/xsht test` (from `projects/xgrpc`) — **79 passed, 0 failed**:
-  20 wire, 18 message, 6 frame, 8 descriptor, 23 typed, 1 growth, 3 http2_exposure
+- `.tools/xsht test` (from `projects/xgrpc`) — **83 passed, 0 failed**:
+  20 wire, 18 message, 6 frame, 8 descriptor, 23 typed, 4 protojson, 1 growth, 3 http2_exposure
   (`tests/http2_exposure.xsh`: HTTP/2 preface and SETTINGS frame rejected by
   the HTTP/1.1 head parser, HTTP/1.1 gRPC-shaped head accepted).

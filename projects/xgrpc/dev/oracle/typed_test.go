@@ -289,6 +289,12 @@ func parseResults(t *testing.T, out []byte, want int) []result {
 
 func (r *reference) xsh(t *testing.T, rows []row) []result {
 	t.Helper()
+	return parseResults(t, r.driver(t, "decode", rows), len(rows))
+}
+
+// driver runs one mode of fixtures/typed.xsh on rows.
+func (r *reference) driver(t *testing.T, mode string, rows []row) []byte {
+	t.Helper()
 	var input strings.Builder
 	for _, item := range rows {
 		fmt.Fprintf(&input, "%s %s\n", item.kind, base64.StdEncoding.EncodeToString(item.data))
@@ -297,7 +303,7 @@ func (r *reference) xsh(t *testing.T, rows []row) []result {
 	if err := os.WriteFile(path, []byte(input.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return parseResults(t, run(t, project(t), "xsh", "fixtures/typed.xsh", "decode", r.set, path), len(rows))
+	return run(t, project(t), "xsh", "fixtures/typed.xsh", mode, r.set, path)
 }
 
 func (r *reference) golang(t *testing.T, item row) result {
@@ -1286,6 +1292,26 @@ func TestTypedDamagedMessages(t *testing.T) {
 	t.Logf("%d damaged messages, %d accepted and %d rejected: %s", len(rows), accepted, len(rows)-accepted, summary(classes))
 }
 
+// goldenFiles compares files with what the references give now.
+func goldenFiles(t *testing.T, dir string, files map[string][]byte) {
+	t.Helper()
+	for name, want := range files {
+		path := filepath.Join(dir, name)
+		if os.Getenv("XGRPC_UPDATE") != "" {
+			if err := os.WriteFile(path, want, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s is stale", name)
+		}
+	}
+}
+
 // TestTypedGoldens keeps the files that tests/typed.xsh reads equal to what
 // the pinned protoc and Go produce. XGRPC_UPDATE=1 rewrites them.
 func TestTypedGoldens(t *testing.T) {
@@ -1323,21 +1349,7 @@ func TestTypedGoldens(t *testing.T) {
 		add(row{shape, r.generated(t, s, shape)})
 		add(row{tree, r.generated(t, s, tree)})
 	}
-	for name, want := range map[string][]byte{"lane.binpb": descriptors, "goldens.txt": []byte(lines.String())} {
-		path := filepath.Join(typed, name)
-		if os.Getenv("XGRPC_UPDATE") != "" {
-			if err := os.WriteFile(path, want, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		got, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Errorf("%s is stale", name)
-		}
-	}
+	goldenFiles(t, typed, map[string][]byte{"lane.binpb": descriptors, "goldens.txt": []byte(lines.String())})
 	t.Logf("lane.binpb and %d golden rows are current", rows)
 }
 

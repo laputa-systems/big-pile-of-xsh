@@ -108,7 +108,8 @@ pure word_hex(word: Int) -> Str {
   if let Ok(raw) = bytes.pack_be(word, 4) { raw.hex() } else { "" }
 }
 
-pure zero_of(kind: message.Kind) -> message.Value {
+## The zero of a scalar kind.
+export pure zero_of(kind: message.Kind) -> message.Value {
   match kind {
     message.UInt32 | .UInt64 | .Fixed32 | .Fixed64 => .Unsigned(0, 0)
     message.F32 | .F64 => .Real(0.0)
@@ -120,8 +121,9 @@ pure zero_of(kind: message.Kind) -> message.Value {
   }
 }
 
-# Negative zero is not the default of an implicit-presence float.
-pure is_zero(value: message.Value) -> Bool {
+## Whether a value is the zero of its kind, which a field without presence does
+## not store. Negative zero is not.
+export pure is_zero(value: message.Value) -> Bool {
   match value {
     message.Number(n) => n == 0
     message.EnumValue(n) => n == 0
@@ -477,8 +479,8 @@ pure pair_of(pool: schema.Pool, name: Str, entry: Message) -> Result[Pair, Typed
   Ok(Pair(key:, value: entry.fields.get(2) ?? fallback))
 }
 
-# Fails when a required field is absent at any level.
-pure check_required(pool: schema.Pool, item: Message) -> Result[Unit, TypedError] {
+## Fails when a required field is absent at any level.
+export pure check_required(pool: schema.Pool, item: Message) -> Result[Unit, TypedError] {
   return when ! pool.has_required
 
   let own = type_of(pool, item.type_name)?
