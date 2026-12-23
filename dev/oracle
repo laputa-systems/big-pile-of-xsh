@@ -251,7 +251,7 @@ xgeo)
     count=$(wc -l < res-cells)
     echo "$count cells to check centers for"
     case "$target" in
-        aarch64-unknown-linux-gnu) test "$count" -gt 39300 ;;
+        aarch64-unknown-linux-gnu) test "$count" -eq 39413 ;;
         *) test "$count" -eq 39409 ;;
     esac
     (cd "$project" && xsh reference/resolutions.xsh centers "$work/res-cells") > res-centers
