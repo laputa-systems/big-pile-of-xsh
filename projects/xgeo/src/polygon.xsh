@@ -16,7 +16,8 @@ export const MAX_WORK = 20000000
 
 ## An outer loop and the holes in it, in radians. Loops close themselves and wind either way.
 ## A side spans less than 180 degrees of longitude: a longer one is taken to cross the
-## antimeridian. A loop around a pole is not supported, as in H3.
+## antimeridian. A loop around a pole is not supported, as in H3, and neither is one that
+## crosses the antimeridian and also reaches longitude 0.
 export type Polygon = {outer: List[geo.LatLng], holes: List[List[geo.LatLng]] = []}
 
 const PI = 3.141592653589793
@@ -420,9 +421,7 @@ pure polygon_holds_box(outer: Loop, holes: List[Loop], box: Box) -> Bool {
   return false when ! in_polygon(outer, holes, points[0]) or loop_crosses_box(outer, box)
   let area = {...make_loop(points), box: box}
   for hole in holes {
-    if ! hole.vertices.is_empty() {
-      return false when in_loop(area, hole.vertices[0]) or loop_crosses_box(hole, box)
-    }
+    return false when in_loop(area, hole.vertices[0]) or loop_crosses_box(hole, box)
   }
 
   true
@@ -496,13 +495,35 @@ pure around_pole(vertices: List[geo.LatLng]) -> Bool {
   turned.abs() > PI
 }
 
+# A loop across the antimeridian is measured in longitudes from 0 to 360 degrees. One that also
+# touches or crosses longitude 0 does not fit there, and H3 returns wrong cells for it.
+pure reaches_both_meridians(vertices: List[geo.LatLng]) -> Bool {
+  return false when vertices.is_empty()
+  var antimeridian = false
+  var zero = false
+  var last = vertices[-1]
+  for vertex in vertices {
+    if (vertex.lng - last.lng).abs() > PI {
+      antimeridian = true
+    } else if vertex.lng * last.lng <= 0.0 {
+      zero = true
+    }
+
+    last = vertex
+  }
+
+  antimeridian and zero
+}
+
 ## The cells whose centers lie in a polygon, in ascending order. More than `max_cells` of them
 ## give `TooManyCells` before they are listed. A vertex that is not a latitude within 90 and a
-## longitude within 180 degrees gives `InvalidLatLng`, a loop around a pole `InvalidPolygon` and a polygon with too many vertices for
-## its extent and resolution `TooMuchWork`.
+## longitude within 180 degrees gives `InvalidLatLng`. A loop around a pole, or one that crosses
+## the antimeridian and also reaches longitude 0, gives `InvalidPolygon`. A polygon with too
+## many vertices for its extent and resolution gives `TooMuchWork`. Holes without a vertex are
+## ignored.
 export pure polygon_to_cells(polygon: Polygon, resolution: Int, max_cells: Int) -> Result[List[Int], cell.CellError] {
   fail .UnsupportedResolution when resolution < 0 or resolution > 15
-  let rings = [polygon.outer] + polygon.holes
+  let rings = [polygon.outer] + [vertices for vertices in polygon.holes if ! vertices.is_empty()]
   for vertices in rings {
     for vertex in vertices {
       fail .InvalidLatLng unless on_sphere(vertex)
@@ -510,7 +531,7 @@ export pure polygon_to_cells(polygon: Polygon, resolution: Int, max_cells: Int) 
   }
 
   for vertices in rings {
-    fail .InvalidPolygon when around_pole(vertices)
+    fail .InvalidPolygon when around_pole(vertices) or reaches_both_meridians(vertices)
   }
 
   fail .TooManyCells when max_cells < 0 or max_cells > MAX_CELLS
@@ -518,7 +539,7 @@ export pure polygon_to_cells(polygon: Polygon, resolution: Int, max_cells: Int) 
   let cell_work = ([vertices.len() for vertices in rings] |> sum) + 100
   fail .TooMuchWork when BASE_CELL_BOUNDS.len() * cell_work > MAX_WORK
   let outer = make_loop(polygon.outer)
-  let holes = [make_loop(vertices) for vertices in polygon.holes]
+  let holes = [make_loop(vertices) for vertices in rings[1..]]
 
   # Go down one resolution at a time. A cell whose descendants are all inside is set aside,
   # one whose descendants may be inside is replaced by its children.
