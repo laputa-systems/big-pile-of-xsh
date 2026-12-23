@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand"
 	"net"
 	"os/exec"
@@ -598,7 +599,45 @@ func TestRefusals(t *testing.T) {
 	})
 }
 
+// headerWriter returns what nats.go sends as the header block of a message.
+func headerWriter(t *testing.T) func(*nats.Msg) string {
+	t.Helper()
+	s := newScriptedServer(t)
+	opened := make(chan *nats.Conn, 1)
+	go func() {
+		c, err := nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", s.port))
+		if err != nil {
+			t.Error(err)
+		}
+		opened <- c
+	}()
+	conn, reader := s.accept(t)
+	c := <-opened
+	if c == nil {
+		t.FailNow()
+	}
+	t.Cleanup(c.Close)
+	return func(m *nats.Msg) string {
+		t.Helper()
+		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		if err := c.PublishMsg(m); err != nil {
+			t.Fatal(err)
+		}
+		line, err := reader.ReadString('\n')
+		var head, total int
+		if _, scanned := fmt.Sscanf(line, "HPUB x %d %d\r\n", &head, &total); err != nil || scanned != nil || head != total {
+			t.Fatalf("%q, %v, %v", line, err, scanned)
+		}
+		block := make([]byte, total+2)
+		if _, err := io.ReadFull(reader, block); err != nil {
+			t.Fatal(err)
+		}
+		return string(block[:total])
+	}
+}
+
 func TestHeaderCodec(t *testing.T) {
+	written := headerWriter(t)
 	blocks := []string{
 		"NATS/1.0\r\n\r\n", "NATS/1.0\r\nA: b\r\n\r\n", "NATS/1.0\nA:b\nA: c \n\n", "NATS/1.0 503\r\n\r\n",
 		"NATS/1.0 100 Idle Heartbeat\r\nX:\r\n\r\n", "NATS/1.0\t404\r\n\r\n", "NATS/1.0 50\r\n\r\n", "NATS/1.0503\r\n\r\n",
@@ -621,6 +660,20 @@ func TestHeaderCodec(t *testing.T) {
 		}
 		blocks = append(blocks, block)
 	}
+	// Most of those have no header that can be written again, these all do.
+	names := []string{"Key", "key", "Other", "X-1", "!~", "Nats-Msg-Id"}
+	values := []string{" ", "\t", "\r", "a", "b c", ":", "ü", "\x00", "\u00a0", "\u0085", "\v", "503"}
+	for range 500 {
+		block := "NATS/1.0\r\n"
+		for range 1 + random.Intn(4) {
+			block += names[random.Intn(len(names))] + ":"
+			for range random.Intn(6) {
+				block += values[random.Intn(len(values))]
+			}
+			block += "\r\n"
+		}
+		blocks = append(blocks, block+"\r\n")
+	}
 	var in strings.Builder
 	for _, block := range blocks {
 		// An empty line ends the input, so the empty block is left to the native test.
@@ -635,7 +688,7 @@ func TestHeaderCodec(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	good, index := 0, 0
+	good, index, again := 0, 0, 0
 	for _, block := range blocks {
 		if block == "" {
 			continue
@@ -699,14 +752,25 @@ func TestHeaderCodec(t *testing.T) {
 		if (pieces[3] == "bad") == valid {
 			t.Errorf("%q: encoding again gave %s", block, pieces[3])
 		} else if valid && len(message.Header) > 0 {
-			trimmed, err := nats.DecodeHeadersMsg([]byte(text(pieces[3])))
-			size := message.Size() - len("x")
-			if err != nil || len(trimmed) != len(message.Header) {
-				t.Errorf("%q: nats.go reads what xsh wrote as %v, %v (size %d)", block, trimmed, err, size)
+			// Names, values and the order of the values of one name.
+			again++
+			block, wanted := text(pieces[3]), written(message)
+			mine, err := nats.DecodeHeadersMsg([]byte(block))
+			if err != nil {
+				t.Errorf("%q: nats.go refuses what xsh wrote: %v", block, err)
+				continue
+			}
+			theirs, err := nats.DecodeHeadersMsg([]byte(wanted))
+			if err != nil {
+				t.Fatalf("%q: %v", wanted, err)
+			}
+			if fmt.Sprintf("%q", mine) != fmt.Sprintf("%q", theirs) || len(block) != len(wanted) {
+				t.Errorf("xsh wrote %q, nats.go %q", block, wanted)
 			}
 		}
 	}
-	if index != len(lines) || good < 250 {
-		t.Errorf("%d lines for %d blocks, %d good", len(lines), index, good)
+	t.Logf("%d blocks, %d good, %d written again", index, good, again)
+	if index != len(lines) || good < 250 || again < 500 {
+		t.Errorf("%d lines for %d blocks, %d good, %d written again", len(lines), index, good, again)
 	}
 }

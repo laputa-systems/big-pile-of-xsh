@@ -70,7 +70,7 @@ proc obey(now: session.Session, words: List[Str]) -> Result[Done, Error] {
     }
     else => Done(
       now,
-      f"{phase(now.status)} reconnects={now.reconnects} attempts={now.attempts} pending={now.pending_bytes} kept={now.kept.len()}",
+      f"{phase(now.status)} reconnects={now.reconnects} attempts={now.attempts} pending={now.pending_bytes} kept={now.kept_count}",
     )
   }
 }

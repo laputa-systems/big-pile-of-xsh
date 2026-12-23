@@ -21,14 +21,13 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 | `src/headers.xsh` | Reads and writes header blocks |
 | `src/client_demo.xsh` | Client demo entry point (`cli main demo`) |
 | `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main, loopback poll contract) |
-| `tests/frame_test.xsh` | 20 pure parser/encoder tests (spec-derived vectors) |
+| `tests/frame_test.xsh` | 21 pure parser/encoder tests (spec-derived vectors) |
 | `tests/broker_test.xsh` | 22 pure routing tests: subjects, no echo, queue fairness, fanout, multiple groups, bounded UNSUB limits, UNSUB/connection removal |
 | `tests/options_test.xsh` | 3 tests of the CONNECT options |
 | `tests/outbox_test.xsh` | 7 tests of the queue and of the send progress it relies on |
 | `tests/integration_test.xsh` | 31 tests on loopback: broker subprocess with the XSH client or raw bytes, and the client against scripted servers |
-| `tests/session_test.xsh` | 5 tests of `src/session.xsh` against a broker that stops and starts, and of header blocks |
+| `tests/session_test.xsh` | 12 tests of `src/session.xsh` against a broker that stops and starts and against a scripted server, of what INFO sets, and of header blocks |
 | `tests/concurrency_test.xsh` | 3 concurrency regressions: bounded loopback poll contract, shared-listener par-map accept, owner-driven work-list queue |
-| `bench/` | Throughput smoke notes (see below) |
 
 ## Run
 
@@ -90,7 +89,7 @@ peer to read. A peer that falls too far behind is dropped, as nats-server does
 - The same raw bytes to the pinned nats-server and to xnats, compared byte for
   byte: `oracle/protocol_test.go`, with the remaining differences in
   [PARITY.md](PARITY.md#protocol-answers).
-- Native suite: 91 passed, 0 failed, including deterministic queue-group
+- Native suite: 99 passed, 0 failed, including deterministic queue-group
   round-robin, fanout to plain subscribers, multiple independent groups,
   bounded UNSUB limits with already-delivered, repeated-request and queue
   cleanup cases, UNSUB/disconnect member removal, the bounded loopback poll
@@ -100,13 +99,14 @@ peer to read. A peer that falls too far behind is dropped, as nats-server does
 
 ## Benchmark
 
-The comparison with nats-server is in [PARITY.md](PARITY.md#load): about 10,000
+The comparison with nats-server is in [PARITY.md](PARITY.md#load): 6,000 to 10,000
 messages a second from one publisher to one subscriber, where nats-server
-handles 650,000. The first smoke run follows.
+handles several hundred thousand. `BenchmarkBroker` and `BenchmarkLoad` in `oracle/`
+check every payload, its order and the number of deliveries.
 
-Single connection, Python publisher/subscriber, 2000 small messages on one
+The first smoke run, on 2026-12-20: single connection, Python publisher/subscriber, 2000 small messages on one
 subject through the XSH broker: 2000/2000 deliveries in 0.192 s
 (~10.4k msg/s end-to-end, poll-loop bound). This is a correctness smoke, not
 a benchmark claim; L3 targets (100k msg/s) are not met by this design and are
-recorded as such in `PARITY.md`. Reproduce with `bench/bench.py` (copy the
-script from the lane evidence) against a running broker.
+recorded as such in `PARITY.md`. Its script is gone, because `BenchmarkBroker` does the
+same on one connection and checks more.

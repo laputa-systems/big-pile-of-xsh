@@ -64,6 +64,14 @@ test oversized_payload_is_error {
   }
 }
 
+test a_caller_may_set_the_payload_limit {
+  assert frame.parse_frame(b"MSG a 1 4\r\nabcd\r\n", max_payload: 3) is Err(_)
+  let whole = frame.parse_frame(b"MSG a 1 3\r\nabc\r\n", max_payload: 3)?
+  assert whole?.payload == b"abc"
+  assert frame.parse_frame(b"MSG a 1 1048577\r\n") is Err(_)
+  assert frame.parse_frame(b"MSG a 1 1048577\r\n", max_payload: 1048577)? == null
+}
+
 test payload_without_crlf_is_error {
   let parsed = frame.parse_frame(b"PUB foo 5\r\nhelloXX")
   match parsed {

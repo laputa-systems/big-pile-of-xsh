@@ -13,7 +13,8 @@ export const MAX_HEADER = 65536
 ## Most bytes that nats-server takes after the operation in any other line.
 export const MAX_CONTROL = 4096
 
-## Maximum declared payload in bytes for one PUB/MSG frame.
+## Maximum declared payload in bytes for one PUB/MSG frame, unless the caller
+## of `parse_frame` gives another.
 export const MAX_PAYLOAD = 1048576
 
 ## Maximum number of tokens in one header line.
@@ -99,7 +100,7 @@ pure line_end(buf: Bytes, at: Int) -> Int {
 ## As in nats-server a line may end with LF alone, a payload may not.
 ## A broker passes `from_client`: a line may then be no longer than MAX_CONTROL,
 ## and MSG and HMSG are lines like any other, for the caller to refuse.
-export pure parse_frame(buf: Bytes, from_client = false) -> Result[Frame?, FrameError] {
+export pure parse_frame(buf: Bytes, from_client = false, max_payload = MAX_PAYLOAD) -> Result[Frame?, FrameError] {
   guard let at = buf.find(b"\n") else {
     # One more byte can be the CR of a line that still fits.
     fail .TooLong() when buf.len() > MAX_HEADER + 1
@@ -125,7 +126,7 @@ export pure parse_frame(buf: Bytes, from_client = false) -> Result[Frame?, Frame
       let split = if with_header { parse_size(line.tokens[-2]) } else { 0 }
       fail .BadSize("non-decimal size") when size < 0 or split < 0
       fail .BadSize("header size larger than the total size") when split > size
-      fail .TooBig() when size > MAX_PAYLOAD
+      fail .TooBig() when size > max_payload
       let end = start + size
       return Ok(null) when buf.len() < end + 2
       if buf.byte_at(end) != 13 or buf.byte_at(end + 1) != 10 { fail .Unknown() }
