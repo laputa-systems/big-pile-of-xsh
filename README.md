@@ -91,8 +91,8 @@ the digest of its output. `dev/oracle LANE` takes each digest from the reference
 ### XMCP workloads
 
 [XMCP](https://github.com/laputa-systems/xmcp) stays in its own repository.
-`sources.lock.json` pins commit `fc258e13` by archive SHA-256 and size, with the
-XSH release `547ec45a` its own lock must name. `dev/acquire-xmcp` downloads that
+`sources.lock.json` pins commit `48a29951` by archive SHA-256 and size, with the
+XSH release `6a1d52c9` its own lock must name. `dev/acquire-xmcp` downloads that
 archive once into `.work/xmcp`, then verifies and extracts it offline.
 `dev/bench` puts the tree on the module path and runs three scripts from
 [dev/xmcp](dev/xmcp):
@@ -154,6 +154,33 @@ and cover both processes for stdio.
 Between the two sizes, an in-process call falls from 957,000 to 608,000
 instructions (-36%) and a stdio call from 2.64 to 2.08 million (-21%). CPU time was
 not compared because the machine was busy.
+
+### Effect of XSH #1260 and #1273
+
+Release `6a1d52c9` makes a named argument cost what a positional one does and runs small
+functions that guard, convert or build a `Result` in one step
+([XSH #1273](https://github.com/laputa-systems/xsh/pull/1273)), and rebuilds a record
+without reading the lists it only stores
+([XSH #1260](https://github.com/laputa-systems/xsh/pull/1260)). The same sources ran on
+`547ec45a` and `6a1d52c9` on a 4-core x86_64 cloud VM, and every output matched.
+Instructions come from callgrind, CPU from five alternating pairs of `dev/bench`.
+
+| Workload | Instructions, M | CPU pair ratio |
+|---|---:|---:|
+| Arrow, 8,192 pairs | 365.6 → 294.5 (-19%) | 0.86 (0.80 to 1.00) |
+| Wasm interpreter, 4,096 words | 20,613 → 18,149 (-12%) | 0.92 (0.83 to 0.95) |
+| Arrow table, 16,384 rows | 7,663 → 7,416 (-3%) | 0.96 (0.71 to 1.07) |
+| Automerge replay, 128 edits | 12,947 → 12,665 (-2%) | 0.99 (0.82 to 1.19) |
+| Protobuf, 8,192 pairs | 2,693 → 2,641 (-2%) | 0.84 (0.74 to 1.13) |
+| NATS routing, 4,096 frames | 3,501 → 3,436 (-2%) | 0.94 (0.65 to 0.98) |
+| PostgreSQL, 8,192 rows | 985.4 → 985.3 (0%) | 0.86 (0.77 to 1.20) |
+| Wasm, 128 modules | 3,392 → 3,385 (0%) | 1.20 (0.89 to 1.30) |
+| iCalendar, 2,176 occurrences | 7,655 → 7,647 (0%) | 0.86 (0.85 to 1.03) |
+| H3 grid, 1,920 cells | 13,995 → 13,992 (0%) | 0.90 (0.85 to 1.38) |
+| H3, 3,968 IDs | 541.0 → 539.3 (0%) | 1.00 (0.60 to 1.25) |
+| XMCP dispatch, 512 calls | 813.1 → 816.8 (0%) | 1.07 (1.00 to 1.13) |
+
+CPU time was noisy: only the Wasm interpreter and NATS rows have a range wholly below 1.00.
 
 ### Effect of XSH #1125 and #1197
 
