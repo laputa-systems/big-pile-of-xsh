@@ -129,6 +129,11 @@ test rejects_malformed_and_unsupported_streams { |ctx|
     ["run-end encoded"]: "unsupported type id in schema",
     ["large string in a list"]: "unsupported type id in schema",
     ["lz4 body"]: "compressed record batches are unsupported",
+    ["metadata length no multiple of 8"]: "IPC metadata length is not a multiple of 8",
+    ["custom metadata without a key"]: "custom metadata entry has no key or no value",
+    ["custom metadata without a value"]: "custom metadata entry has no key or no value",
+    ["int8 index -1 of 256 strings"]: "dictionary index out of range",
+    ["rows without columns"]: "empty batch must have length 0",
   }
   let lines = (ctx.core_dir / p"fixtures/rejected.tsv").read_text()?.trim().split("\n")
   let actual: Map[Str] = {

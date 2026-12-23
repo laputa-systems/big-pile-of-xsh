@@ -277,6 +277,28 @@ deltas = pa.ipc.IpcWriteOptions(emit_dictionary_deltas=True)
 steps = [words("a", None, "b"), words("a", "b", "c", "c"), words("a", "b", "c", "d")]
 growing = write_stream(steps, deltas)
 twins = write_stream([pa.record_batch([words("a", "b").column(0), words("c", "c").column(0)], names=["v", "w"])])
+many = pa.DictionaryArray.from_arrays(
+    pa.array([255, None, 128, 127, 0], pa.uint8()), pa.array([f"v{i}" for i in range(256)]), ordered=True)
+keyed = write_stream([pa.record_batch([pa.array([1])], schema=pa.schema([("a", pa.int64())], metadata={"k": "v"}))])
+
+
+def keyless(number):
+    """The stream with custom metadata whose entry has no key (0) or no value (1)."""
+    schema_at = follow(keyed, field(keyed, follow(keyed, 8), 2)[0])
+    entry = follow(keyed, follow(keyed, field(keyed, schema_at, 2)[0]) + 4)
+    data = bytearray(keyed)
+    pack_into("<H", data, field(keyed, entry, number)[1], 0)
+    return bytes(data)
+
+
+def unpadded():
+    """A stream whose batch metadata is 4 bytes longer than a multiple of 8, and its body right after it."""
+    data = bytearray(one(pa.array([1, 2, 3, 4], pa.int64())))
+    start, end = 8 + unpack_from("<I", data, 4)[0], body(data)
+    pack_into("<I", data, start + 4, end - start - 8 + 4)
+    return bytes(data[:end] + bytes(4) + data[end:-8] + bytes(4))
+
+
 cases = {
     "timestamp unit 4": edited(stamp, "<h", 4, lambda d: field(d, kind(d), 0)[0]),
     "timestamp unit -1": edited(stamp, "<h", -1, lambda d: field(d, kind(d), 0)[0]),
@@ -353,6 +375,12 @@ cases = {
     "run-end encoded": one(pa.RunEndEncodedArray.from_arrays([1], [7])),
     "large string in a list": one(pa.array([["a"]], pa.list_(pa.large_string()))),
     "lz4 body": one(pa.array([7] * 100, pa.int64()), pa.ipc.IpcWriteOptions(compression="lz4")),
+    "metadata length no multiple of 8": unpadded(),
+    "custom metadata without a key": keyless(0),
+    "custom metadata without a value": keyless(1),
+    "int8 index -1 of 256 strings": edited(
+        pa.DictionaryArray.from_arrays(pa.array([127], pa.int8()), many.dictionary), "<b", -1, index_position),
+    "rows without columns": write_stream([pa.RecordBatch.from_struct_array(pa.array([{}] * 5, pa.struct([])))]),
 }
 
 
@@ -581,19 +609,19 @@ hole = pa.DictionaryArray.from_arrays(pa.array([1, 0, None]), pa.array(["a", Non
 inputs["null in a dictionary"] = write_stream([pa.record_batch([hole], names=["w"])])
 inputs["two dictionaries"] = twins
 inputs["31 lists"] = one(nested(31))
+inputs["uint8 indices of 256 strings"] = one(many)
 sink = pa.BufferOutputStream()
 with pa.ipc.new_file(sink, steps[0].schema, options=deltas) as writer:
     for item in steps:
         writer.write_batch(item)
 inputs["file with dictionary deltas"] = sink.getvalue().to_pybytes()
-coded_kind = lambda kind: "dictionary" in str(kind)
-for name, batches in tables.items():
-    inputs["file " + name] = write_file(batches[:1] if any(map(coded_kind, batches[0].schema.types)) else batches)
+inputs |= {"file " + name: write_file(batches) for name, batches in tables.items()}
 assert len(messages(growing)) == 7
 
 # A few of them, with the values as PyArrow reads them, for the native tests.
 kept = ("every flat type 1", "random 3", "random 4", "random 14", "random 24", "dictionary replaced",
-        "dictionary deltas", "null in a dictionary", "31 lists", "file every flat type 2", "file with dictionary deltas")
+        "dictionary deltas", "null in a dictionary", "31 lists", "file every flat type 2", "file with dictionary deltas",
+        "uint8 indices of 256 strings")
 lines = "".join(f"{name}\t{described(read_any(inputs[name]))}\t{b64encode(inputs[name]).decode()}\n" for name in kept)
 fixture = fixtures / "values.tsv"
 if write:
@@ -602,12 +630,15 @@ else:
     assert fixture.read_text() == lines
 
 with TemporaryDirectory() as directory:
-    count = 0
+    count = batch_count = 0
     for (name, data), (verdict, text) in zip(inputs.items(), values_of(inputs.values(), directory), strict=True):
-        expected = described(read_any(data))
+        original = read_any(data)
+        expected = described(original)
         assert (verdict, text) == ("ok", expected), (name, text[:300], expected[:300])
-        count += expected.count(" ") + expected.count("=")
-    print(f"PyArrow {pa.__version__} and XSH read the same {count} values from {len(inputs)} streams and files")
+        batch_count += len(original)
+        count += sum(item.num_rows * item.num_columns for item in original)
+    print(f"PyArrow {pa.__version__} and XSH read the same {count} column values in {batch_count} batches "
+          f"from {len(inputs)} streams and files")
 
     source, output = Path(directory, "in"), Path(directory, "out")
     for name, data in inputs.items():

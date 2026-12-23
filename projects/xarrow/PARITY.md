@@ -30,13 +30,13 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 | 20 | Explicit errors for types and field parameters outside the scope | yes | done | `fixtures/rejected.tsv`, `rejects_malformed_and_unsupported_streams` |
 | 21 | int8, int16, uint8 to uint64, float32, date64, time32, time64, duration | L2 | done | `tests/t_values.xsh`, [comparison](#other-types-and-the-file-format) |
 | 22 | binary, fixed-size binary | L2 | done | same |
-| 23 | list and struct, nested to 32 levels, sliced, with nulls and unused child values | L2 | done | same |
+| 23 | list and struct, up to 31 of them around a flat field, sliced, with nulls and unused child values | L2 | done | same |
 | 24 | dictionary-encoded utf8: any index type, deltas, replacement | L2 | read only | same; a write is refused, `types.plain_batch` turns it into strings |
 | 25 | IPC file format | L2 | done | same; the writer names no dictionaries, because it writes none |
 
 ## Verification summary
 
-- `xsht check` on the lane is clean (18 files) and all 87 tests pass.
+- `xsht check` on the lane is clean (18 files) and all 92 tests pass.
 - Native tests include five primitive types and nullable fields in the same reference batch.
 - Independent oracle: `fixtures/verify.py` (Python stdlib only, written from the pinned `.fbs`/spec text, not from XSH code) decodes `fixtures/expected_stream.hex` and asserts schema fields, node/buffer metadata, and every body buffer byte (validity bits, int/float encodings, Utf8 offsets/data, bool/int64 extremes). `tests/t_golden.xsh` regenerates the stream with the XSH writer and compares its hex to the checked-in fixture byte-for-byte.
 - `fixtures/interop.py` checks schema and every value, then independently builds a matching batch. The 800-byte reference stream uses an EOS marker and omitted validity buffers. The native golden test compares both schema and values. This exposed an extra union table, incorrect field and alignment offsets, missing empty type vtables, unpadded metadata length and byte-wide boolean storage.
@@ -55,7 +55,7 @@ The [original findings](FEEDBACK.md) led to signed field and float conversions. 
 
 A value is the raw count since 1970-01-01. The zone is text that is carried unchanged; xarrow does not look it up or convert civil time. An empty zone reads as no zone, as in PyArrow, and is refused on write.
 
-`fixtures/rejected.tsv` holds 77 streams from PyArrow, most with one value changed, and records whether PyArrow's full validation rejects each. XSH rejects all of them and the native test checks each message. PyArrow rejects 45. The others are valid Arrow that xarrow does not support, or damage that PyArrow lets through: a timestamp or duration unit of 4, a zone that is not UTF-8, a null count that contradicts the bitmap, a schema marked with another byte order, and child fields under an integer. Nine streams that this list held while their types were unsupported (date64, time32, duration, unsigned integers, float32, list, dictionary) are now read and compared below. Of the unsupported ones, three concern framing and versions, not types:
+`fixtures/rejected.tsv` holds 82 streams from PyArrow, most with one value changed, and records whether PyArrow's full validation rejects each. XSH rejects all of them and the native test checks each message. PyArrow rejects 48. The others are valid Arrow that xarrow does not support, or damage that PyArrow lets through: a timestamp or duration unit of 4, a zone that is not UTF-8, a null count that contradicts the bitmap, a schema marked with another byte order, child fields under an integer, and a metadata length that is not a multiple of 8. Nine streams that this list held while their types were unsupported (date64, time32, duration, unsigned integers, float32, list, dictionary) are now read and compared below. Of the unsupported ones, three concern framing and versions, not types:
 
 - V4 metadata, written before Arrow 1.0. Only V5 is read, in the schema and in every batch.
 - Legacy framing without the `0xFFFFFFFF` continuation marker, written before Arrow 0.15.
@@ -69,11 +69,11 @@ That list exposed two defects in the earlier reader. It ignored `Int.is_signed`,
 
 ## Other types and the file format
 
-`fixtures/interop.py` makes 83 tables with a fixed seed: three with every flat type and its extreme values, and 80 with random types, up to four levels of lists and structs, no, some or only nulls, unused values before, after and under null lists, and slices at offsets that are not multiples of eight. Each goes through the stream and the file format. Six more inputs hold dictionary deltas, replaced dictionaries, a null inside a dictionary, two dictionaries and 31 nested lists.
+`fixtures/interop.py` makes 83 tables with a fixed seed: three with every flat type and its extreme values, and 80 with random types, up to four levels of lists and structs, no, some or only nulls, unused values before, after and under null lists, and slices at offsets that are not multiples of eight. Each table is one stream and one file, both with the same four batches: the table, two slices and an empty batch. Seven more inputs hold dictionary deltas (a stream and a file), replaced dictionaries, a null inside a dictionary, two dictionaries, 31 nested lists and uint8 indices up to 255.
 
-- Read: `fixtures/show.xsh` prints every value XSH decoded, and the script prints the same text from PyArrow. This compares values, not rewritten bytes, so a uint32 read as an int32 would show. 11,892 values from 172 streams and files.
-- Write: XSH writes each input again as a stream and as a file. PyArrow validates it fully and compares schema and values: 344 streams and files.
-- Damage: 4,000 copies of small streams and files with one to three bytes changed, some cut short. PyArrow refuses 3,224 and XSH refuses all of these. PyArrow accepts 776. XSH reads 534 of them, always with the same values, and refuses 242. The printed list gives its reasons; most are buffer extents outside the body or overlapping ones, which PyArrow does not check for buffers it does not use. While writing this, three further seeds of 6,000 copies each gave no input that PyArrow refuses and XSH accepts.
+- Read: `fixtures/show.xsh` prints every value XSH decoded, and the script prints the same text from PyArrow. This compares values, not rewritten bytes, so a uint32 read as an int32 would show. 12,978 column values (rows times columns; a list or struct counts as one) in 677 batches from 173 streams and files. The text does not show index types or the ordered flag; `dictionary_encoding_parameters` checks those in PyArrow's bytes, and `dictionary_index_sign_follows_its_type` reads 8- and 16-bit indices against dictionaries so large that a wrong sign would give a valid index.
+- Write: XSH writes each input again as a stream and as a file. PyArrow validates it fully and compares schema and values: 346 streams and files. Dictionary-encoded columns are compared as strings.
+- Damage: 4,000 copies of small streams and files with one to three bytes changed, some cut short. PyArrow refuses 3,199 and XSH refuses all of these. PyArrow accepts 801. XSH reads 548 of them, always with the same values, and refuses 253. The printed list gives its reasons; most are buffer extents outside the body or overlapping ones, which PyArrow does not check for buffers it does not use. While writing this, three further seeds of 6,000 copies each gave no input that PyArrow refuses and XSH accepts.
 
 This comparison found four defects while the reader was being extended, all fixed. The reader did not check the alignment of FlatBuffers offsets, the type tables of types without parameters, or damaged custom metadata, and it refused an empty slice of a list column whose only offset lies past its empty child, which PyArrow writes.
 
@@ -83,8 +83,11 @@ What the reader refuses and why:
 - A time outside a day and a date64 that is not a whole number of days, as PyArrow's full validation does. The writer refuses them too.
 - A null count that differs from the bitmap. PyArrow accepts it.
 - A struct child with another length than the struct. PyArrow accepts a longer one.
-- More than 32 levels of lists and structs. PyArrow reads the 60 levels of the test stream.
-- A schema with more fields than one for each eight bytes of metadata. FlatBuffers tables can be shared, so 24 small tables can describe 2^24 fields.
+- More than 31 levels of lists and structs around a flat field, which is itself the 32nd level that `MAX_DEPTH` counts. PyArrow reads the 60 levels of the test stream.
+- Metadata whose length is not a multiple of 8, which the format requires. PyArrow reads such a stream with the body right after the metadata and refuses such a file. Until 2026-12-22 the reader rounded the length up and could return wrong values.
+- Custom metadata with an entry that has no key or no value, as PyArrow does.
+- A batch with rows but no columns. PyArrow keeps its row count.
+- A schema with more fields than one for each eight bytes of metadata. FlatBuffers tables can be shared, so 24 small tables can describe 2^24 fields. Names, zones and custom metadata can be shared too: each 128 bytes of text and each custom metadata entry counts as a field. A schema that repeats a long text for many fields is therefore refused, and one that shares nothing never is. PyArrow has no such limit. A 48 KB schema of 4,000 fields with one 16,000-byte name used to take 97 MB; it is now refused at 34 MB, about what starting the program takes.
 - File blocks that together are longer than the file, for the same reason.
 - A dictionary index outside the dictionary, a delta without a dictionary, and in a file a dictionary given twice.
 

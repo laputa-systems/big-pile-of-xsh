@@ -22,7 +22,7 @@ pure failure_of(result: Result[Bytes, Error]) -> Str {
 # reads them.
 test values_match_pyarrow { |ctx|
   let lines = (ctx.core_dir / p"fixtures/values.tsv").read_text()?.trim().split("\n")
-  assert lines.len() == 11
+  assert lines.len() == 12
   for line in lines {
     let parts = line.split("\t")
     let decoded = text.read(parts[2].base64_decode()?)?
@@ -37,6 +37,48 @@ test values_match_pyarrow { |ctx|
     assert text.describe(rewritten)? == parts[1]
     assert text.describe(archive)? == parts[1]
   }
+}
+
+# PyArrow wrote the last row with unsigned indices up to 255 and the ordered flag set.
+test dictionary_encoding_parameters { |ctx|
+  let lines = (ctx.core_dir / p"fixtures/values.tsv").read_text()?.trim().split("\n")
+  let decoded = text.read(lines[-1].split("\t")[2].base64_decode()?)?
+  assert decoded.fields[0].kind == .DictUtf8(types.DictEncoding(0, .UInt8, true))
+  let column = decoded.batches[0].columns[0]
+  let indices: List[Int?] = if let .DictCol(data) = column { data.indices } else { [] }
+  let expected: List[Int?] = [255, null, 128, 127, 0]
+  assert indices == expected
+
+  # The same writer leaves the flag out when it is false.
+  let plain = [line for line in lines if line.starts_with("dictionary replaced\t")][0]
+  let kind = text.read(plain.split("\t")[2].base64_decode()?)?.fields[0].kind
+  assert kind == .DictUtf8(types.DictEncoding(0, .Int32, false))
+}
+
+# Read a batch of plain integers as indices into a dictionary of COUNT strings.
+pure as_indices(plain: types.TypeId, column: types.Column, count: Int) -> Result[List[Int?], Error] {
+  let fields = [types.Field("a", plain, true)]
+  let batch = types.RecordBatch(fields:, columns: [column], length: types.column_length(column))
+  let framed = ipc.read_framed_message(ipc.write_record_batch_message(batch)?, 0)?
+  let coded = [types.Field("a", .DictUtf8(types.DictEncoding(7, plain, false)), true)]
+  let strings: List[Str?] = ["" for _ in range(count)]
+  let header = ipc.decode_record_batch_header(framed.metadata)?
+  let decoded = ipc.decode_record_batch_message(header, framed.body, coded, {[7]: strings})?
+  if let .DictCol(data) = decoded.columns[0] { Ok(data.indices) } else { Ok([]) }
+}
+
+# The dictionaries hold every index of the width, so a wrong sign would give a valid index.
+test dictionary_index_sign_follows_its_type {
+  let small: List[Int?] = [0, 127, 128, 255]
+  let large: List[Int?] = [0, 32767, 32768, 65535]
+  assert as_indices(.UInt8, .U8Col(small), 256)? == small
+  assert as_indices(.UInt16, .U16Col(large), 65536)? == large
+  assert as_indices(.Int8, .I8Col([127]), 256)?[0] == 127
+  assert as_indices(.Int16, .I16Col([32767]), 65536)?[0] == 32767
+  assert as_indices(.Int8, .I8Col([-1]), 256) is Err(_)
+  assert as_indices(.Int16, .I16Col([-1]), 65536) is Err(_)
+  assert as_indices(.Int32, .I32Col([-1]), 256) is Err(_)
+  assert as_indices(.Int64, .I64Col([-1]), 256) is Err(_)
 }
 
 test uint64_words {
@@ -131,7 +173,39 @@ test shared_field_tables_are_bounded {
     Ok(_) => "accepted",
     Err(problem) => problem.message,
   }
-  assert message == "schema has more fields than its size allows"
+  assert message == "schema has more fields or text than its size allows"
+}
+
+# A schema of COUNT fields that all point to the name of the last one.
+pure one_name(count: Int, name: Str) -> Result[Bytes, Error] {
+  let fields = [types.Field(if i == count - 1 { name } else { "" }, .Int32, true) for i in range(count)]
+  let metadata = ipc.build_schema_flatbuffer(fields)?
+  let schema = fbmod.fb_uoffset_field(metadata, fbmod.fb_root(metadata)?, 2)? ?? 0
+  let vector = fbmod.fb_uoffset_field(metadata, schema, 1)? ?? 0
+  let last = fbmod.fb_resolve(metadata, vector + 4 * count)?
+  let target = fbmod.fb_uoffset_field(metadata, last, 0)? ?? 0
+  var data = [byte for byte in metadata]
+  for i in range(count) {
+    let slot = fbmod.fb_table_field(metadata, fbmod.fb_resolve(metadata, vector + 4 + 4 * i)?, 0)? ?? 0
+    let offset = bytes.pack_le(target - slot, 4)?
+    for j in range(4) { data[slot + j] = offset.byte_at(j) ?? 0 }
+  }
+
+  bytes.from_ints(data)
+}
+
+# Fields may share a name, but the copies may not grow far beyond the schema.
+test shared_names_are_bounded {
+  let name = "timestamp_of_the_last_change"
+  assert [field.name for field in ipc.decode_schema_flatbuffer(one_name(100, name)?)?] == [name for _ in range(100)]
+
+  let long = "n".repeat(4000)?
+  assert ipc.decode_schema_flatbuffer(one_name(1, long)?)?[0].name == long
+  let message = match ipc.decode_schema_flatbuffer(one_name(100, long)?) {
+    Ok(_) => "accepted",
+    Err(problem) => problem.message,
+  }
+  assert message == "schema has more fields or text than its size allows"
 }
 
 test slices_of_nested_columns {
@@ -196,6 +270,41 @@ test file_rejects_damage {
   assert file_error(with_word(data, blocks + 16, -8)?) == "file block size out of range"
   assert file_error(with_word(data, blocks + 16, 8)?) == "file block does not match its message"
   assert file_error(with_word(data, blocks + 16, 1000000)?) == "file blocks overlap"
+}
+
+# One block is always shorter than the file, so only their sum shows that they share a message.
+test file_blocks_may_not_repeat_a_message {
+  let fields = [types.Field("a", .Int64, true)]
+  let large = types.RecordBatch(fields:, columns: [.I64Col([i for i in range(200)])], length: 200)
+  let small = types.RecordBatch(fields:, columns: [.I64Col([1])], length: 1)
+  let data = file.write_file(fields, [large, small])?
+  assert file.read_file(data)?.batches == [large, small]
+
+  let end = data.len() - 10
+  let first = data[end - 48..end - 24]
+  assert file_error(bytes.concat([data[..end - 48], first, first, data[end..]])) == "file blocks overlap"
+}
+
+test file_rejects_an_unpadded_metadata_length {
+  let fields = [types.Field("a", .Int64, true)]
+  let batch = types.RecordBatch(fields:, columns: [.I64Col([1, 2, 3, 4])], length: 4)
+  let data = file.write_file(fields, [batch])?
+  let start = 8 + ipc.write_schema_message(fields)?.len()
+  let size = bytes.unpack_le(data, 4, offset: start + 4)?
+  let body = start + 8 + size
+
+  # Four more bytes of metadata, with the block as long as the padded length says.
+  let longer = bytes.concat(
+    [
+      data[..start + 4],
+      bytes.pack_le(size + 4, 4)?,
+      data[start + 8..body],
+      bytes.zero(8)?,
+      data[body..],
+    ],
+  )
+  let block = longer.len() - 10 - 24
+  assert file_error(with_word(longer, block + 8, size + 16)?) == "IPC metadata length is not a multiple of 8"
 }
 
 test groups_by_a_string_column {
