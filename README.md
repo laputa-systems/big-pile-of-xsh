@@ -91,8 +91,8 @@ the digest of its output. `dev/oracle LANE` takes each digest from the reference
 ### XMCP workloads
 
 [XMCP](https://github.com/laputa-systems/xmcp) stays in its own repository.
-`sources.lock.json` pins commit `88ad74fb` by archive SHA-256 and size, with the
-XSH release `fefd5975` its own lock must name. `dev/acquire-xmcp` downloads that
+`sources.lock.json` pins commit `fc258e13` by archive SHA-256 and size, with the
+XSH release `547ec45a` its own lock must name. `dev/acquire-xmcp` downloads that
 archive once into `.work/xmcp`, then verifies and extracts it offline.
 `dev/bench` puts the tree on the module path and runs three scripts from
 [dev/xmcp](dev/xmcp):
@@ -154,6 +154,36 @@ and cover both processes for stdio.
 Between the two sizes, an in-process call falls from 957,000 to 608,000
 instructions (-36%) and a stdio call from 2.64 to 2.08 million (-21%). CPU time was
 not compared because the machine was busy.
+
+### Effect of XSH #1125 and #1197
+
+Release `547ec45a` changes a collection in place where it was copied, converts a number
+from bytes without the scheduler ([XSH #1125](https://github.com/laputa-systems/xsh/pull/1125)),
+and runs small functions and loops over inferred parameters in one step
+([XSH #1197](https://github.com/laputa-systems/xsh/pull/1197)). The same sources ran on
+`fefd5975` and `547ec45a` on a 4-core x86_64 cloud VM, and every output matched.
+Instructions come from Valgrind's callgrind. CPU is the median ratio of five alternating
+pairs of `dev/bench` with nothing else running, with its range.
+
+| Workload | Instructions, M | CPU pair ratio |
+|---|---:|---:|
+| Arrow table, 16,384 rows | 8,798 → 7,663 (-13%) | 0.87 (0.82 to 0.89) |
+| Arrow, 8,192 pairs | 430.2 → 365.6 (-15%) | 0.75 (0.50 to 1.00) |
+| Automerge replay, 128 edits | 14,407 → 12,947 (-10%) | 0.90 (0.87 to 1.14) |
+| Protobuf, 8,192 pairs | 2,832 → 2,693 (-5%) | 0.95 (0.95 to 1.05) |
+| PostgreSQL, 8,192 rows | 1,150 → 985.4 (-14%) | 0.80 (0.78 to 0.88) |
+| Wasm interpreter, 4,096 words | 23,432 → 20,613 (-12%) | 0.91 (0.73 to 0.98) |
+| Wasm, 128 modules | 4,164 → 3,392 (-19%) | 0.79 (0.76 to 0.87) |
+| iCalendar, 2,176 occurrences | 8,200 → 7,655 (-7%) | 0.86 (0.84 to 1.02) |
+| NATS routing, 4,096 frames | 3,701 → 3,501 (-5%) | 1.00 (0.81 to 1.14) |
+| H3 grid, 1,920 cells | 13,887 → 13,995 (+1%) | 1.01 (0.89 to 1.39) |
+| H3, 3,968 IDs | 561.4 → 541.0 (-4%) | 1.00 (0.71 to 1.17) |
+| XMCP dispatch, 512 calls | 815.4 → 813.4 (0%) | 1.00 (0.92 to 1.08) |
+
+Only the Arrow table, PostgreSQL and both Wasm rows have a CPU range wholly below 1.00, so
+only those CPU gains are claimed. Execution allocations of the codecs fell from 352,802 to
+221,766 for Arrow, 1,335,923 to 1,139,406 for Protobuf, 636,557 to 431,918 for PostgreSQL
+and 1,305,809 to 1,164,547 for Wasm. Peak RSS rose by 1 to 2 MB on every workload.
 
 ### Effect of XSH #982
 

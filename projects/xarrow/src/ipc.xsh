@@ -873,7 +873,7 @@ export pure decode_integers(
       let half = if ! signed { 65536 } else if width == 1 { 128 } else { 32768 }
       while i < length {
         if flags[i] {
-          # Statements, because an if value costs about twice as much here on fefd5975.
+          # Statements, because if values cost 40% more per item here on 547ec45a.
           var word = values.byte_at(i * width) ?? 0
           if width == 2 { word += (values.byte_at(i * 2 + 1) ?? 0) * 256 }
           if word >= half { word -= half * 2 }

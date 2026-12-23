@@ -3,8 +3,8 @@
   "lane": "xnats",
   "pinned_at": "2026-12-20",
   "xsh": {
-    "release": "release-fefd597571d17aa6b399dda961c5e9b18d4ad4ab",
-    "source_commit": "fefd597571d17aa6b399dda961c5e9b18d4ad4ab",
+    "release": "release-547ec45af98d0bb3c66563b7d1bc0f740ea268ff",
+    "source_commit": "547ec45af98d0bb3c66563b7d1bc0f740ea268ff",
     "tools": ["xsh", "xsht"],
     "note": "Root sources.lock.json pins the six platform assets; this lane uses only the local aarch64-apple-darwin pair."
   },
