@@ -279,3 +279,24 @@ Seen on `6a1d52c9`, Linux x86_64.
 
 - **Expected:** the contracts say what happens, and base64 has a strict and a URL form.
 - **Classification:** documentation and missing primitive, low.
+
+## F-18 — A short record field loses its narrowing under an optional result
+
+`xsht check` passes and running fails with `compact.indexed-build`, "ground
+producer value disagrees with its checked contract", when a record literal is the
+value of an optional record type and a field written as `payload` names a
+variable that a null check narrowed. `payload: payload`, a constructor, or a
+result type that is not optional all run. Met while writing a frame reader.
+
+```xsh
+type Frame = {kind: Int, payload: Bytes}
+pure pick(payload: Bytes?) -> Frame? {
+  if payload == null { return null }
+  {kind: 1, payload}
+}
+print (pick(b"x") == null)
+```
+
+The checker knows the narrowed type. The short field has no row that carries it
+to the verifier, which then sees `Bytes?`, and only looks into the fields of a
+literal when the expected type is a plain record.

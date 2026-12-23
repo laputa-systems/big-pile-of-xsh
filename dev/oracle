@@ -367,7 +367,14 @@ xwasm)
     ;;
 xpg)
     source_tree "$source_sha"
-    (cd source && ./configure --prefix="$work/pg" --without-icu --without-readline --without-zlib --with-ssl=openssl && make -j2 && make install)
+    set --
+    if [ "$target" = aarch64-apple-darwin ]; then
+        # macOS has no OpenSSL headers, and its own openssl is LibreSSL.
+        ssl=$(brew --prefix openssl@3)
+        PATH=$ssl/bin:$PATH
+        set -- --with-includes="$ssl/include" --with-libraries="$ssl/lib"
+    fi
+    (cd source && ./configure --prefix="$work/pg" --without-icu --without-readline --without-zlib --with-ssl=openssl "$@" && make -j2 && make install)
     (cd "$project/reference" && go test -c -o "$work/pgxoracle")
     pg/bin/initdb -D data -A trust -U xpg --no-locale --encoding=UTF8
     login_server
