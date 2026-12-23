@@ -137,7 +137,7 @@ proc played(from: session.Session, sent: Bytes) -> Result[Played, Error] {
   let server = listener.accept(timeout: 3 * 1s)?
   let _ = server.send(sent, timeout: 3 * 1s)?
   let _ = listener.close()
-  Ok({session: {...from, link: {...from.link, conn: conn, buf: b""}}, server: server})
+  Ok({session: {...from, link.conn: conn, link.buf: b""}, server: server})
 }
 
 test a_refused_request_changes_nothing { |ctx|
@@ -157,7 +157,7 @@ test a_refused_request_changes_nothing { |ctx|
 
 test a_flush_knows_that_its_connection_ended { |ctx|
   let broker = start(ctx.core_dir, 0)?
-  let scene = played(connected(broker.port, session.Rules(wait_ms: 10))?, b"")?
+  let scene = played(connected(broker.port, session.Rules(10))?, b"")?
   let sent = session.publish(scene.session, "a", b"lost")?
   let _ = scene.server.close()
   let first = session.flush(sent, 3000)?
@@ -175,7 +175,7 @@ test a_flush_knows_that_its_connection_ended { |ctx|
 
 test a_publish_finds_the_end_behind_unread_messages { |ctx|
   let broker = start(ctx.core_dir, 0)?
-  let subscribed = session.subscribe(connected(broker.port, session.Rules(wait_ms: 10))?, "a")?
+  let subscribed = session.subscribe(connected(broker.port, session.Rules(10))?, "a")?
   let large = b"y".repeat(200000)?
   let scene = played(subscribed, bytes.concat([b"MSG a 1 200000\r\n", large, b"\r\n"]))?
   let _ = scene.server.close()

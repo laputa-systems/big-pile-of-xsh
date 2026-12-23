@@ -194,13 +194,13 @@ pure keep(kept: List[Bytes], raw: Bytes) -> List[Bytes] {
   return [raw] when kept.is_empty()
   var count = kept.len() - 1
   var last = kept[count]
-  return kept[..count] + [bytes.concat([last, raw])] when last.len() + raw.len() <= SMALL_BLOCK
+  return [@kept[..count], bytes.concat([last, raw])] when last.len() + raw.len() <= SMALL_BLOCK
   while count > 0 and kept[count - 1].len() < 2 * last.len() and kept[count - 1].len() + last.len() <= LARGE_BLOCK {
     last = bytes.concat([kept[count - 1], last])
     count -= 1
   }
 
-  kept[..count] + [last, raw]
+  [@kept[..count], last, raw]
 }
 
 # Counts one message for its subscription. Messages for a subscription that

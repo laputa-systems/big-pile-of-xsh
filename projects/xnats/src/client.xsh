@@ -130,11 +130,13 @@ export proc handshake(host: Str, port: Int, timeout_ms: Int) [net, time, error] 
   let conn = net.connect(host, port, timeout: time.millis(timeout_ms))?
   let ends = time.monotonic()? / 1000000 + timeout_ms
   match greet(conn, ends) {
-    Ok(link) => match pong(link, ends) {
-      Ok(ready) => Ok(ready)
-      Err(failure) => {
-        let _ = conn.close()
-        Err(failure)
+    Ok(link) => {
+      match pong(link, ends) {
+        Ok(ready) => Ok(ready)
+        Err(failure) => {
+          let _ = conn.close()
+          Err(failure)
+        }
       }
     }
     Err(failure) => {
