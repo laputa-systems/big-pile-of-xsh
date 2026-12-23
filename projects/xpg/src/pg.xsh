@@ -282,11 +282,15 @@ export pure framed_message(kind: Str, payload: Bytes) -> Result[Bytes, PgError] 
   bytes.concat([one_byte(first)?, len_bytes, payload])
 }
 
-## Startup message. `settings` holds a name and a value in turn.
+## Startup message. `settings` holds a name and a value in turn. A NUL would
+## end a text early and turn the rest into further settings, so it is refused.
 export pure startup_message(user: Str, database: Str, settings: List[Str] = []) -> Result[Bytes, PgError] {
+  let texts = ["user", user, "database", database, @settings]
+  for text in texts { fail .Protocol("NUL in a startup setting") when "\0" in text }
+
   let parts = collect {
     yield i32_bytes(196608)?
-    for text in ["user", user, "database", database, @settings] { yield @[text_bytes(text)?, zero_byte()?] }
+    for text in texts { yield @[text_bytes(text)?, zero_byte()?] }
 
     yield zero_byte()?
   }
@@ -656,7 +660,8 @@ type Reply = {conn: PgConn, messages: List[WireMessage], failure: PgError?}
 ##
 ## With `cancel_after`, a request that has not ended after that time is
 ## canceled once over a second connection. Its reply is still read to the
-## end, so it is `Server` with code 57014, or the result if that came first.
+## end, so it is `Server` with code 57014, or the result if that came first, or
+## `Protocol` if the reply passed `max_reply` before the cancel took effect.
 ## The server has the signal before this returns, so it cannot stop the next
 ## request. If the cancel itself fails, the connection is closed.
 ##
@@ -751,11 +756,13 @@ proc converse(
   }
 }
 
-# First bytes of the next message, or none if the time is over.
+# First bytes of the next message, or none if the time is over, also when
+# data waits. Else a reply that keeps coming would never be canceled.
 proc begins(conn: PgConn, most: Duration, begun: Int) -> Result[Bytes, PgError] {
   let passed = time.millis((monotonic()? - begun) / 1000000)
-  let left = if passed < most { most - passed } else { 0ms }
-  match conn.sock.recv(5, timeout: left) {
+  return Ok(b"") when passed >= most
+
+  match conn.sock.recv(5, timeout: most - passed) {
     Ok(data) => {
       fail .Io("connection closed while waiting for a message") when data.is_empty()
       Ok(data)
@@ -833,7 +840,8 @@ export type BatchOutcome = {conn: PgConn, results: List[QueryResult]}
 
 ## Run one simple-query message. Empty input returns no results.
 ## A server error discards earlier results and drains through ReadyForQuery.
-## So does a reply over `max_reply` bytes in all, at most MAX_REPLY.
+## So does a reply over `max_reply` bytes in all, at most MAX_REPLY. Rows
+## without a description before or a CommandComplete after them are refused.
 export proc query_all(
   conn: PgConn,
   sql: Str,
@@ -841,13 +849,22 @@ export proc query_all(
   cancel_after: Duration? = null,
 ) -> Result[BatchOutcome, PgError] {
   let done = exchange(conn, [query_message(sql)?], false, max_reply:, cancel_after:)?
+  # True between RowDescription and CommandComplete.
+  var described = false
+  # True after the end of a statement, or of an empty input.
+  var ended = false
   var columns: List[Column] = []
   var rows: List[Row] = []
   var results: List[QueryResult] = []
   for msg in done.messages {
     match msg.kind {
-      "T" => columns = parse_row_description(msg.body)?
+      "T" => {
+        fail .Protocol("missing CommandComplete") when described
+        columns = parse_row_description(msg.body)?
+        described = true
+      }
       "D" => {
+        fail .Protocol("DataRow without RowDescription") unless described
         let row = parse_data_row(msg.body, columns.len())?
         rows += [row]
       }
@@ -856,11 +873,15 @@ export proc query_all(
         results += [{command_tag: tag_parsed.value, columns: columns, rows: rows}]
         columns = []
         rows = []
+        described = false
+        ended = true
       }
-      "I" => {}
+      "I" => ended = true
       else => fail .Protocol(f"unexpected message {msg.kind} during query")
     }
   }
+
+  fail .Protocol("missing CommandComplete") when described or ! ended
 
   Ok({conn: done.conn, results: results})
 }

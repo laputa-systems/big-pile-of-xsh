@@ -327,6 +327,15 @@ proc cancels(start: pg.PgConn) -> Result[pg.PgConn] {
 
   assert time.monotonic()? - started < 20000000000
   assert pg.query(conn, "SELECT pg_sleep(0.05)::text, 'in time'", cancel_after: 30s)?.result.rows[0][1] == "in time"
+  # Rows that keep coming do not hold the cancel back. These 40 MB are more
+  # than the sockets hold, so the server is still sending them. A reply that
+  # first passes `max_reply` fails with that.
+  let streamed = "SELECT repeat('x', 1000) FROM generate_series(1, 40000)"
+  assert pg.query(conn, streamed, cancel_after: 50ms) is Err(pg.PgError.Server {code: "57014", ..})
+  assert pg.query(conn, "SELECT 'next'")?.result.rows[0][0] == "next"
+  assert pg.query(conn, streamed, max_reply: 1000, cancel_after: 50ms) is Err(pg.PgError.Protocol {..})
+  assert pg.query(conn, "SELECT 'next'")?.result.rows[0][0] == "next"
+
   # Also when the limit is over at once.
   for _ in range(20) {
     match pg.query(conn, "SELECT 'soon'", cancel_after: 0ms) {
@@ -337,6 +346,9 @@ proc cancels(start: pg.PgConn) -> Result[pg.PgConn] {
 
     assert pg.query(conn, "SELECT pg_sleep(0.002)::text, 'next'")?.result.rows[0][1] == "next"
   }
+
+  # A NUL would let a user name add settings to the startup packet.
+  assert pg.connect("127.0.0.1", conn.port, "xpg\0application_name\0x", "postgres") is Err(pg.PgError.Protocol {..})
 
   # Neither a wrong key nor a cancel without a request has an effect.
   let key = pg.cancel_key(conn)

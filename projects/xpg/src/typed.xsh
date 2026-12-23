@@ -336,6 +336,7 @@ pure encode_array(element: Int, items: List[PgValue]) -> Result[Bytes, pg.PgErro
 
 pure decode_array(element: Int, data: Bytes) -> Result[List[PgValue], pg.PgError] {
   let dimensions = pg.be32_at(data, 0)?
+  fail .Protocol("invalid array flags") unless pg.be32_at(data, 4)? in [0, 1]
   fail .Protocol("array has another element type") when pg.be32_at(data, 8)? != element
   if dimensions == 0 {
     fail .Protocol("trailing bytes in an empty array") when data.len() != 12

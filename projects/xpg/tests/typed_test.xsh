@@ -225,8 +225,11 @@ test values_outside_the_type_are_rejected {
 
   assert typed.decode_value(1082, words(-2451546)?) is Err(pg.PgError.Protocol {..})
   assert typed.decode_value(1114, words(2147483647, -2)?) is Err(pg.PgError.Protocol {..})
-  assert typed.encode_value(700, .Float4(3.5e38)) is Err(pg.PgError.Protocol {..})
-  assert typed.encode_value(700, .Float4(-1e-46)) is Err(pg.PgError.Protocol {..})
+  for number in [3.5e38, 1e-46, 1e300] {
+    assert typed.encode_value(700, .Float4(number)) is Err(pg.PgError.Protocol {..}), f"{number}"
+    assert typed.encode_value(700, .Float4(-number)) is Err(pg.PgError.Protocol {..}), f"-{number}"
+  }
+
   assert typed.decode_value(2950, b"short") is Err(pg.PgError.Protocol {..})
   assert typed.decode_value(3802, b"") is Err(pg.PgError.Protocol {..})
   assert typed.decode_value(3802, b"\x02[1]") is Err(pg.PgError.Protocol {..})
@@ -241,6 +244,10 @@ test malformed_and_unsupported_arrays_are_rejected {
     words(0, 0, 25)?,
     words(0, 0, 23, 1)?,
     words(1, 0, 23)?,
+    # array_recv takes only 0 or 1 as the word that says whether NULLs follow.
+    words(0, 2, 23)?,
+    words(1, 255, 23, 1, 1, 4, 7)?,
+    words(1, -1, 23, 1, 1, 4, 7)?,
     words(1, 0, 25, 1, 1, 4, 7)?,
     words(1, 0, 23, 2, 1, 4, 7)?,
     words(1, 0, 23, 0, 1)?,
@@ -254,6 +261,22 @@ test malformed_and_unsupported_arrays_are_rejected {
     words(2, 0, 23, 2, 1, 1, 1, 4, 1, 4, 2)?,
   ] {
     assert typed.decode_value(1007, data) is Err(pg.PgError.Protocol {..}), data.hex()
+  }
+}
+
+test an_array_without_null_may_carry_the_null_flag {
+  # The server sends this for ('{7,NULL}'::int4[])[1:1].
+  assert typed.decode_value(1007, words(1, 1, 23, 1, 1, 4, 7)?)? == typed.Array([.Int4(7)])
+}
+
+test startup_text_cannot_hold_a_nul {
+  assert pg.startup_message("u", "d")?.hex() == "0000001b0003000075736572007500646174616261736500640000"
+  for {user, database, settings} in [
+    {user: "u\0options\0x", database: "d", settings: []},
+    {user: "u", database: "d\0", settings: []},
+    {user: "u", database: "d", settings: ["application_name", "a\0b"]},
+  ] {
+    assert pg.startup_message(user, database, settings:) is Err(pg.PgError.Protocol {..})
   }
 }
 
