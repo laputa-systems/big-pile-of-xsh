@@ -37,8 +37,8 @@ export enum OccurrenceError {
 
 ## One occurrence of the VEVENT at index `component`.
 ## `start` and `end` are UTC seconds. DATE and floating times name no instant and
-## are counted as if they were UTC. `wall` is the start as the event states it,
-## its date and time counted as if it were UTC.
+## are counted as if they were UTC. `wall` is the start as DTSTART would state it, in
+## DTSTART's zone, its date and time counted as if it were UTC.
 export type Occurrence = {component: Int, start: Int, end: Int, wall: Int}
 
 ## Occurrences returned at most when the caller gives no limit.
@@ -83,13 +83,14 @@ type Plan = {
 # A zone's changes, with every local time counted as if it were UTC. `offsets[k]`
 # applies before `limits[k]`, and the last offset after every limit. The local times
 # from `gaps[k]` up to `limits[k]` do not exist; at a backward change the two are equal.
-type Clock = {limits: List[Int], gaps: List[Int], offsets: List[Int]}
+# `changes[k]` is the UTC instant of the change.
+type Clock = {limits: List[Int], gaps: List[Int], offsets: List[Int], changes: List[Int]}
 
 type Years = {first: Int, last: Int}
 
 type Expansion = {found: List[Occurrence], periods: Int}
 
-const PLAIN = Clock(limits: [], gaps: [], offsets: [0])
+const PLAIN = Clock(limits: [], gaps: [], offsets: [0], changes: [])
 
 pure floor_div(value: Int, divisor: Int) -> Int {
   let quotient = value / divisor
@@ -231,10 +232,14 @@ pure zone_years(plans: List[Plan]) -> Map[Years] {
   for plan in plans {
     let ends = if let finish = plan.finish { [finish] } else { [] }
     let originals = if let original = plan.original { [original] } else { [] }
-    for value in [plan.start, @ends, @originals, @plan.added, @plan.removed] {
-      let tzid = zone_name(value)
+    # An RDATE is also stated in DTSTART's zone.
+    let home = zone_name(plan.start)
+    let named = [
+      {tzid: zone_name(value), year: value.civil.year}
+      for value in [plan.start, @ends, @originals, @plan.added, @plan.removed]
+    ]
+    for {tzid, year} in [@named, @[{tzid: home, year: value.civil.year} for value in plan.added]] {
       continue when tzid.is_empty()
-      let year = value.civil.year
       if tzid not in spans {
         spans[tzid] = Years(first: year, last: year)
       } else {
@@ -260,6 +265,7 @@ pure clock_of(
   var limits = []
   var gaps = []
   var offsets = []
+  var changes = []
   var previous = timezone.MIN_UTC
   var year = first
   while year <= last {
@@ -273,6 +279,7 @@ pure clock_of(
       continue when change.at <= previous
       return Err(CloseChanges(tzid)) when change.at - previous < 2 * DAY
       previous = change.at
+      changes += [change.at]
       gaps += [change.at + change.from_offset]
       let widest = if change.to_offset > change.from_offset { change.to_offset } else { change.from_offset }
       limits += [change.at + widest]
@@ -282,7 +289,7 @@ pure clock_of(
     year = end + 1
   }
 
-  Ok({limits, gaps, offsets})
+  Ok({limits, gaps, offsets, changes})
 }
 
 pure segment(limits: List[Int], wall: Int) -> Int {
@@ -417,9 +424,19 @@ pure with_length(plan: Plan, clocks: Map[Clock]) -> Result[Plan, OccurrenceError
 pure one_occurrence(plan: Plan, clocks: Map[Clock], value: values.Time) -> Occurrence {
   let tzid = zone_name(value)
   let clock = if tzid.is_empty() { PLAIN } else { clocks[tzid] }
-  let wall = wall_of(value.civil)
-  let start = instant(clock, wall)
-  let end = if plan.days == 0 { start } else { instant(clock, wall + plan.days * DAY) }
+  let stated = wall_of(value.civil)
+  let start = instant(clock, stated)
+  # Days are counted in the zone of the value itself, so an RDATE in UTC has days of 24 hours.
+  let end = if plan.days == 0 { start } else { instant(clock, stated + plan.days * DAY) }
+  let home = zone_name(plan.start)
+  let wall = if home == tzid {
+    stated
+  } else if home.is_empty() {
+    start
+  } else {
+    let {offsets, changes, ..} = clocks[home]
+    start + offsets[segment(changes, start)]
+  }
   {component: plan.component, start, end: end + plan.seconds, wall}
 }
 
@@ -538,8 +555,8 @@ export pure expand(
   Ok(found |> sort-by .start |> collect())
 }
 
-## The start of an occurrence as its event states it: a local time, or midnight of
-## a date.
+## The start of an occurrence in the zone of its event's DTSTART: a local time, or
+## midnight of a date.
 export pure wall_time(occurrence: Occurrence) -> timezone.DateTime {
   let days = floor_div(occurrence.wall, DAY)
   let rest = occurrence.wall - days * DAY
