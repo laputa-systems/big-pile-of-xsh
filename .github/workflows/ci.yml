@@ -35,3 +35,6 @@ jobs:
         with:
           persist-credentials: false
       - run: make test
+      - name: Show the tests that failed
+        if: failure()
+        run: grep -h -A 20 -e 'FAILED' -e '^---- ' .work/logs/*.log
