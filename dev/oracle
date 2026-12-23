@@ -214,10 +214,12 @@ xcrdt)
 xgeo)
     source_tree "$source_sha"
     # Points on a cell edge follow the last bit of libm. The Linux XSH release uses musl's,
-    # so H3 has to as well.
+    # so H3 has to as well. A musl package built for one CPU generation fuses multiplications
+    # and additions, which changes that bit; Alpine's does not on x86-64. XSH fuses nothing.
     if [ "$target" != aarch64-apple-darwin ]; then
-        export CC=musl-gcc
-        cc() { musl-gcc -static "$@"; }
+        if [ -f /etc/alpine-release ]; then CC=gcc; else CC=musl-gcc; fi
+        export CC CFLAGS=-ffp-contract=off
+        cc() { "$CC" "$CFLAGS" -static "$@"; }
     fi
     cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DENABLE_DOCS=OFF -DENABLE_FORMAT=OFF -DENABLE_LINTING=OFF
     cmake --build build -j2 --target h3

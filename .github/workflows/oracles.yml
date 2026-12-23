@@ -64,8 +64,20 @@ jobs:
           command -v python3.14 || ln -s "$(uv python find 3.14.11)" "$RUNNER_TEMP/bin/python3.14"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Compare with the reference
+        if: matrix.lane != 'xgeo'
         env:
           LANE: ${{ matrix.lane }}
         run: |
           tools=$(dev/acquire)
           PATH="$tools:$PATH" dev/oracle "$LANE"
+      # H3 has to use the same libm as XSH, which this Ubuntu's musl package is not.
+      - name: Compare with H3 on Alpine
+        if: matrix.lane == 'xgeo'
+        run: |
+          tools=$(dev/acquire)
+          docker run --rm -v "$PWD:/repo" -v "$tools:/tools:ro" -w /repo -e XSH_MODULE_PATH -e XSH_PREPARED_CACHE \
+            alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc sh -euc '
+              apk add -q cmake coreutils curl gcc jq musl-dev samurai tar
+              ln -s /usr/bin/jq /usr/local/bin/jaq
+              command -v ninja || ln -s /usr/bin/samu /usr/local/bin/ninja
+              PATH=/tools:$PATH dev/oracle xgeo'
