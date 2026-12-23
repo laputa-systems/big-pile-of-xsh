@@ -1342,8 +1342,9 @@ pure written_by(values: List[document.ListValue]) -> List[document.Id] {
 
 ## Make one change from a sequence of insertions, updates and deletions in one
 ## list. The change depends on the state's heads and takes the next operation
-## counters. As in Automerge, an update to the value an element without
-## conflicts already has makes no operation; a change with none is an error.
+## counters. As in Automerge, an update to the value an element already shows
+## only deletes the values in conflict with it, and makes no operation if there
+## are none. A change without operations is an error.
 export pure edit_list(
   state: State,
   actor: Int,
@@ -1376,9 +1377,14 @@ export pure edit_list(
       Update(index, value) => {
         fail "list index out of range" when index < 0 or index >= present.len()
         let {id: element, values} = present[index]
-        if values.len() > 1 or values[0].value != value {
-          let predecessors = written_by(values)
-          new_edits += [document.ListEdit(actor:, counter:, element:, value:, predecessors:)]
+        let ids = written_by(values)
+        if values[-1].value != value {
+          new_edits += [document.ListEdit(actor:, counter:, element:, value:, predecessors: ids)]
+          counter += 1
+        } else if ids.len() > 1 {
+          # The value stays, and what conflicts with it goes.
+          let predecessors = ids[..ids.len() - 1]
+          new_edits += [document.ListEdit(actor:, counter:, element:, value: null, predecessors:)]
           counter += 1
         }
       }

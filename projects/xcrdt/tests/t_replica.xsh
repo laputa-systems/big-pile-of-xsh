@@ -173,6 +173,90 @@ test counters_add_up_and_lose_to_what_replaces_them {
   assert replica.edit(raised, ONE, [.Put(key("count"), .Set(.Counter(51)))], 0) is Err(_)
 }
 
+# Automerge 3.6.0 made the bytes in the next two tests with the same edits.
+test writing_the_shown_value_deletes_what_conflicts_with_it {
+  let base = replica.edit(replica.empty(), "01", [.Put(key("k"), text("z"))], 0)?.state
+  let left = replica.edit(base, "02", [.Put(key("k"), text("x"))], 0)?
+  let right = replica.edit(base, "03", [.Put(key("k"), text("y"))], 0)?
+  let both = replica.deliver(base, [left.change, right.change])?.state
+  let {state, change} = replica.edit(both, "04", [.Put(key("k"), text("y"))], 0)?
+  assert change.hex() == "856f4a835bb36bf801670217b3ce97cf58aef8bede1418b79900255e0d793aa7e16abdb94920daa7980e5551fdf7af79785337c080cace69c3f6ff622ba267677284d9ec29014d4c15b9530104010300000101020715033401420256027002710273027f016b017f037f007f017f017f02"
+  assert replica.conflicts(state, key("k"))? == [replica.Entry("2@03", text("y"))]
+  assert replica.validate(state)? == state
+  # The value the loser holds is written, and an increment made elsewhere at the
+  # same time survives.
+  let loser = replica.decode(replica.edit(both, "04", [.Put(key("k"), text("x"))], 0)?.change)?
+  assert loser.operations[0].action == text("x") and loser.operations[0].predecessors.len() == 2
+  let one = replica.edit(base, "02", [.Put(key("k"), .Set(.Counter(1)))], 0)?
+  let two = replica.edit(base, "03", [.Put(key("k"), .Set(.Counter(2)))], 0)?
+  let counters = replica.deliver(base, [one.change, two.change])?.state
+  let settled = replica.edit(counters, "04", [.Put(key("k"), .Set(.Counter(2)))], 0)?
+  let raised = replica.edit(counters, "05", [.Put(key("k"), .Increment(10))], 0)?
+  let after = replica.deliver(settled.state, [raised.change])?.state
+  assert replica.conflicts(after, key("k"))? == [replica.Entry("2@03", .Set(.Counter(12)))]
+}
+
+test changes_without_operations_are_kept {
+  let hexes = [
+    "856f4a83f679b1c501200001010101000000061503340142025602570170027f016b017f017f167a7f00",
+    "856f4a833a3f3b77012901f679b1c5586a786b5faf62c669bef0056b8ae05b176128dd7cc8f82738c1296a0101020200000000",
+    "856f4a8342cc77190129013a3f3b7708071ad3ed0de55db70b7c4af027e987f65ff0a27f98cdd2a43ad4e20101030200000000",
+    "856f4a833df11a1d01400142cc77195263ccdbcb11eaeb6fdbab8a9627bd33af5df9f6bb04e3d8513a7b8b01010402000000061503340142025602570170027f0161017f017f16767f00",
+  ]
+  let chunks = [wire.hex_bytes(hex, hex.byte_len() / 2)? for hex in hexes]
+  for chunk in chunks {
+    assert replica.encode(replica.decode(chunk)?)? == chunk
+  }
+
+  for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1]] {
+    let {state, pending} = replica.deliver(replica.empty(), [chunks[i] for i in order])?
+    assert pending.is_empty() and replica.validate(state)? == state
+    assert json.encode(replica.show(state))? == "{\"a\":\"v\",\"k\":\"z\"}"
+    assert replica.changes_since(state, []).len() == 4
+  }
+
+  # The author's next edit takes the same counter, and names the empty changes.
+  let state = replica.deliver(replica.empty(), chunks[..3])?.state
+  assert replica.edit(state, "01", [.Put(key("a"), text("v"))], 0)?.change == chunks[3]
+  let last = replica.decode(chunks[3])?
+  let skipping = replica.encode({...last, dependencies: [replica.decode(chunks[1])?.hash]})?
+  assert replica.deliver(state, [skipping]) is Err(_)
+  # An author can also start with one.
+  let first = replica.encode({...last, seq: 1, start_op: 1, dependencies: [], operations: []})?
+  let started = replica.deliver(replica.empty(), [first])?.state
+  assert replica.validate(started)? == started and replica.show(started).is_empty()
+}
+
+test counters_past_64_bits_add_up_the_same_in_every_order {
+  let highest = 9223372036854775807
+  let base = replica.edit(replica.empty(), "01", [.Put(key("c"), .Set(.Counter(0)))], 0)?.state
+  let up = replica.edit(base, "0a", [.Put(key("c"), .Increment(highest))], 0)?.change
+  let one = replica.edit(base, "0b", [.Put(key("c"), .Increment(1))], 0)?.change
+  let down = replica.edit(base, "0c", [.Put(key("c"), .Increment(-1))], 0)?.change
+  for order in [[up, one, down], [up, down, one], [one, down, up], [down, one, up]] {
+    let together = replica.deliver(base, order)?.state
+    var state = base
+    for chunk in order {
+      state = replica.deliver(state, [chunk])?.state
+      assert replica.validate(state)? == state
+    }
+
+    for held in [state, together, replica.deliver(replica.empty(), replica.changes_since(state, []))?.state] {
+      assert replica.conflicts(held, key("c"))?[0].action == .Set(.Counter(highest))
+    }
+  }
+
+  let past = replica.deliver(base, [up, one])?.state
+  assert replica.conflicts(past, key("c"))?[0].action == .Set(.Counter(-highest - 1))
+  assert replica.edit(past, "0d", [.Put(key("c"), .Increment(-1))], 0) is Err(_)
+}
+
+test messages_may_be_long {
+  let message = "m".repeat(1048577)?
+  let {change, ..} = replica.edit(replica.empty(), ONE, [.Put(key("x"), text("v"))], 0, message:)?
+  assert replica.decode(change)?.message == message
+}
+
 test edits_check_their_arguments {
   let base = replica.edit(replica.empty(), ONE, plan(), 0)?.state
   let nan = "nan" as Float

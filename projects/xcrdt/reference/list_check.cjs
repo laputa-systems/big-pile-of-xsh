@@ -236,6 +236,43 @@ for (const [number, run] of runs.entries()) {
   assert.deepEqual(imported[at - 1], { ...view(run.doc), pending: 0 }, `scenario ${number}: import`);
 }
 assert.equal(at, imported.length);
+
+// Updating an element in conflict. Where it already shows the value, Automerge
+// deletes the other values instead of writing it again.
+now = 0;
+const start = A.change(A.change(A.init("01"), doc => { doc.items = []; }), doc => { doc.items.push(scalar("z")); });
+const contests = [["x", "y"], ["y", "y"], ["w", "x", "y"], ["y", "x", "y"]].flatMap(held => {
+  let doc = A.clone(start, "09");
+  for (const [i, value] of held.entries()) {
+    doc = A.merge(doc, A.change(A.clone(start, hexActor(i + 2)), other => { other.items[0] = scalar(value); }));
+  }
+  const given = A.getAllChanges(doc);
+  return [["y"], ["x"], ["new"], ["y", "y"], ["y", "x"], ["new", "y"]].map(values => {
+    const after = A.change(A.clone(doc, "09"), draft => { for (const value of values) draft.items[0] = scalar(value); });
+    const bytes = A.getLastLocalChange(after);
+    return {
+      name: `${values} over ${held}`,
+      deletes: A.decodeChange(bytes).ops[0].action === "del",
+      wanted: { ...view(after, hex(bytes)), pending: 0 },
+      scenario: {
+        actors: [9],
+        given: given.map(change => Buffer.from(change).toString("base64")),
+        steps: [
+          { kind: "deliver", replica: 0, key: "", actions: [], time: 0, changes: [...given.keys()] },
+          {
+            kind: "edit", replica: 0, key: "items", time: 0, changes: [],
+            actions: values.map(value => ({ kind: "update", index: 0, count: 0, values: [value] })),
+          },
+        ],
+      },
+    };
+  });
+});
+for (const [i, actual] of runXsh(contests.map(({ scenario }) => scenario)).entries()) {
+  if (i % 2) assert.deepEqual(actual, contests[(i - 1) / 2].wanted, contests[(i - 1) / 2].name);
+}
+const deleting = contests.filter(contest => contest.deletes).length;
+assert.ok(deleting > 0 && deleting < contests.length);
 // Changes no editor makes, built with Automerge's own encoder on one shared
 // base. Each row says whether Automerge takes the change and then shows
 // the result and lists its changes, whether it can then save and reload the
@@ -456,7 +493,7 @@ if (count >= 40) assert.ok(totals.held > 0 && totals.heads > 0 && totals.conflic
 console.log(
   `${count} random list histories matched Automerge 3.6.0: ${totals.made} changes byte for byte, ` +
     `${views.length} states (${totals.heads} with several heads, ${totals.conflicts} with element conflicts, ` +
-    `${totals.held} with changes held back), ${totals.delivered} deliveries, both imports ` +
-    `and ${offers.length} crafted changes; ${histories.length} crafted register and column histories in ${arrivals.length} orders; ` +
+    `${totals.held} with changes held back), ${totals.delivered} deliveries, both imports, ` +
+    `${contests.length} updates of conflicts (${deleting} to the value shown) and ${offers.length} crafted changes; ${histories.length} crafted register and column histories in ${arrivals.length} orders; ` +
     `of the damaged changes XSH took ${damage.join(", ")}, and Automerge took and reloaded all of these`,
 );

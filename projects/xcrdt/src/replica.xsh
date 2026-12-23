@@ -19,6 +19,12 @@ const SPAN = 65536
 const SHELF = 64
 const BLOCK = 128
 
+const LOWEST = -9223372036854775807 - 1
+
+# What a change has seen of an actor is one number: the actor's last operation
+# times TURN, plus its last sequence number, as a change may have no operation.
+const TURN = 2147483648
+
 ## A value that is not an object. `Time` is in milliseconds, and `Counter`
 ## holds the value a counter starts with.
 export enum Value {
@@ -79,15 +85,18 @@ type Sealed = {chunk: Bytes, change: Change}
 ## A value or object written by one operation, and the place it was written to.
 export type Item = {object: Int, key: Str?, element: Int, action: Action}
 
-## An applied change. `reach` holds the last operation of every actor among the
-## change and its ancestors, without trailing zeros.
+## An applied change. `reach` holds, for every actor among the authors of the
+## change and its ancestors, the last operation times 2^31 plus the last sequence
+## number, without trailing zeros.
 export type Applied = {chunk: Bytes, dependencies: List[Str], last_op: Int, reach: List[Int]}
 
 ## A document with its history. Operations are numbered as in `Operation`, but
-## by index in `actors`. `totals` holds counters with
-## their increments. `fields` and `values` hold the operations behind the
-## current values of each key and element, and `next` links all elements in
-## order, starting at the negated number of their list. `views` holds visible elements of some lists, to find an index in.
+## by index in `actors`. `last_ops` is `reach` for the last change of each actor.
+## `totals` holds counters with their increments, added modulo 2^64. `fields`
+## and `values` hold the operations behind the current values of each key and
+## element, and `next` links all elements in order, starting at the negated
+## number of their list. `views` holds visible elements of some lists, to find
+## an index in.
 export type State = {
   actors: List[Str],
   indexes: Map[Int],
@@ -191,6 +200,17 @@ pure reference(actor: Int?, counter: Int?, actors: Int, before: Int) -> Result[I
   Err(error.failure("invalid operation reference"))
 }
 
+# Add as Automerge does, modulo 2^64. The sum does not depend on the order in
+# which increments arrive.
+pure add_wrapping(a: Int, b: Int) -> Int {
+  if let Ok(sum) = wire.add_checked(a, b) {
+    sum
+  } else {
+    # Both have the same sign, and turning the top bit moves each by 2^63.
+    a.word_xor(LOWEST) + b.word_xor(LOWEST)
+  }
+}
+
 # Whether an operation comes after another one: by counter, then by actor.
 pure newer(left: Int, right: Int, actors: List[Str]) -> Bool {
   let first = left / SPAN
@@ -205,7 +225,11 @@ export pure decode(data: Bytes) -> Result[Change, Error] {
   let actors = [envelope.actor, @envelope.others]
   return Err(error.failure("invalid actor sequence")) when envelope.seq <= 0
   guard let action_column = wire.find_column(columns, wire.COL_ACTION) else {
-    return Err(error.failure("missing action column"))
+    # Automerge writes a change without operations as one without columns.
+    return Err(error.failure("missing action column")) unless columns.is_empty()
+    return Err(error.failure("unused actor")) unless envelope.others.is_empty()
+    let {seq, time, message, dependencies, ..} = envelope
+    return Ok(Change(hash:, actors:, seq:, start_op:, time:, message:, dependencies:, operations: []))
   }
   let codes = wire.decode_uint_runs(action_column, MAX_OPERATIONS)?
   let count = codes.len()
@@ -371,23 +395,29 @@ pure seal(change: Change) -> Result[Sealed, Error] {
   let counts: List[Int?] = [operation.predecessors.len() for operation in operations]
   let values = bytes.concat(raw)
   # A column without values, or of nulls only, is left out.
-  let columns: List[wire.Column] = collect {
-    if object_actors |> any . != null {
-      yield wire.Column(wire.COL_OBJ_ACTOR, wire.encode_rle(object_actors, false)?)
-      yield wire.Column(wire.COL_OBJ_COUNTER, wire.encode_rle(object_counters, false)?)
-    }
+  let columns: List[wire.Column] = if operations.is_empty() {
+    []
+  } else {
+    collect {
+      if object_actors |> any . != null {
+        yield wire.Column(wire.COL_OBJ_ACTOR, wire.encode_rle(object_actors, false)?)
+        yield wire.Column(wire.COL_OBJ_COUNTER, wire.encode_rle(object_counters, false)?)
+      }
 
-    yield wire.Column(wire.COL_KEY_ACTOR, wire.encode_rle(element_actors, false)?) when element_actors |> any . != null
-    yield wire.Column(wire.COL_KEY_COUNTER, wire.encode_delta(element_counters)?) when element_counters |> any . != null
-    yield wire.Column(wire.COL_KEY_STRING, wire.encode_strings(keys)?) when keys |> any . != null
-    yield wire.Column(wire.COL_INSERT, wire.encode_booleans(flags)?)
-    yield wire.Column(wire.COL_ACTION, wire.encode_rle(codes, false)?)
-    yield wire.Column(wire.COL_VALUE_META, wire.encode_rle(metas, false)?)
-    yield wire.Column(wire.COL_VALUE, values) unless values.is_empty()
-    yield wire.Column(wire.COL_PRED_COUNT, wire.encode_rle(counts, false)?)
-    if ! predecessor_actors.is_empty() {
-      yield wire.Column(wire.COL_PRED_ACTOR, wire.encode_rle(predecessor_actors, false)?)
-      yield wire.Column(wire.COL_PRED_COUNTER, wire.encode_delta(predecessor_counters)?)
+      yield wire.Column(wire.COL_KEY_ACTOR, wire.encode_rle(element_actors, false)?) when element_actors
+        |> any . != null
+      yield wire.Column(wire.COL_KEY_COUNTER, wire.encode_delta(element_counters)?) when element_counters
+        |> any . != null
+      yield wire.Column(wire.COL_KEY_STRING, wire.encode_strings(keys)?) when keys |> any . != null
+      yield wire.Column(wire.COL_INSERT, wire.encode_booleans(flags)?)
+      yield wire.Column(wire.COL_ACTION, wire.encode_rle(codes, false)?)
+      yield wire.Column(wire.COL_VALUE_META, wire.encode_rle(metas, false)?)
+      yield wire.Column(wire.COL_VALUE, values) unless values.is_empty()
+      yield wire.Column(wire.COL_PRED_COUNT, wire.encode_rle(counts, false)?)
+      if ! predecessor_actors.is_empty() {
+        yield wire.Column(wire.COL_PRED_ACTOR, wire.encode_rle(predecessor_actors, false)?)
+        yield wire.Column(wire.COL_PRED_COUNTER, wire.encode_delta(predecessor_counters)?)
+      }
     }
   }
   return Err(error.failure("invalid actor table")) when actors.is_empty()
@@ -502,14 +532,14 @@ pure apply(
       let counter = start_op + i
       let id = counter * SPAN + me
       # What the change made so far is in reach too.
-      reach[me] = counter - 1
+      reach[me] = (counter - 1) * TURN
       var object = 0
       var sequence = false
       if target != 0 {
         object = target - target % SPAN + places[target % SPAN]
         let shelf = target / SPAN / SHELF
         return Err(error.failure("missing object")) when shelf not in items or object not in items[shelf]
-        return Err(error.failure("unrelated object")) when target / SPAN > reach[object % SPAN]
+        return Err(error.failure("unrelated object")) when target / SPAN > reach[object % SPAN] / TURN
         if let Make(kind) = items[shelf][object].action {
           sequence = kind != .MapObject
         } else {
@@ -525,7 +555,7 @@ pure apply(
         return Err(error.failure("missing list element")) when shelf not in items or element not in items[shelf]
         let found = items[shelf][element]
         return Err(error.failure("missing list element")) when found.object != object or found.element != element
-        return Err(error.failure("unrelated list element")) when element / SPAN > reach[element % SPAN]
+        return Err(error.failure("unrelated list element")) when element / SPAN > reach[element % SPAN] / TURN
       }
 
       if insert {
@@ -568,18 +598,18 @@ pure apply(
         let earlier = items[row][predecessor]
         let elsewhere = earlier.object != object or earlier.key != key or earlier.element != element
         return Err(error.failure("predecessor of another place")) when elsewhere
-        return Err(error.failure("unrelated predecessor")) when predecessor / SPAN > reach[predecessor % SPAN]
+        return Err(error.failure("unrelated predecessor")) when predecessor / SPAN > reach[predecessor % SPAN] / TURN
         if let .Increment(amount) = action {
           if let .Set(.Counter(start)) = earlier.action {
             counted = true
-            totals[predecessor] = wire.add_checked(
+            totals[predecessor] = add_wrapping(
               if predecessor in totals {
                 totals[predecessor]
               } else {
                 start
               },
               amount,
-            )?
+            )
             continue
           }
         }
@@ -615,8 +645,8 @@ pure apply(
 
     let last_op = start_op + operations.len() - 1
     seqs[me] = seq
-    last_ops[me] = last_op
-    reach[me] = last_op
+    reach[me] = last_op * TURN + seq
+    last_ops[me] = reach[me]
     highest = last_op when last_op > highest
     var width = reach.len()
     while reach[width - 1] == 0 {
@@ -896,7 +926,8 @@ export pure objects(state: State) -> Map[ObjectView] {
 
 ## Return the document as plain values: what Automerge shows at each place.
 ## Text is one string, in which an object stands as U+FFFC. Byte strings are
-## hex, and times are milliseconds.
+## hex, and times are milliseconds. It takes time in proportion to the square of
+## the nesting depth, because XSH walks a value that is stored in another one.
 export pure show(state: State) -> Map[Any] {
   var order = [0]
   var cursor = 0
@@ -994,9 +1025,10 @@ export pure letters(text: Str) -> List[Action] {
 
 ## Make one change from edits that apply in order, each to the result of those
 ## before it. The change depends on the state's heads and takes the next
-## operation counters. As in Automerge, writing the value that a place without
-## conflicts already shows makes no operation, nor does deleting an absent
-## key; a change without operations is an error.
+## operation counters. As in Automerge, writing the value that a place already
+## shows only deletes the values in conflict with it. If there are none, it
+## makes no operation, nor does deleting an absent key. A change without
+## operations is an error.
 export pure edit(state: State, actor: Str, edits: List[Edit], time: Int, message = "") -> Result[LocalChange, Error] {
   let {highest, ..} = state
   let me = if actor in state.indexes { state.indexes[actor] } else { state.actors.len() }
@@ -1128,7 +1160,8 @@ export pure edit(state: State, actor: Str, edits: List[Edit], time: Int, message
     let id = counter * SPAN + me
     match action {
       Set(_) => {
-        if let [old] = predecessors {
+        if ! predecessors.is_empty() {
+          let old = predecessors[-1]
           let written = if old in made { made[old] } else { action_of(state, old) }
           var now = written
           if let .Set(.Counter(_)) = written {
@@ -1136,7 +1169,23 @@ export pure edit(state: State, actor: Str, edits: List[Edit], time: Int, message
             now = .Set(.Counter(state.totals[old])) when old not in totals and old in state.totals
           }
 
-          continue when now == action
+          if now == action {
+            # The value stays, and what conflicts with it goes.
+            continue when predecessors.len() == 1
+            operations += [
+              Operation(
+                object:,
+                key:,
+                element:,
+                insert: false,
+                action: .Delete,
+                predecessors: predecessors[..predecessors.len() - 1],
+              ),
+            ]
+            counter += 1
+            live[slot] = [old]
+            continue
+          }
         }
 
         made[id] = action

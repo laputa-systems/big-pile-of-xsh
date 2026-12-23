@@ -238,7 +238,9 @@ function randomScenario() {
     assert.deepEqual(expected.at(-1).objects, expected.at(replica ? -3 : -1).objects);
     assert.equal(expected.at(-1).pending, 0);
     steps.push(step({ kind: "check", replica }));
-    expected.push(plain(docs[replica]));
+    // The JS object of an edited document can miss an increment that the
+    // document holds, so read a reloaded one.
+    expected.push(plain(A.load(A.save(docs[replica]))));
   }
   return { scenario: { actors, given: [], steps }, expected, changes, doc: docs[0] };
 }
@@ -309,6 +311,119 @@ for (const [number, run] of runs.entries()) {
 }
 assert.equal(at, imported.length);
 
+const permutations = items =>
+  items.length < 2 ? [items] : items.flatMap((item, i) => permutations(items.toSpliced(i, 1)).map(rest => [item, ...rest]));
+const base64 = bytes => Buffer.from(bytes).toString("base64");
+const history = doc => A.getAllChanges(doc).map(change => Buffer.from(change));
+const lastChange = doc => Buffer.from(A.getLastLocalChange(doc));
+const inCore = (doc, action) => A.change(doc, draft => { action(A.getBackend(draft)); });
+
+// Writing to a place in conflict: every kind of value over every kind of
+// winner, with one or two losers, in a map and in a list. Where the winner
+// already has the value, Automerge deletes the losers instead.
+now = 0;
+const samples = [
+  ["str", "5"], ["int", 5], ["uint", 5], ["f64", 5], ["f64", 0], ["f64", -0], ["counter", 5], ["timestamp", new Date(5)],
+  ["boolean", true], ["null", null], ["bytes", new Uint8Array([5])],
+];
+const ground = inCore(A.init("01"), core => {
+  core.put("_root", "k", "z", "str");
+  core.insert(core.putObject("_root", "l", []), 0, "z", "str");
+});
+const kept = { deletions: 0, writes: 0 };
+const contests = [];
+for (const spot of ["map", "list"]) {
+  const target = core => (spot === "map" ? ["_root", "k"] : [core.getWithType("_root", "l")[1], 0]);
+  const where = spot === "map" ? [{ key: "k", at: 0 }] : [{ key: "l", at: 0 }, { key: null, at: 0 }];
+  const contest = (held, edits) => {
+    let doc = A.clone(ground, "09");
+    for (const [i, [type, value]] of held.entries()) {
+      doc = A.merge(doc, inCore(A.clone(ground, `0${i + 2}`), core => core.put(...target(core), value, type)));
+    }
+    const given = history(doc);
+    const after = inCore(doc, core => {
+      for (const [type, value] of edits) {
+        if (type === "inc") core.increment(...target(core), value);
+        else core.put(...target(core), value, type);
+      }
+    });
+    const bytes = lastChange(after);
+    kept[A.decodeChange(bytes).ops.at(-1).action === "del" ? "deletions" : "writes"] += 1;
+    contests.push({
+      name: `${spot} ${JSON.stringify([held, edits])}`,
+      wanted: { ...view(after, hex(bytes)), pending: 0 },
+      scenario: {
+        actors: ["09"],
+        given: given.map(base64),
+        steps: [
+          step({ kind: "deliver", changes: [...given.keys()] }),
+          step({ kind: "edit", edits: edits.map(([type, value]) => ({ insert: false, path: where, contents: [content(type, value)] })) }),
+        ],
+      },
+    });
+  };
+  for (const losers of [[["int", 5]], [["str", "5"], ["int", 5]]]) {
+    for (const winner of samples) {
+      for (const written of samples) contest([...losers, winner], [written]);
+      contest([...losers, winner], [winner, ["int", 9]]);
+    }
+    contest([...losers, losers[0]], [losers[0]]);
+  }
+  // A counter shows its start with all increments, and that is compared.
+  for (const written of [5, 2]) contest([["counter", 1], ["counter", 2]], [["inc", 3], ["counter", written]]);
+}
+for (const [i, actual] of runXsh(contests.map(({ scenario }) => scenario)).entries()) {
+  if (i % 2) assert.deepEqual(actual, contests[(i - 1) / 2].wanted, contests[(i - 1) / 2].name);
+}
+assert.ok(kept.deletions > 50 && kept.writes > 50);
+
+// Increments whose sum leaves 64 bits, in every order. Automerge adds modulo
+// 2^64, so all orders agree.
+const tally = inCore(A.init("01"), core => core.put("_root", "c", 0, "counter"));
+const increments = [2 ** 62, 2 ** 62, -(2 ** 62), -3].map((value, i) =>
+  Buffer.from(A.encodeChange({
+    actor: `0${i + 2}`, seq: 1, startOp: 2, time: 0, message: null, deps: A.getHeads(tally),
+    ops: [{ action: "inc", obj: "_root", key: "c", value, pred: ["1@01"] }],
+  })));
+const orders = permutations([1, 2, 3, 4]);
+const sums = runXsh(orders.map(order => ({
+  actors: ["00"],
+  given: [...history(tally), ...increments].map(base64),
+  steps: [...[[0], ...order.map(i => [i])].map(changes => step({ kind: "deliver", changes })), step({ kind: "check" })],
+})));
+let wrapped = 0;
+for (const [i, order] of orders.entries()) {
+  for (let n = 0; n <= order.length; n++) {
+    const [doc] = A.applyChanges(A.clone(tally), order.slice(0, n).map(i => increments[i - 1]));
+    const wanted = view(A.load(A.save(doc)));
+    assert.deepEqual(sums[i * 6 + n], { ...wanted, pending: 0 }, `increments in order ${order.slice(0, n)}`);
+    if (order.slice(0, n).join().match(/^(1,2|2,1)$/)) wrapped += Number(wanted.objects._root.fields.c[0].text) < 0;
+  }
+}
+assert.ok(wrapped > 0);
+
+// Changes without operations, in every order, and an edit on top of them.
+const plainStart = inCore(A.init("01"), core => core.put("_root", "a", 1, "int"));
+const blank = A.emptyChange(A.emptyChange(A.clone(plainStart, "02"), { message: "nothing", time: 7 }));
+const third = inCore(blank, core => core.put("_root", "b", 2, "int"));
+const top = inCore(A.emptyChange(A.clone(third, "03")), core => core.put("_root", "a", 3, "int"));
+const sparse = history(top);
+assert.deepEqual(sparse.map(bytes => A.decodeChange(bytes).ops.length), [1, 0, 0, 1, 0, 1]);
+const sparseOrders = permutations([...sparse.keys()].slice(0, 5));
+const onTop = inCore(A.clone(top, "02"), core => core.put("_root", "b", 4, "int"));
+const sparseSteps = 7;
+for (const [i, actual] of runXsh(sparseOrders.map(order => ({
+  actors: ["02"],
+  given: sparse.map(base64),
+  steps: [
+    ...[...order, 5].map(i => step({ kind: "deliver", changes: [i] })),
+    step({ kind: "edit", edits: [{ insert: false, path: [{ key: "b", at: 0 }], contents: [{ type: "int", text: "4" }] }] }),
+  ],
+}))).entries()) {
+  if (i % sparseSteps === 5) assert.deepEqual(actual, { ...view(top), pending: 0 });
+  if (i % sparseSteps === 6) assert.deepEqual(actual, { ...view(onTop, hex(lastChange(onTop))), pending: 0 });
+}
+
 function attempt(action) {
   try {
     action();
@@ -317,8 +432,6 @@ function attempt(action) {
     return false;
   }
 }
-const base64 = bytes => Buffer.from(bytes).toString("base64");
-const history = doc => A.getAllChanges(doc).map(change => Buffer.from(change));
 
 // Changes no editor makes, on one shared base. Each row says whether Automerge
 // takes the change and shows the result, whether it can then save and reload
@@ -387,6 +500,9 @@ const offers = [
   ["dependency on a change and its ancestor", craft({}, { deps: [baseHash, secondHash].sort() }), true, true, true],
   ["skipped sequence", craft({}, { seq: 2 }), false, false, false],
   ["forked sequence", craft({}, { actor: two }), false, false, false],
+  ["empty change", lastChange(A.emptyChange(A.clone(second, three))), true, true, true],
+  ["message past 1 MiB", lastChange(A.change(A.clone(second, three), { message: "m".repeat(2 ** 20 + 1) }, doc => { doc.x = 1; })), true, true, true],
+  ["update of an element without a predecessor", craft({ ...inList, pred: [] }), true, true, false],
   ["own history not named", craft({}, { actor: two, seq: 2, deps: [baseHash] }), true, false, false],
 ];
 const probe = given => runXsh([{
@@ -475,6 +591,8 @@ if (count >= 30) assert.ok(totals.held > 0 && totals.heads > 0 && totals.conflic
 console.log(
   `${count} random document histories matched Automerge 3.6.0: ${totals.changes} changes with ${totals.operations} operations byte for byte, ` +
     `${views.length} states (${totals.heads} with several heads, ${totals.conflicts} with conflicts, ${totals.held} with changes held back, ` +
-    `up to ${totals.objects} objects), ${totals.delivered} deliveries, both imports and ${offers.length} crafted changes; ` +
+    `up to ${totals.objects} objects), ${totals.delivered} deliveries, both imports, ` +
+    `${contests.length} writes to conflicts (${kept.deletions} of the value shown), ${orders.length} orders of increments past 64 bits, ` +
+    `${sparseOrders.length} orders of changes without operations and ${offers.length} crafted changes; ` +
     `of the damaged changes XSH took ${damage.join(" and ")}, and Automerge took and reloaded all of these; the demo printed what Automerge holds`,
 );
