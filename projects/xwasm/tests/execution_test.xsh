@@ -5,8 +5,8 @@ use report
 use validate
 
 # Inclusive opcode ranges. Every one-byte opcode of the 1.0 core plus the five
-# sign extensions, 177 in all.
-const ASSIGNED = [[0, 5], [11, 17], [26, 27], [32, 36], [40, 196]]
+# sign extensions, 177 in all, and the prefix 0xfc.
+const ASSIGNED = [[0, 5], [11, 17], [26, 27], [32, 36], [40, 196], [252, 252]]
 # These 58 decode and then trap as unsupported: float
 # comparisons and arithmetic, and conversions between integers and floats or
 # between float types.
@@ -38,6 +38,10 @@ proc matches(root: Path, name: Str, count: Int) [fs, error] {
   }
 }
 
+test bulk_operations_match_wabt { |ctx| matches(ctx.core_dir, "bulk", 61) }
+
+test float_operations_match_wabt { |ctx| matches(ctx.core_dir, "float", 440) }
+
 test calls_loops_and_traps_match_wabt { |ctx| matches(ctx.core_dir, "calls", 30) }
 
 test numeric_operations_match_wabt { |ctx| matches(ctx.core_dir, "numeric", 842) }
@@ -65,7 +69,7 @@ pure with_body(
 }
 
 test wabt_modules_encode_back_to_the_same_bytes { |ctx|
-  for name in ["calls", "numeric", "memory", "state"] {
+  for name in ["calls", "numeric", "memory", "state", "bulk", "float"] {
     let raw = (ctx.core_dir / p"fixtures" / f"{name}.wasm").read_bytes()?
     if let Ok(m) = decode.decode(raw) {
       if let Ok(copy) = encode.encode(m) { assert copy == raw, name } else { test.fail(f"{name} did not encode") }
@@ -86,6 +90,48 @@ test fuel_is_shared_with_callees {
   assert done.trap == null
   assert done.fuel == 0
   assert interp.call(instance, "f", [], 8).trap == interp.FuelExhausted
+}
+
+test bulk_instructions_spend_fuel_by_size {
+  # One unit for each instruction, and one for every eight bytes or table slot.
+  for item in [
+    {ins: decode.MemoryFill, cost: 125},
+    {ins: decode.MemoryCopy, cost: 125},
+    {ins: decode.TableCopy(0, 0), cost: 1000},
+  ] {
+    let instance = {
+      ...with_body(
+        [
+          {
+            flags: 0,
+            min: 1,
+            max: -1,
+          },
+        ],
+        [
+          {
+            params: [],
+            results: [],
+          },
+        ],
+        [
+          [
+            .I32Const(0),
+            .I32Const(1),
+            .I32Const(1000),
+            item.ins,
+            .End,
+          ],
+        ],
+      ),
+      tables: [
+        interp.Table(2000, {}),
+      ],
+    }
+    assert interp.call(instance, "f", [], 5 + item.cost).trap == null
+    assert interp.call(instance, "f", [], 4 + item.cost).trap == interp.FuelExhausted
+    assert interp.call(instance, "f", [], 3 + item.cost).trap == interp.FuelExhausted
+  }
 }
 
 test call_depth_stops_at_sixty_four_callers {
@@ -166,7 +212,7 @@ test opcode_inventory_is_complete {
     }
   }
 
-  assert supported == 119
+  assert supported == 120
 }
 
 test memory_size_and_grow_name_only_memory_zero {
@@ -182,14 +228,14 @@ test a_trap_while_starting_is_reported {
   assert interp.instantiate({...empty, start: 0}) is Err(.Trapped(.Unreachable))
   assert interp.instantiate({...empty, start: 0}, 0) is Err(.Trapped(.FuelExhausted))
   for offset in [65535, 65536, -1] {
-    let data = [decode.Data(0, [.I32Const(offset)], b"a")]
+    let data = [decode.Data(0, [.I32Const(offset)], b"a", .Active)]
     let started = interp.instantiate({...empty, data: data})
     if offset == 65535 { assert started is Ok(_) } else { assert started is Err(.Trapped(.OutOfBoundsMemoryAccess)) }
   }
 
   let tables = [decode.TableDef(flags: 0, min: 1, max: -1)]
   for offset in [0, 1, -1] {
-    let elements = [decode.Element(table: 0, offset: [.I32Const(offset)], funcs: [0])]
+    let elements = [decode.Element(table: 0, offset: [.I32Const(offset)], funcs: [0], mode: .Active)]
     let started = interp.instantiate({...empty, tables: tables, elements: elements})
     if offset == 0 { assert started is Ok(_) } else { assert started is Err(.Trapped(.OutOfBoundsTableAccess)) }
   }

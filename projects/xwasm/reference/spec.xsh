@@ -147,6 +147,8 @@ pure act(action: Action, loaded: Loaded) -> Result[Acting, Error] {
             memory: instance.memory,
             fuel: FUEL,
             globals: instance.globals,
+            tables: instance.tables,
+            segments: instance.segments,
           )
           return Ok({result: done, outcome: .Passed})
         }
@@ -197,8 +199,9 @@ pure excused(outcome: Outcome, stale: Str?) -> Outcome {
 # Whether a call can leave something behind that a later call sees.
 pure changeable(loaded: Loaded) -> Bool {
   if let instance = loaded.instance {
-    let mutable = [item for item in instance.module.globals if item.mutable]
-    ! instance.module.memories.is_empty() or ! mutable.is_empty()
+    let m = instance.module
+    let mutable = [item for item in m.globals if item.mutable]
+    ! m.memories.is_empty() or ! m.tables.is_empty() or ! mutable.is_empty()
   } else {
     false
   }

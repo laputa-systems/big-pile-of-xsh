@@ -15,7 +15,7 @@ pure accepted(data: Bytes) -> Bool {
 # reference/malformed.sh takes each verdict from WABT; this test needs no WABT.
 test raw_modules_get_the_recorded_verdict { |ctx|
   let rows = (ctx.core_dir / p"reference/malformed.txt").read_lines()?
-  assert rows.len() == 155
+  assert rows.len() == 195
   for row in rows {
     let fields = row.split(" ")
     assert fields[0] in ["valid", "invalid", "refused"], fields[1]
@@ -60,7 +60,7 @@ pure feature(data: Bytes) -> Str {
 # reference/features.sh checks with WABT which of these modules are valid.
 test refused_valid_modules_name_their_feature { |ctx|
   let rows = (ctx.core_dir / p"reference/features.txt").read_lines()?
-  assert rows.len() == 52
+  assert rows.len() == 57
   for row in rows {
     let fields = row.split("|")
     let valid = fields[0] == "valid"

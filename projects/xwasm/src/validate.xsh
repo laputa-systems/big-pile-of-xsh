@@ -33,6 +33,9 @@ export enum ValidateError {
     GlobalImmutable(Int),
     NotConstant,
     BadStart(Int),
+    DataIndex(Int),
+    ElementIndex(Int),
+    MissingDataCount,
 }
 
 ## Stack entry: a concrete value type or Unknown (any).
@@ -106,14 +109,19 @@ pure validate_segments(m: decode.WasmModule) -> Result[Unit, ValidateError] {
   }
 
   for element in m.elements {
-    return Err(TableIndex(element.table)) when element.table >= m.tables.len()
-    check_constant(element.offset, m.globals, m.globals.len(), .I32)
+    if element.mode == .Active {
+      return Err(TableIndex(element.table)) when element.table >= m.tables.len()
+      check_constant(element.offset, m.globals, m.globals.len(), .I32)
+    }
+
     for func in element.funcs {
       return Err(CallIndex(func)) when func >= m.func_types.len()
     }
   }
 
   for segment in m.data {
+    continue when segment.mode != .Active
+
     return Err(MemoryIndex(segment.memory)) when segment.memory >= m.memories.len()
     check_constant(segment.offset, m.globals, m.globals.len(), .I32)
   }
@@ -633,6 +641,43 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
       decode.F64Nearest => stack = unop(stack, frames, .F64, .F64)?
       decode.F64Sqrt => stack = unop(stack, frames, .F64, .F64)?
       decode.F64Copysign => stack = binop(stack, frames, .F64, .F64)?
+      decode.I32TruncSatF32S => stack = unop(stack, frames, .F32, .I32)?
+      decode.I32TruncSatF32U => stack = unop(stack, frames, .F32, .I32)?
+      decode.I32TruncSatF64S => stack = unop(stack, frames, .F64, .I32)?
+      decode.I32TruncSatF64U => stack = unop(stack, frames, .F64, .I32)?
+      decode.I64TruncSatF32S => stack = unop(stack, frames, .F32, .I64)?
+      decode.I64TruncSatF32U => stack = unop(stack, frames, .F32, .I64)?
+      decode.I64TruncSatF64S => stack = unop(stack, frames, .F64, .I64)?
+      decode.I64TruncSatF64U => stack = unop(stack, frames, .F64, .I64)?
+      decode.MemoryInit(segment) => {
+        return Err(MemoryIndex(0)) when m.memories.is_empty()
+        return Err(MissingDataCount) unless m.has_data_count
+        return Err(DataIndex(segment)) when segment >= m.data.len()
+        stack = pop_vals(stack, frames, [.I32, .I32, .I32])?
+      }
+      decode.DataDrop(segment) => {
+        return Err(MissingDataCount) unless m.has_data_count
+        return Err(DataIndex(segment)) when segment >= m.data.len()
+      }
+      decode.MemoryCopy => {
+        return Err(MemoryIndex(0)) when m.memories.is_empty()
+        stack = pop_vals(stack, frames, [.I32, .I32, .I32])?
+      }
+      decode.MemoryFill => {
+        return Err(MemoryIndex(0)) when m.memories.is_empty()
+        stack = pop_vals(stack, frames, [.I32, .I32, .I32])?
+      }
+      decode.TableInit(segment, table) => {
+        return Err(TableIndex(table)) when table >= m.tables.len()
+        return Err(ElementIndex(segment)) when segment >= m.elements.len()
+        stack = pop_vals(stack, frames, [.I32, .I32, .I32])?
+      }
+      decode.ElemDrop(segment) => return Err(ElementIndex(segment)) when segment >= m.elements.len()
+      decode.TableCopy(to, from) => {
+        return Err(TableIndex(to)) when to >= m.tables.len()
+        return Err(TableIndex(from)) when from >= m.tables.len()
+        stack = pop_vals(stack, frames, [.I32, .I32, .I32])?
+      }
     }
 
     pc = pc + 1

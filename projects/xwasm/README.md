@@ -3,7 +3,7 @@
 WebAssembly binary decoder, validator, encoder and reference
 interpreter in native XSH. Scoped core only: integer arithmetic,
 control flow, linear memory, globals, funcref tables, calls, segments, start
-functions and traps. No imports, SIMD, GC, multi-memory, bulk memory, WASI, or
+functions, bulk memory and traps. No imports, SIMD, GC, multi-memory, WASI, or
 float arithmetic (see `PARITY.md` for the denominator and exclusions).
 
 ## Layout
@@ -11,9 +11,10 @@ float arithmetic (see `PARITY.md` for the denominator and exclusions).
 - `src/leb.xsh` — LEB128 unsigned/signed decode + encode.
 - `src/decode.xsh` — every section of the 1.0 format except imports, plus the
   data count section; custom sections are checked and dropped.
+- `src/float.xsh` — float operations on bit patterns.
 - `src/validate.xsh` — module indices + stack-type validator.
 - `src/interp.xsh` — fuel-bounded reference interpreter
-  (integer, memory, control, global, table, call and trap subset).
+  (integer, memory, bulk, control, global, table, call and trap subset).
 - `src/encode.xsh` — module re-encoder (decode→encode round-trip).
 - `src/main.xsh` — inspector CLI: decode + validate + summarize; names an
   unsupported feature.
@@ -25,8 +26,8 @@ float arithmetic (see `PARITY.md` for the denominator and exclusions).
 - `fixtures/` — five hand-assembled modules, modules and outputs from the pinned
   WABT, and the memory workload scripts. `reference.lock.json` says which is which.
 - `reference/malformed.txt` — raw module bytes with WABT's verdict on each.
-- `reference/features.txt` — modules with an unsupported feature and the name
-  xwasm gives it.
+- `reference/features.txt` — modules with a newer feature and the name xwasm gives
+  it, or `accepted`.
 - `reference/spec.sh` — runs the official core scripts, except the SIMD ones, and
   the memory64 scripts through xwasm and WABT; `reference/spec.expected` is its ledger.
 
@@ -67,25 +68,26 @@ it runs. A function may declare 50,000 locals, as in WABT, and a module
 1,000,000 in all.
 
 The interpreter never reads the host filesystem or network, takes no
-imports, spends one fuel budget across nested calls, caps call depth at 64 and caps memory at 1024 pages. Inputs
+imports, spends one fuel budget across nested calls and by size on bulk copies, caps call depth at 64 and caps memory at 1024 pages. Inputs
 are bounded (fuel, depth, page cap); untrusted modules are not
 executed by any test — only controlled fixtures and synthetic instructions.
 
 ## Status
 
-119 of 177 one-byte opcodes execute, and 1,266 results of
-multi-function calls, loops, globals, tables, segments, a start function, numeric
-and memory operations and traps match the pinned WABT interpreter. The other 58
+119 of 177 one-byte opcodes and the 15 bulk and saturating instructions execute.
+1,767 results of multi-function calls, loops, globals, tables, segments, a start
+function, numeric, memory and bulk operations and traps match the pinned WABT
+interpreter. The other 58
 are float instructions: they decode and validate, and trap as unsupported when
 executed. Store cost does not depend on memory size.
 
 Of 42,581 commands in the official core scripts without SIMD and the memory64
-scripts, 6,406 pass, 36,175 are unsupported, and none fails. Most of
-the unsupported ones need bulk memory, float instructions or imports. `PARITY.md` has
+scripts, 22,591 pass, 19,990 are unsupported, and none fails. Most of
+the unsupported ones need float instructions or imports. `PARITY.md` has
 the counts by reason.
 
 The two official memory-limit fixtures match the pinned WABT validator. So do
-the verdicts on 155 raw modules, except for 14 that WABT
+the verdicts on 195 raw modules, except for 13 that WABT
 accepts and xwasm refuses on purpose (`PARITY.md`).
 Pinned WABT also agrees on store, local and alignment validation and both i64
 select outcomes. Structured block/loop/if/else typing, branch/return label

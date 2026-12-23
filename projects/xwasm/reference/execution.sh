@@ -1,6 +1,6 @@
 #!/bin/sh
-# Compare the interpreter with WABT's wasm-interp on calls, loops, traps and
-# every supported numeric and memory operation, then compare raw module bytes with
+# Compare the interpreter with WABT's wasm-interp on calls, loops, traps,
+# bulk copies and every supported numeric and memory operation, then compare raw module bytes with
 # wasm-validate (malformed.sh, features.sh) and the official scripts with spectest-interp
 # (spec.sh). Run from projects/xwasm with
 # xsh, wat2wasm, wasm-interp and wasm-validate on PATH. Usage: reference/execution.sh SCRATCH-DIRECTORY SUITE-DIRECTORY
@@ -8,8 +8,11 @@ set -eu
 out=$1
 suite=$2
 mkdir -p "$out"
-# WABT appends the address and limit to a memory trap; the class is compared.
-interp() { wasm-interp "$1" --run-all-exports | sed 's/: access at .* >= max value [0-9]*$//'; }
+# WABT appends the address and limit or the instruction to some traps; the class is compared.
+interp() {
+    wasm-interp "$1" --run-all-exports |
+        sed 's/: access at .* >= max value [0-9]*$//; s/: [a-z]*\.[a-z]* out of bounds\{0,1\}$//'
+}
 compare() {
     interp "$out/$1.wasm" > "$out/$1.expected"
     test "$(wc -l < "$out/$1.expected")" -eq "$2"
@@ -23,12 +26,15 @@ wat2wasm reference/calls.wat -o "$out/calls.wasm"
 compare calls 30
 wat2wasm reference/state.wat -o "$out/state.wasm"
 compare state 35
-for part in numeric memory; do
+wat2wasm reference/bulk.wat -o "$out/bulk.wasm"
+compare bulk 61
+for part in numeric memory float; do
     xsh reference/operations.xsh "$part" > "$out/$part.wat"
     wat2wasm "$out/$part.wat" -o "$out/$part.wasm"
 done
 compare numeric 842
 compare memory 359
+compare float 440
 # PAGES COUNT STRIDE; the same shapes fixtures/memory_work.sh measures.
 for shape in '1 4 8' '1 200 8' '16 200 8' '1024 200 8' '1024 200 16384'; do
     set -- $shape

@@ -170,6 +170,10 @@ that read memory made the 800-word sparse workload take 2.2 s instead of
 0.5 s. Loads are now written out inside the loop. Expected: after the call has
 returned and dropped its argument, the store is as cheap as without the call.
 
+On `6a1d52c9` the walk is cheaper but still there. Callgrind instructions per
+iteration of the program below, 1,000 iterations minus none: 18,800 with 10 entries,
+50,600 with 100 and 365,800 with 1,000, about 350 for each entry.
+
 ```xsh
 pure peek(m: Map[Int, List[Int]]) -> Int { m[0][0] }
 pure work(entries: Int, count: Int) -> Int {
@@ -232,6 +236,21 @@ helps this lane only if it provides all of the following:
 The gain for the whole interpreter is limited. An `i64.store` costs about
 123,000 instructions there, of which about 23,000 are the memory update, so an
 ideal buffer saves at most about a fifth. F13 is the larger cost.
+
+## F15 — a record field cannot default to an enum variant — feature
+
+Release `6a1d52c9`. `xsht check` reports `check.record-default`: "record default must
+be a literal or a previously declared immutable literal constant". A plain variant is
+as constant as a number. Expected: accepted.
+
+```xsh
+enum Mode { Active, Passive }
+type Segment = {size: Int, mode: Mode = .Active}
+print Segment(size: 1).size
+```
+
+A new field in `decode.Element` and `decode.Data` is therefore required, and every
+constructor call had to name it.
 
 ## Not deficiencies
 

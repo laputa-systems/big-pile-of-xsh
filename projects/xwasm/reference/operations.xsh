@@ -1,7 +1,7 @@
 ##! Prints a WAT module with one parameterless export per case, for every
 ##! numeric and memory operation the interpreter supports. It holds operands
 ##! only; the expected results come from running the module in WABT.
-##! Usage: xsh reference/operations.xsh numeric|memory
+##! Usage: xsh reference/operations.xsh numeric|memory|float
 
 const PAIRS_32 = [
   ["0", "0"],
@@ -34,6 +34,68 @@ const PAIRS_64 = [
   ["0x0123456789abcdef", "64"],
   ["0xfedcba9876543210", "-31"],
   ["0xffffffff00000000", "0x0f0ff0f0f0f00f0f"],
+]
+# Bit patterns: zeros, the smallest and largest subnormal, one and its neighbors,
+# halves, the edges of each integer type, the largest finite value, infinity, and a
+# quiet and a signaling NaN. Each is also used with its sign bit set.
+const SINGLES = [
+  "0x00000000",
+  "0x00000001",
+  "0x007fffff",
+  "0x00800000",
+  "0x3effffff",
+  "0x3f000000",
+  "0x3f7fffff",
+  "0x3f800000",
+  "0x3fc00000",
+  "0x3fffffff",
+  "0x40200000",
+  "0x4b000001",
+  "0x4effffff",
+  "0x4f000000",
+  "0x4f000001",
+  "0x4f7fffff",
+  "0x4f800000",
+  "0x5effffff",
+  "0x5f000000",
+  "0x5f000001",
+  "0x5f7fffff",
+  "0x5f800000",
+  "0x7f7fffff",
+  "0x7f800000",
+  "0x7fc00000",
+  "0x7fa00001",
+]
+const DOUBLES = [
+  "0x0000000000000000",
+  "0x0000000000000001",
+  "0x000fffffffffffff",
+  "0x0010000000000000",
+  "0x3fdfffffffffffff",
+  "0x3fe0000000000000",
+  "0x3fefffffffffffff",
+  "0x3ff0000000000000",
+  "0x3ff8000000000000",
+  "0x3fffffffffffffff",
+  "0x4004000000000000",
+  "0x41dfffffffc00000",
+  "0x41dfffffffffffff",
+  "0x41e0000000000000",
+  "0x41e0000000100000",
+  "0x41e0000000200000",
+  "0x41efffffffe00000",
+  "0x41efffffffffffff",
+  "0x41f0000000000000",
+  "0x4330000000000001",
+  "0x43dfffffffffffff",
+  "0x43e0000000000000",
+  "0x43e0000000000001",
+  "0x43efffffffffffff",
+  "0x43f0000000000000",
+  "0x7fefffffffffffff",
+  "0x7ff0000000000000",
+  "0x7ff8000000000000",
+  "0x7ff4000000000001",
 ]
 const BINARY = "add sub mul div_s div_u rem_s rem_u and or xor shl shr_s shr_u rotl rotr eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u"
 const FIRST_COMPARISON = 15
@@ -85,6 +147,32 @@ proc numeric() {
 
   emit("f32.const", "i32", "(i32.reinterpret_f32 (f32.const -nan:0x212345))")
   emit("f64.const", "i64", "(i64.reinterpret_f64 (f64.const -0x1.8p-1074))")
+}
+
+# Every pattern of a float type as an operand, with and without its sign bit.
+pure operands(kind: Str) -> List[Str] {
+  let single = kind == "f32"
+  let convert = if single { "f32.reinterpret_i32" } else { "f64.reinterpret_i64" }
+  let int = if single { "i32" } else { "i64" }
+  let sign = if single { "0x80000000" } else { "0x8000000000000000" }
+  collect {
+    for bits in if single { SINGLES } else { DOUBLES } {
+      yield f"({convert} ({int}.const {bits}))"
+      yield f"({convert} ({int}.xor ({int}.const {bits}) ({int}.const {sign})))"
+    }
+  }
+}
+
+proc float() {
+  for kind in ["f32", "f64"] {
+    let values = operands(kind)
+    for target in ["i32", "i64"] {
+      for sign in ["s", "u"] {
+        let op = f"{target}.trunc_sat_{kind}_{sign}"
+        for n in range(values.len()) { emit(f"{op}/{n}", target, f"({op} {values[n]})") }
+      }
+    }
+  }
 }
 
 # Addresses for an access of `width` bytes in one page: inside a word, across
@@ -169,7 +257,8 @@ cli main(part: Str) [error, io] {
       print "  (memory 1)"
       memory()
     }
-    else => fail "expected numeric or memory"
+    "float" => float()
+    else => fail "expected numeric, memory or float"
   }
 
   print ")"
