@@ -36,6 +36,10 @@ test decode_growth_is_linear { |ctx|
     "messages",
     "map",
     "merged group",
+    "json numbers",
+    "json objects",
+    "json map",
+    "json escapes",
   ]
   for mode in modes {
     let sizes = [

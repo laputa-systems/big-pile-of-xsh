@@ -32,10 +32,13 @@ export type Field = {
 export type Oneof = {name: Str, members: List[Int]}
 
 ## One message type. `fields` is keyed by number and `numbers` by name.
+## `json_numbers` has the JSON names, where the first of two fields keeps one
+## that both have.
 export type MessageType = {
   name: Str,
   fields: Map[Int, Field],
   numbers: Map[Int],
+  json_numbers: Map[Int],
   oneofs: List[Oneof],
   map_entry: Bool,
   message_set: Bool,
@@ -545,6 +548,7 @@ pure load_message(data: Bytes, scope: Str, outer: Features, depth: Int, budget: 
   var members: List[List[Int]] = [[] for _ in oneof_names]
   var fields: Map[Int, Field] = {}
   var numbers: Map[Int] = {}
+  var json_numbers: Map[Int] = {}
   var previous: Int? = null
   for item in bodies {
     let field = load_field(item, name, around, oneof_names.len(), map_entry)?
@@ -555,6 +559,8 @@ pure load_message(data: Bytes, scope: Str, outer: Features, depth: Int, budget: 
 
     fields[number] = field
     numbers[field.desc.name] = number
+    if field.json_name not in json_numbers { json_numbers[field.json_name] = number }
+
     if let index = field.oneof {
       fail .Invalid(scope: name, detail: "oneof with a gap") when ! members[index].is_empty() and previous != index
       members[index] += [number]
@@ -577,7 +583,7 @@ pure load_message(data: Bytes, scope: Str, outer: Features, depth: Int, budget: 
     fail .Invalid(scope: name, detail: f"oneof {oneof.name} without fields") when oneof.members.is_empty()
   }
 
-  var messages = [MessageType(name:, fields:, numbers:, oneofs:, map_entry:, message_set:)]
+  var messages = [MessageType(name:, fields:, numbers:, json_numbers:, oneofs:, map_entry:, message_set:)]
   var enums: List[EnumType] = []
   var names = [name, @[f"{name}.{key}" for key in numbers.keys() + oneof_names]]
   for item in extensions { names += [named(parse(field_schema(), item)?, name)?] }

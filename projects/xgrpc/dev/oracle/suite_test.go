@@ -754,15 +754,14 @@ func (c suiteCase) level() string {
 }
 
 func (c suiteCase) maySkip() bool {
-	return c.fromJSON || c.judge == noReference || skippedRejects[c.name]
+	return c.judge == noReference || skippedRejects[c.name]
 }
 
 // Pinned results: passed, then skipped by the reason given.
 var (
-	xshTally = tally{passed: map[string]int{"Recommended": 1034, "Required": 3285}, skipped: map[string]int{
-		"input is not Protobuf": 2016,
+	xshTally = tally{passed: map[string]int{"Recommended": 1584, "Required": 4689}, skipped: map[string]int{
 		allTypes2 + ".MessageSetCorrect uses message_set_wire_format": 14,
-		"no message type " + edition2026:                              4,
+		"no message type " + edition2026:                              64,
 		"no message type " + unstable:                                 4,
 	}}
 	pythonTally = tally{passed: map[string]int{"Recommended": 1456, "Required": 4643}, skipped: map[string]int{}}
@@ -824,9 +823,12 @@ func (o tally) log(t *testing.T, who string, total int) {
 	t.Logf("%s: %d cases, passed %v, %d skipped, %d failed", who, total, o.passed, sum, len(o.failed))
 }
 
-// Extensions are unknown fields in xgrpc, so nothing tells that this one is text.
+// Extensions are unknown fields in xgrpc, so nothing tells that the first one is
+// text, and the others have no JSON name.
 var suiteFailures = map[string]bool{
 	"Recommended.Editions.ProtobufInput.RejectInvalidUtf8.String.Extension": true,
+	"Recommended.Editions_Proto2.JsonInput.FieldNameExtension.JsonOutput":   true,
+	"Recommended.Proto2.JsonInput.FieldNameExtension.JsonOutput":            true,
 }
 
 // TestSuiteSchemas compares the edition 2023 schemas with Go protodesc.

@@ -2,9 +2,11 @@
 ##! dev/oracle/json_test.go checks that the golden files are current and runs
 ##! the larger comparison, and dev/oracle/suite_test.go upstream's cases.
 
+use xgrpc.jsontext
 use xgrpc.message
 use xgrpc.protojson
 use xgrpc.schema
+use xgrpc.show
 use xgrpc.typed
 
 const KNOWN = "xgrpc.lanejson.Known"
@@ -67,4 +69,60 @@ test json_names {
     "FIELDName12",
     "FieldName18",
   ]
+}
+
+test read_like_go { |ctx|
+  let pool = lane(ctx.core_dir)?
+  var accepted = 0
+  var refused = 0
+  for line in (ctx.core_dir / p"fixtures/json/read.txt").lines()? {
+    let row = line.split("\t")
+    if let Ok(item) = protojson.decode(pool, KNOWN, row[0]) {
+      let want = typed.decode(pool, KNOWN, row[1].base64_decode()?)?
+      assert show.text(item) == show.text(want), row[0]
+      assert item == want or row[0].find("NaN") != null
+      let again = protojson.decode(pool, KNOWN, protojson.encode(pool, item)?)?
+      assert show.text(again) == show.text(want), row[0]
+      accepted += 1
+    } else {
+      assert row[1] == "error", row[0]
+      refused += 1
+    }
+  }
+
+  assert accepted == 22
+  assert refused == 25
+}
+
+test unknown_names_can_be_ignored { |ctx|
+  let pool = lane(ctx.core_dir)?
+  let text = "{\"missing\": {\"a\": [1]}, \"color\": \"BLUE\", \"colors\": [\"COLOR_RED\", \"BLUE\"], \"smallNumber\": 1}"
+  assert protojson.decode(pool, KNOWN, text) is Err(protojson.JsonError.UnknownName {name: "xgrpc.lanejson.Known.missing"})
+  let item = protojson.decode(pool, KNOWN, text, ignore_unknown: true)?
+  assert protojson.encode(pool, item)? == "{\"smallNumber\":1,\"colors\":[\"COLOR_RED\"]}"
+  # What is ignored still has to be JSON.
+  assert protojson.decode(pool, KNOWN, "{\"missing\": 01}", ignore_unknown: true) is Err(protojson.JsonError.Syntax {..})
+}
+
+# What can be read can be written on the wire, so both count the same levels.
+test reading_is_bounded { |ctx|
+  let pool = lane(ctx.core_dir)?
+  let limits = typed.Limits(max_bytes: 200, max_depth: 8)
+  let nested = "{\"children\":{\"true\":".repeat(4)? + "{}" + "}}".repeat(4)?
+  let item = protojson.decode(pool, KNOWN, nested, limits:)?
+  assert typed.encode(pool, item, limits:)?.len() == 24
+  let lower = {...limits, max_depth: 7}
+  assert protojson.decode(pool, KNOWN, nested, limits: lower) is Err(protojson.JsonError.TooDeep {limit: 7})
+  assert typed.encode(pool, item, limits: lower) is Err(typed.TypedError.TooDeep {limit: 7})
+  let shorter = {...limits, max_bytes: nested.byte_len() - 1}
+  assert protojson.decode(pool, KNOWN, nested, limits: shorter) is Err(protojson.JsonError.TooLarge {..})
+}
+
+test json_text_errors {
+  assert jsontext.parse("[1, 2") is Err(jsontext.SyntaxError.Unexpected {offset: 5})
+  assert jsontext.parse("{\"a\": 1, \"\\u0061\": 2}") is Err(jsontext.SyntaxError.DuplicateName {name: "a", offset: 9})
+  assert jsontext.parse("\"a\tb\"") is Err(jsontext.SyntaxError.Unexpected {offset: 0})
+  assert jsontext.parse("[[]]", max_depth: 1) is Err(jsontext.SyntaxError.TooDeep)
+  assert jsontext.parse("\"\\\\\"")? == .Text("\\")
+  assert jsontext.parse(" [ 1.50 , true , null ] ")? == .Items([.Number("1.50"), .Flag(true), .Nothing])
 }

@@ -11,9 +11,11 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/prototext"
@@ -202,7 +204,7 @@ func (r *reference) resolver() *dynamicpb.Types { return dynamicpb.NewTypes(r.fi
 func TestJSONWrittenLikeGo(t *testing.T) {
 	r := open(t)
 	rows := r.sampleMessages(t, some{rand.New(rand.NewSource(seed + 4))}, 1500)
-	lines := strings.Split(strings.TrimSuffix(string(r.driver(t, "json", rows)), "\n"), "\n")
+	lines := strings.Split(strings.TrimSuffix(string(r.driver(t, "write", rows)), "\n"), "\n")
 	if len(lines) != len(rows) {
 		t.Fatalf("%d lines for %d rows", len(lines), len(rows))
 	}
@@ -293,6 +295,57 @@ var jsonGoldens = []string{
 	`values: {null_value: NULL_VALUE} values: {string_value: ""}`,
 }
 
+// JSON of xgrpc.lanejson.Known that tests/protojson.xsh reads like Go.
+var jsonReads = []string{
+	`{}`,
+	` { "small_number" : "1e2" , "largeNumber" : 18446744073709551615 } `,
+	`{"smallNumber": 2147483648}`,
+	`{"smallNumber": 0.5}`,
+	`{"largeNumber": "-1"}`,
+	`{"largeNumber": 1.8446744073709551615E+19, "signedNumber": "-9223372036854775808"}`,
+	`{"half": "NaN", "full": "-Infinity"}`,
+	`{"half": 1e39}`,
+	`{"half": 0.1, "full": -0}`,
+	`{"rawData": "-_8"}`,
+	`{"rawData": "+/8="}`,
+	`{"rawData": "+/8"}`,
+	`{"rawData": "A"}`,
+	`{"color": "COLOR_CRIMSON", "colors": [0, "COLOR_RED", 9]}`,
+	`{"color": "COLOR_BLUE"}`,
+	`{"colors": [null]}`,
+	`{"colors": null, "the text": "\u00e9\n", "flag": false}`,
+	`{"the text": "\ud800"}`,
+	`{"text": "by its name", "flag": null}`,
+	`{"the text": "a", "text": "b"}`,
+	`{"names": {"0": "a", "18446744073709551615": "b"}, "children": {"true": {}, "false": {"smallNumber": 1}}}`,
+	`{"names": {"1.0": "a"}}`,
+	`{"children": {"true": null}}`,
+	`{"at": "2024-02-29T01:00:00.5+01:30", "span": "-1.000000001s"}`,
+	`{"at": "2023-02-29T00:00:00Z"}`,
+	`{"at": "0001-01-01T00:00:00+00:01"}`,
+	`{"span": "315576000001s"}`,
+	`{"span": "0.1234567890s"}`,
+	`{"mask": "fooBar.bazQ,a"}`,
+	`{"mask": "foo_bar"}`,
+	`{"mask": ""}`,
+	`{"record": {"a": null, "b": [1, "x", {}]}, "value": null, "list": [], "values": [null, true]}`,
+	`{"value": 1e999}`,
+	`{"any": {}}`,
+	`{"any": {"value": "1s", "@type": "a.b/google.protobuf.Duration"}}`,
+	`{"any": {"smallNumber": 1, "@type": "a.b/xgrpc.lanejson.Known"}}`,
+	`{"any": {"@type": "a.b/missing.Type"}}`,
+	`{"any": {"smallNumber": 1}}`,
+	`{"count": "0", "ratio": 1, "blob": null}`,
+	`{"nothing": null}`,
+	`{"nothing": "NULL_VALUE"}`,
+	`{"something": 0, "nothing": null}`,
+	`{"smallNumber": 1,}`,
+	`{"smallNumber": 01}`,
+	`{"smallNumber": 1} {}`,
+	`{"missing": 1}`,
+	`null`,
+}
+
 // TestJSONGoldens keeps the files that tests/protojson.xsh reads equal to what
 // the pinned protoc and Go produce. XGRPC_UPDATE=1 rewrites them.
 func TestJSONGoldens(t *testing.T) {
@@ -325,6 +378,221 @@ func TestJSONGoldens(t *testing.T) {
 		}
 		fmt.Fprintf(&written, "%s %s\n", base64.StdEncoding.EncodeToString(data), text.String())
 	}
-	goldenFiles(t, dir, map[string][]byte{"lanejson.binpb": descriptors, "written.txt": []byte(written.String())})
-	t.Logf("lanejson.binpb and %d rows are current", len(jsonGoldens))
+	var read strings.Builder
+	for _, source := range jsonReads {
+		m := r.message(t, known)
+		data := "error"
+		if err := (protojson.UnmarshalOptions{Resolver: r.resolver()}).Unmarshal([]byte(source), m); err == nil {
+			raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = base64.StdEncoding.EncodeToString(raw)
+		}
+		fmt.Fprintf(&read, "%s\t%s\n", source, data)
+	}
+	goldenFiles(t, dir, map[string][]byte{"lanejson.binpb": descriptors, "written.txt": []byte(written.String()), "read.txt": []byte(read.String())})
+	t.Logf("lanejson.binpb, %d written and %d read rows are current", len(jsonGoldens), len(jsonReads))
+}
+
+// XSH refuses some texts that Go reads. Each rule matches such a text.
+var stricter = []struct {
+	reason string
+	text   *regexp.Regexp
+}{
+	{"number that ends in e", regexp.MustCompile(`[0-9][eE][,}\]\s]`)},
+	{"map key with a plus or leading zeros", regexp.MustCompile(`"map(Int|Uint)\w+": ?\{"(\+|-?0[0-9])`)},
+	{"line break in base64", regexp.MustCompile(`Bytes": "[^"]*\\n`)},
+	{"duration with a plus or without digits around the point", regexp.MustCompile(`Duration": "(\+|-?\.|[0-9]+\.s)`)},
+	{"timestamp with a comma or one digit for the hour", regexp.MustCompile(`Timestamp": "[0-9-]+T([0-9]:|[0-9:]+,)`)},
+	{"timestamp in year 0 whose offset leads to year 1", regexp.MustCompile(`"0000-12-31T`)},
+	{"type URL without a slash", regexp.MustCompile(`"@type": "[^/"]+"`)},
+	{"number that a closed enum lacks", regexp.MustCompile(`estedEnum": .*77`)},
+	{"group by the name of its type", regexp.MustCompile(`"Data"`)},
+	{"float that is rounded twice", regexp.MustCompile(`3\.4028235677973366e38`)},
+}
+
+// compareRead reads JSON rows with XSH and with Go.
+func (r *reference) compareRead(t *testing.T, rows []row) (accepted int) {
+	t.Helper()
+	got := parseResults(t, r.driver(t, "read", rows), len(rows))
+	differ, reasons := 0, map[string]int{}
+	for i, item := range rows {
+		want := r.message(t, item.kind)
+		err := (protojson.UnmarshalOptions{Resolver: r.resolver()}).Unmarshal(item.data, want)
+		if err == nil && !got[i].ok {
+			reason := ""
+			for _, rule := range stricter {
+				if rule.text.Match(item.data) {
+					reason = rule.reason
+				}
+			}
+			if reason != "" {
+				reasons[reason]++
+				continue
+			}
+		}
+		if (err == nil) != got[i].ok {
+			t.Errorf("%s %.400q: XSH %v %s, Go %v", item.kind, item.data, got[i].ok, got[i].text, err)
+			differ++
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		accepted++
+		back := r.message(t, item.kind)
+		if err := proto.Unmarshal(got[i].data, back); err != nil {
+			t.Fatal(err)
+		}
+		// The bytes inside an Any may have another order.
+		if left, right := dump(back, nanPlain), dump(want, nanPlain); left != right && r.shown(t, back) != r.shown(t, want) {
+			t.Errorf("%s %.400q:\nXSH %.400s\nGo  %.400s", item.kind, item.data, left, right)
+			differ++
+		}
+	}
+	t.Logf("%d texts, %d accepted, %d differ", len(rows), accepted, differ)
+	for _, reason := range sorted(reasons) {
+		t.Logf("%d read by Go only: %s", reasons[reason], reason)
+	}
+	return accepted
+}
+
+func (r *reference) shown(t *testing.T, m proto.Message) string {
+	text, err := protojson.MarshalOptions{Resolver: r.resolver()}.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plain(t, text)
+}
+
+// TestJSONReadLikeGo reads what Go writes, with and without its options. Go
+// gives a group the name of its type as the proto name, and XSH the name of the
+// field, so Shape is written with JSON names only.
+func TestJSONReadLikeGo(t *testing.T) {
+	r := open(t)
+	var rows []row
+	for i, item := range r.sampleMessages(t, some{rand.New(rand.NewSource(seed + 5))}, 1200) {
+		m := r.message(t, item.kind)
+		if err := proto.Unmarshal(item.data, m); err != nil {
+			t.Fatal(err)
+		}
+		options := protojson.MarshalOptions{Resolver: r.resolver(), Multiline: i%2 == 0, UseProtoNames: i%3 == 0 && item.kind != shape, UseEnumNumbers: i%5 == 0, EmitUnpopulated: i%50 == 0}
+		if text, err := options.Marshal(m); err == nil {
+			rows = append(rows, row{item.kind, text})
+		}
+	}
+	if r.compareRead(t, rows) != len(rows) {
+		t.Error("a text of Go is refused")
+	}
+}
+
+// Values for a field of each kind, also as strings.
+var jsonScalars = strings.Fields(`0 -0 1 -1 1.0 1.5 0.1e1 1e2 1E+2 1e-1 100e-2 10.0e-1 -1.0 0.0 0e5 0e-5 0e99999999999999999999
+	1e99999999999999999999 1e-99999999999999999999 1.000000000000000000000000 1e18 1e19 1e20 0.00001e5
+	127 2147483647 2147483648 -2147483648 -2147483649 4294967295 4294967296 9223372036854775807 9223372036854775808
+	-9223372036854775808 -9223372036854775809 18446744073709551615 18446744073709551616 99999999999999999999 100000000000000000000
+	18446744073709551615.0 1844674407370955161.5e1 922337203685477580.7e1 01 -01 +1 1. .1 1e 1e+ - -- 0x1 1_0 1,0 --1
+	3.4028234e38 3.4028235e38 3.4028235677973366e38 3.4028236e38 1e39 1e-46 1e308 1.8e308 1e309 1e-400 0.1 0.30000001192092896
+	true false null True nan NaN Infinity -Infinity +Infinity inf`)
+
+func TestJSONScalarsLikeGo(t *testing.T) {
+	r := open(t)
+	var rows []row
+	add := func(name, value string) {
+		rows = append(rows, row{allTypes3, []byte(`{"` + name + `": ` + value + `}`)})
+	}
+	for _, name := range strings.Fields(`optionalInt32 optionalInt64 optionalUint32 optionalUint64 optionalSint64 optionalFixed32 optionalFixed64
+		optionalFloat optionalDouble optionalBool optionalString optionalNestedEnum optionalValue optionalNullValue oneofNullValue optionalInt64Wrapper
+		optionalUint32Wrapper optionalFloatWrapper optionalBoolWrapper repeatedInt32`) {
+		for _, value := range jsonScalars {
+			add(name, value)
+			add(name, `"`+value+`"`)
+		}
+		for _, value := range []string{`""`, `" 1"`, `"1 "`, `[]`, `{}`, `[1]`, `[null]`, `{"value": 1}`, `"\u0031"`, `"FOO"`, `"NULL_VALUE"`} {
+			add(name, value)
+		}
+	}
+	for _, name := range strings.Fields("mapInt32Int32 mapUint64Uint64 mapInt64Int64 mapBoolBool mapStringString") {
+		for _, key := range jsonScalars {
+			for _, value := range []string{"1", "true", `"x"`} {
+				add(name, fmt.Sprintf(`{"%s": %s}`, key, value))
+			}
+		}
+	}
+	for _, value := range []string{"", "=", "A", "AA", "AAA", "AAAA", "AA==", "AA=", "AAA=", "AAA==", "AAAA=", "AAAA==", "AAAA====", "AAAAA", "-_", "+/", "-/",
+		"_w==", "/x==", "A A=", "AA\\n==", "AAAA\\n", "AA==AA==", "é", "AB", "A=AA"} {
+		add("optionalBytes", `"`+value+`"`)
+	}
+	for _, value := range []string{"0s", "-0s", "1s", "+1s", "1.s", ".5s", "0.5s", "-0.5s", "-.5s", "01s", "00s", "1.1234567891s", "1.123456789s", "1", "s", "", "-s", "1S", " 1s",
+		"1s ", "1e1s", "315576000000s", "315576000000.999999999s", "315576000001s", "-315576000001s", "99999999999999999999s", "0000000000000001s", "1,5s"} {
+		add("optionalDuration", `"`+value+`"`)
+	}
+	for _, value := range []string{"2000-02-29T00:00:00Z", "1900-02-29T00:00:00Z", "2100-02-29T00:00:00Z", "2024-02-29T23:59:59.5Z", "2023-02-29T00:00:00Z", "2023-04-31T00:00:00Z",
+		"2023-06-30T12:00:00.123456789Z", "2023-06-30T12:00:00.Z", "2023-06-30T12:00:00,5Z", "2023-06-30T12:00Z", "2023-6-30T12:00:00Z", "2023-06-30T1:00:00Z", "2023-06-30T12:00:00+0:00",
+		"2023-06-30T12:00:00+23:59", "2023-06-30T12:00:00-00:00", "2023-06-30T12:00:00.1+01:30", "0001-01-01T00:00:00+00:00", "0000-12-31T23:59:59-23:59", "10000-01-01T00:00:00Z",
+		"9999-12-31T23:59:59.999999999Z", "2023-06-30T12:00:00z", "2023-06-30 12:00:00Z", "2023-06-30T12:00:00", "", "2023-06-30T12:00:61Z", "2023-12-31T23:59:60Z", "2023-06-30T12:00:00ZZ"} {
+		add("optionalTimestamp", `"`+value+`"`)
+	}
+	for _, value := range []string{"", ",", "a,", ",a", "a,b", "aB", "AB", "a.bC", "a..b", ".a", "a.", "a_b", "a-b", "a b", "1a", "a1", "é"} {
+		add("optionalFieldMask", `"`+value+`"`)
+	}
+	for _, value := range []string{`"\ud83d\ude00"`, `"\ud83d"`, `"\ude00"`, `"\ud83dx"`, `"\u00"`, `"\x41"`, `"\u0000"`, "\"\t\"", "\"\x7f\"", `"\/"`, `"a`, `"\"`, `"\\"`, `"\\\""`, `"\u00E9"`} {
+		add("optionalString", value)
+		add("optionalStruct", `{`+value+`: 1}`)
+	}
+	any := func(body string) {
+		add("optionalAny", strings.ReplaceAll(body, "$", "type.googleapis.com/google.protobuf."))
+	}
+	for _, body := range []string{`{}`, `null`, `[]`, `{"@type": 1}`, `{"value": 1}`, `{"@type": "$Int32Value"}`, `{"@type": "$Int32Value", "value": null}`, `{"@type": "$Int32Value", "value": 1, "x": 2}`,
+		`{"@type": "$Value", "value": null}`, `{"@type": "$Value"}`, `{"@type": "$Any", "value": {}}`, `{"@type": "$Any", "value": null}`, `{"@type": "$Duration", "value": "1"}`,
+		`{"@type": "x/google.protobuf.Struct", "value": {"a": [null]}}`, `{"@type": "/google.protobuf.Struct", "value": {}}`, `{"@type": "google.protobuf.Struct", "value": {}}`,
+		`{"@type": "$Missing", "value": {}}`, `{"@type": "x/protobuf_test_messages.proto2.TestAllTypesProto2.OneStringProto2"}`, `{"@type": "$BoolValue", "value": false}`,
+		`{"@type": "x/protobuf_test_messages.proto3.ForeignMessage", "c": 1, "d": 2}`, `{"\u0040type": "x/protobuf_test_messages.proto3.ForeignMessage", "c": 1}`,
+		`{"@type": "x/protobuf_test_messages.proto3.ForeignMessage", "c": 1, "c": 1}`, `{"@type": "", "value": ""}`} {
+		any(body)
+	}
+	for _, text := range []string{``, ` `, `{}`, ` {} `, `{} {}`, `{},`, `[]`, `"a"`, `1`, `{"optionalInt32": 1}x`, "\ufeff{}", "{}\u00a0", `{"optionalInt32" 1}`, `{optionalInt32: 1}`, `{"": 1}`,
+		`{"optionalNestedMessage": []}`, `{"optionalNestedMessage": "a"}`, `{"repeatedNestedMessage": [{}, {}]}`, `{"repeatedInt32": [[1]]}`, `{"mapStringNestedMessage": {"a": null}}`,
+		`{"mapInt32Int32": {"1": 1, "1.0": 2}}`, `{"mapInt32Int32": {"1": 1, "01": 2}}`, `{"mapStringString": {"a": "1", "\u0061": "2"}}`, `{"optionalStruct": {"a": 1, "a": 2}}`,
+		`{"optionalInt32": 1, "optional_int32": null}`, `{"optionalInt32": null, "optionalInt32": null}`, `{"oneofUint32": 1, "oneofNullValue": null}`, `{"oneofUint32": null, "oneofBool": true}`,
+		`{"repeatedValue": [null, 1]}`, `{"repeatedListValue": [null]}`, `{"repeatedStruct": [null]}`, `{"optionalListValue": null}`, `{"mapStringString": {null: "a"}}`} {
+		rows = append(rows, row{allTypes3, []byte(text)})
+	}
+	for _, text := range []string{`{"optionalNestedEnum": 77}`, `{"repeatedNestedEnum": [77, 0]}`, `{"mapStringNestedEnum": {"a": 77}}`, `{"data": {"groupInt32": 1}}`, `{"Data": {"group_int32": 1}}`} {
+		rows = append(rows, row{allTypes2, []byte(text)})
+	}
+	for _, text := range []string{`{}`, `{"name": "a"}`, `{"name": null}`} {
+		rows = append(rows, row{shape, []byte(text)})
+	}
+	r.compareRead(t, rows)
+}
+
+// TestJSONDamagedLikeGo changes one or two characters of texts that Go wrote.
+func TestJSONDamagedLikeGo(t *testing.T) {
+	r := open(t)
+	s := some{rand.New(rand.NewSource(seed + 6))}
+	pieces := strings.Split(`{ } [ ] , : " \ / 0 1 9 - + . e E n t f null true "" "a" a _ Z s @ = é \u0041 \n`, " ")
+	pieces = append(pieces, " ", "\n", "\t", "\x01")
+	var rows []row
+	for _, item := range r.sampleMessages(t, s, 3000) {
+		m := r.message(t, item.kind)
+		if err := proto.Unmarshal(item.data, m); err != nil {
+			t.Fatal(err)
+		}
+		text, err := protojson.MarshalOptions{Resolver: r.resolver()}.Marshal(m)
+		if err != nil || len(text) > 1500 {
+			continue
+		}
+		for range 1 + s.Intn(2) {
+			at, size := s.Intn(len(text)), s.Intn(3)
+			text = cat(text[:at], []byte(pieces[s.Intn(len(pieces))]), text[min(at+size, len(text)):])
+		}
+		if utf8.Valid(text) {
+			rows = append(rows, row{item.kind, text})
+		}
+	}
+	if accepted := r.compareRead(t, rows); accepted < 150 || len(rows)-accepted < 1500 {
+		t.Error("the texts do not cover both verdicts")
+	}
 }

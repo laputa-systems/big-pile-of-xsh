@@ -29,8 +29,8 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 | FileDescriptorProto decoder, full schema | not extended | `descriptor.decode_file` still rejects nested types, enums, services, options, oneofs and Editions (tests/descriptor.xsh `rejects_unsupported_descriptor_scope`). Use `schema.load` for those. |
 | Code generation from .proto | deferred | L2; no generator framework per campaign rules |
 | Maps, oneof, presence, evolution in the flat `message` codec | unsupported | Use `typed`, next section. |
-| Well-known types (Timestamp, Duration, wrappers, Any) | JSON output only | See "JSON". On the wire they are plain messages |
-| JSON mapping | output done, input deferred | See "JSON" |
+| Well-known types (Timestamp, Duration, wrappers, Any) | done in JSON | See "JSON". On the wire they are plain messages |
+| JSON mapping | done, without extensions | See "JSON" |
 
 
 ## Typed messages from a descriptor set
@@ -189,12 +189,48 @@ binary64 number.
 | Empty in an Any | `{"@type": ...}`. Go adds `"value":{}`, which upstream's C++ reader refuses |
 | Limits | those of `typed`: 4 MiB of output and 100 levels by default, counted as on the wire |
 
-[json_test.go](dev/oracle/json_test.go) compares it with Go `protojson` v1.36.12.
-Of 1,500 seeded messages both write 1,331 and refuse 169. Each pair is the same
-document, where numbers are compared as exact fractions, so the digits must agree
-too. Go also reads the same message from both, with the sign of each zero.
-[tests/protojson.xsh](tests/protojson.xsh) holds 46 more from Go, 31 written and 15
-refused, compared as text.
+`protojson.decode` reads the same forms. It also takes proto field names, enum
+numbers, numbers in strings, whole numbers with a point or an exponent, and base64 of
+either alphabet with or without padding. `ignore_unknown` passes over unknown members
+and enum names.
+
+| Case | What `decode` does |
+|---|---|
+| Text | strict RFC 8259. Comments, trailing commas, bare names and lone surrogates are refused |
+| A member twice, also once by each of its names, or two members of a oneof | refused. Upstream also allows the last one to win |
+| `null` | an absent field, but a value in a Value or a NullValue. Refused in lists and maps of other types |
+| Integers out of range or not whole, and floats that round to infinity | refused |
+| Number that a closed enum lacks | refused, or passed over with `ignore_unknown`, like Python. Go keeps it |
+| Extensions, `"[name]"` | unknown |
+| `float` | rounded twice, through binary64. A text just beside the middle of two binary32 numbers may give the farther one |
+| Two fields with one JSON name | the first keeps it |
+| Limits | 4 MiB of text and 100 levels by default, counted as on the wire. So what is read can be encoded |
+
+[json_test.go](dev/oracle/json_test.go) compares both directions with Go `protojson`
+v1.36.12.
+
+| Rows | Count | Result |
+|---|---:|---|
+| Seeded messages, written | 1,500 | 1,331 written by both, 169 refused by both |
+| Texts that Go wrote, with several of its options, read | 1,096 | the same message |
+| Scalars, map keys, special forms and bad syntax, read | 4,647 | 1,229 read by both, 36 by Go only |
+| Texts that Go wrote, with one or two damaged places, read | 2,109 | 175 read by both, the others refused by both |
+
+Written pairs are the same document, where numbers are compared as exact fractions, so
+the digits must agree too. Go also reads the same message from both, with the sign of
+each zero. Messages that were read are compared by a text of every value, or by their
+JSON when the bytes inside an Any have another order.
+
+XSH reads nothing that Go refuses. The 36 texts that only Go reads are named in the
+test: a number that ends in `e`, map keys such as `01` and `+1`, line breaks in base64,
+durations such as `.5s`, timestamps with a comma or a short hour, a year 0 whose offset
+leads to year 1, a type URL without `/`, numbers that a closed enum lacks, a group by the
+name of its type, and one float that is rounded twice.
+
+[tests/protojson.xsh](tests/protojson.xsh) holds 93 more rows from Go, 46 written and
+47 read, a third of them refused. Reading and writing take memory traffic in proportion to
+the text, which [tests/growth.xsh](tests/growth.xsh) checks for four shapes. A list of
+8,000 objects, 64 KB, takes 2.3 s to read and write.
 
 ## Conformance suite
 
@@ -225,21 +261,21 @@ case has the answer that upstream's runtime gives. This cannot show that the han
 copy is complete.
 
 The test pins every count of both runs, so a case cannot disappear unnoticed. A skip counts
-only for JSON input, for a type that Go cannot judge, and for four invalid MessageSet
+only for a type that Go cannot judge, and for four invalid MessageSet
 inputs named in the test. Any other skip is a failure.
 
 | 6,358 cases | Required | Recommended | All |
 |---|---:|---:|---:|
-| Passed, Protobuf output | 2,029 | 970 | 2,999 |
-| Passed, JSON output | 1,256 | 64 | 1,320 |
-| Skipped, JSON input | | | 2,016 |
-| Skipped, MessageSet | | | 14 |
-| Skipped, editions 2026 and unstable | | | 8 |
-| Failed | 0 | 1 | 1 |
+| Passed, Protobuf input | 3,285 | 1,034 | 4,319 |
+| Passed, JSON input | 1,404 | 550 | 1,954 |
+| Skipped, MessageSet | 8 | 6 | 14 |
+| Skipped, editions 2026 and unstable | 38 | 30 | 68 |
+| Failed | 0 | 3 | 3 |
 
-The failure is `Recommended.Editions.ProtobufInput.RejectInvalidUtf8.String.Extension`:
-extensions are unknown fields here, so nothing says that the bytes are text. The
-Python runtime fails it too.
+All three failures concern extensions, which are unknown fields here.
+`Recommended.Editions.ProtobufInput.RejectInvalidUtf8.String.Extension` needs to know that
+one holds text, and the Python runtime fails it too. The other two are
+`JsonInput.FieldNameExtension` for proto2 and its edition form.
 
 Not included: every case with text format input, and upstream's performance
 cases, which its runner only runs on request. One case failed at first,
@@ -358,7 +394,7 @@ for the independent reference.
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean.
-- `.tools/xsht test` (from `projects/xgrpc`) — **83 passed, 0 failed**:
-  20 wire, 18 message, 6 frame, 8 descriptor, 23 typed, 4 protojson, 1 growth, 3 http2_exposure
+- `.tools/xsht test` (from `projects/xgrpc`) — **87 passed, 0 failed**:
+  20 wire, 18 message, 6 frame, 8 descriptor, 23 typed, 8 protojson, 1 growth, 3 http2_exposure
   (`tests/http2_exposure.xsh`: HTTP/2 preface and SETTINGS frame rejected by
   the HTTP/1.1 head parser, HTTP/1.1 gRPC-shaped head accepted).

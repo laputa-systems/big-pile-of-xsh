@@ -187,7 +187,19 @@ proc write_json(pool: schema.Pool, rows: Path) [fs, error, io] {
   }
 }
 
-## Modes: `load SET...`, `schema SET`, `decode SET ROWS`, `json SET ROWS`,
+# Each row holds JSON and gives a message, in the form of decode_rows.
+proc read_json(pool: schema.Pool, rows: Path) [fs, error, io] {
+  for line in rows.lines()? {
+    let row = line.split(" ")
+    match protojson.decode(pool, row[0], row[1].base64_decode()?.utf8()?) {
+      Ok(item) => print f"ok {typed.encode(pool, item)?.base64()} {show.text(item)}"
+      Err(error) => print f"error {error.message}"
+    }
+  }
+}
+
+## Modes: `load SET...`, `schema SET`, `decode SET ROWS`, `write SET ROWS`,
+## `read SET ROWS`,
 ## `generate SET TYPE SEED COUNT`.
 proc main(mode: Str, set: Path, ...rest: List[Str]) [fs, error, io] {
   if mode == "load" {
@@ -205,7 +217,8 @@ proc main(mode: Str, set: Path, ...rest: List[Str]) [fs, error, io] {
   match mode {
     "schema" => describe(pool)
     "decode" => decode_rows(pool, fp"{rest[0]}")?
-    "json" => write_json(pool, fp"{rest[0]}")?
+    "write" => write_json(pool, fp"{rest[0]}")?
+    "read" => read_json(pool, fp"{rest[0]}")?
     "generate" => {
       let seed = rest[1] as Int
       for index in range(rest[2] as Int) {

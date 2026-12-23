@@ -292,3 +292,83 @@ cannot write back what it read. Go keeps the bits, Python does not.
   because the arm is read as the field `.Bad` of a name `fail`. With braces it
   passes. This is another form of FB-36, not a new defect.
 - **Classification:** diagnostics, low.
+
+## F-13 — `return if` refuses branches that are calls returning a Result
+
+```xsh
+type Step = {next: Int}
+
+pure one(n: Int) -> Result[Step] { Ok(Step(next: n)) }
+
+pure pick(n: Int) -> Result[Step] {
+  return if n == 1 { one(n) } else { one(n + 1) }
+}
+```
+
+`xsht check` says `expected Record, found Result[Record, Error]` for both calls. The
+same `if` passes without `return`, and so does `return if` with `Ok(...)` and
+`Err(...)` in its branches. `return match` behaves like `return if`. Seen on
+`547ec45a` and `6a1d52c9`, Linux x86_64. The lane uses two `return ... when` lines.
+
+- **Expected:** a branch may be any expression that `return` takes alone.
+- **Classification:** bug, medium.
+
+## F-14 — JSON numbers above 63 bits cannot be read, and no call keeps their text
+
+`json.decode("18446744073709551615")` fails with `CodecError.Overflow`, as documented.
+JavaScript, Go and Protobuf peers write such numbers, and upstream's conformance suite
+requires `{"optionalUint64": 18446744073709549568}` to be read. A `Float` in its place
+would lose digits. `src/xgrpc/jsontext.xsh` is a reader of 180 lines for this reason alone:
+it keeps each number as text. It takes about 2 us for each byte that it looks at.
+
+- **Expected:** an option of `json.decode` that gives numbers as text, like Go's
+  `UseNumber` and Python's `parse_int`.
+- **Classification:** missing primitive, medium.
+
+## F-15 — A regular expression cannot be matched at an offset, and `Regex.find` keeps every match
+
+A tokenizer needs the match that starts at a given byte. `Regex.find` gives all
+matches of the text at once, at about 800 bytes each, and slicing the rest of the text for
+every token takes quadratic time.
+
+```xsh
+proc main(n: Str) [error, io] {
+  let text = "0,".repeat(n as Int)?
+  print f"{rx"[0-9]+|,".find(text).len()}"
+}
+```
+
+| Text | Matches | Peak memory |
+|---:|---:|---:|
+| 2 KB | 2,000 | 23 MB |
+| 200 KB | 200,000 | 189 MB |
+| 1 MB | 1,000,000 | 856 MB |
+
+Seen on `6a1d52c9`, Linux x86_64.
+
+- **Expected:** `Regex.match_at(text, offset)`, or a stream of matches.
+- **Classification:** missing primitive, medium.
+
+## F-16 — `fail` takes a constructor but not an error value
+
+`fail .Wrong(name:)` works. With `pure wrong(name: Str) -> Bad`, `fail wrong("n")` is
+refused with `expected Str, found Bad`, although `Err(wrong("n"))` is accepted in the same
+place. A function that builds one error for many callers therefore needs
+`return Err(...) when` instead of `fail ... when`, or a constructor around it.
+
+- **Expected:** `fail` takes a value of the function's error type.
+- **Classification:** language design, low.
+
+## F-17 — Two parsers do more or less than their contracts say
+
+- `Str.parse_float` promises an error for "malformed or non-finite input".
+  `"1e400".parse_float()` gives `Infinity` and `"nan".parse_float()` gives `NaN`.
+- `Str.base64_decode` promises an error for an "invalid alphabet or padding". It
+  accepts `A Q==` and `AQ`. It refuses `AR==`, where only spare bits differ from `AQ==`,
+  and has no form for the URL alphabet. JSON for Protobuf needs all four decided the other
+  way, so the lane checks the text first and pads it with `A`.
+
+Seen on `6a1d52c9`, Linux x86_64.
+
+- **Expected:** the contracts say what happens, and base64 has a strict and a URL form.
+- **Classification:** documentation and missing primitive, low.

@@ -1,5 +1,5 @@
-##! A conformance testee for Protobuf payloads. It answers with Protobuf or
-##! JSON. It speaks the pipe protocol
+##! A conformance testee for Protobuf and JSON payloads, in and out. It speaks
+##! the pipe protocol
 ##! of upstream's conformance_test_runner: four bytes of little-endian
 ##! length and a ConformanceRequest on stdin, the same for a
 ##! ConformanceResponse on stdout, until stdin ends.
@@ -18,6 +18,7 @@ const REQUEST = "conformance.ConformanceRequest"
 const RESPONSE = "conformance.ConformanceResponse"
 const PROTOBUF = 1
 const JSON = 2
+const JSON_IGNORE_UNKNOWN_PARSING_TEST = 3
 
 # A request holds a payload of at most 4 MiB and three short fields.
 const MAX_REQUEST = 4198400
@@ -62,6 +63,10 @@ pure scalar_of(pool: schema.Pool, item: typed.Message, name: Str) -> Result[mess
   Ok(null)
 }
 
+pure text_field(pool: schema.Pool, item: typed.Message, name: Str) -> Result[Str?] {
+  Ok(if let value = scalar_of(pool, item, name)? { message.text_of(value) } else { null })
+}
+
 pure blob_of(value: message.Value?) -> Bytes {
   if let scalar = value {
     if let .Blob(data) = scalar { return data }
@@ -85,14 +90,23 @@ pure written(pool: schema.Pool, item: typed.Message, format: Int) -> Map[message
 }
 
 pure respond(pool: schema.Pool, request: typed.Message) -> Result[Map[message.Value]] {
-  let input = scalar_of(pool, request, "protobuf_payload")?
-  return Ok(skip("input is not Protobuf")) when input == null
-
   let format = number_of(pool, request, "requested_output_format")?
   return Ok(skip("output is neither Protobuf nor JSON")) unless format in [PROTOBUF, JSON]
 
-  let kind = if let name = scalar_of(pool, request, "message_type")? { message.text_of(name) ?? "" } else { "" }
-  match typed.decode(pool, kind, blob_of(input)) {
+  let kind = text_field(pool, request, "message_type")? ?? ""
+  let result = if let input = scalar_of(pool, request, "protobuf_payload")? {
+    typed.decode(pool, kind, blob_of(input))
+  } else if let text = text_field(pool, request, "json_payload")? {
+    let ignore_unknown = number_of(pool, request, "test_category")? == JSON_IGNORE_UNKNOWN_PARSING_TEST
+    match protojson.decode(pool, kind, text, ignore_unknown:) {
+      Ok(item) => Ok(item)
+      Err(protojson.JsonError.Typed {error}) => Err(error)
+      Err(error) => return Ok(answer("parse_error", .Text(error.message)))
+    }
+  } else {
+    return Ok(skip("input is neither Protobuf nor JSON"))
+  }
+  match result {
     Ok(item) => Ok(written(pool, item, format))
     Err(typed.TypedError.UnknownType {name}) => Ok(skip(f"no message type {name}"))
     Err(typed.TypedError.UnsupportedType {name, detail}) => Ok(skip(f"{name} uses {detail}"))
