@@ -7,7 +7,7 @@
 **Producer work.** The [feedback index](feedback-index.md) lists every finding with its state. The pinned release `547ec45a` carries the campaign's own fixes: [#1020](https://github.com/laputa-systems/xsh/pull/1020), [#1031](https://github.com/laputa-systems/xsh/pull/1031), [#1042](https://github.com/laputa-systems/xsh/pull/1042), [#1125](https://github.com/laputa-systems/xsh/pull/1125) and [#1197](https://github.com/laputa-systems/xsh/pull/1197). The [README](../README.md#effect-of-xsh-1125-and-1197) has the paired comparison. Two more wait for a release:
 
 - [#1260](https://github.com/laputa-systems/xsh/pull/1260), merged: a record constructor with defaults costs 43% less, and rebuilding a record around a long list no longer reads the list.
-- [#1273](https://github.com/laputa-systems/xsh/pull/1273), in review: a named argument costs what a positional one does, and small functions that guard, convert or build a `Result` run in one step.
+- [#1273](https://github.com/laputa-systems/xsh/pull/1273), merged: a named argument costs what a positional one does, and small functions that guard, convert or build a `Result` run in one step.
 
 **Open.** A call that the scalar plan does not take still costs more than the target of three scalar calls ([FB-20](feedback-index.md)). Next pin a tzdata release for xical and add floats to xwasm. gRPC transport waits for FB-7, SCRAM and TLS for FB-8, and many idle NATS connections for FB-6. Broaden the permanent `dev/bench` workload with other lanes as equivalent outputs become available.
 
