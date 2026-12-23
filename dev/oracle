@@ -247,7 +247,13 @@ xgeo)
     (cd "$project" && xsh reference/resolutions.xsh encode "$work/res-points") > res-encoded
     ./resolutions encode < res-encoded
     ./resolutions cells < res-points > res-cells
-    test "$(wc -l < res-cells)" -eq 39409
+    # The points on icosahedron edges come from libm, so another one yields slightly other cells.
+    count=$(wc -l < res-cells)
+    echo "$count cells to check centers for"
+    case "$target" in
+        aarch64-unknown-linux-gnu) test "$count" -gt 39300 ;;
+        *) test "$count" -eq 39409 ;;
+    esac
     (cd "$project" && xsh reference/resolutions.xsh centers "$work/res-cells") > res-centers
     ./resolutions centers < res-centers
     (cd "$project" && reference/topology.sh "$work/build" "$work/topology")
