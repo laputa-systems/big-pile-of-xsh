@@ -5,9 +5,9 @@ use content
 use timezone
 use values
 
-## A rule was malformed, or used a part this library does not expand.
-## Both carry the name of the rule part.
-export enum RuleError { InvalidRule(Str), UnsupportedRule(Str) }
+## A rule was malformed, used a part this library does not expand, or gave a number
+## above this library's limit for that part. Each carries the name of the rule part.
+export enum RuleError { InvalidRule(Str), UnsupportedRule(Str), RuleLimit(Str) }
 
 ## Frequencies this library expands.
 export enum Frequency { Daily, Weekly, Monthly, Yearly }
@@ -37,6 +37,9 @@ export const MAX_RULE_LENGTH = 1024
 ## Largest INTERVAL accepted.
 export const MAX_INTERVAL = 1024
 
+## Largest COUNT accepted.
+export const MAX_COUNT = 999999
+
 const WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
 
 const PARTS = ["FREQ", "INTERVAL", "COUNT", "UNTIL", "WKST", "BYMONTH", "BYMONTHDAY", "BYDAY", "BYSETPOS"]
@@ -51,8 +54,10 @@ pure weekday_index(name: Str) -> Int {
   -1
 }
 
-# An unsigned decimal of at most six digits, or -1.
+# An unsigned decimal without leading zeros, or -1. Every limit is below 1,000,000,
+# which stands for all larger numbers.
 pure natural(text: Str) -> Int {
+  return 1000000 when rx"\A[1-9][0-9]{6,}\z".matches(text)
   return -1 unless rx"\A[0-9]{1,6}\z".matches(text)
   text.parse_int_decimal() ?? -1
 }
@@ -138,12 +143,13 @@ export pure parse(text: Str, start: values.Time) -> Result[Rule, RuleError] {
   let frequency = frequency_of(parts.get("FREQ") ?? "")?
   let interval = natural(parts.get("INTERVAL") ?? "1")
   return Err(InvalidRule("INTERVAL")) when interval < 1
-  return Err(UnsupportedRule("INTERVAL")) when interval > MAX_INTERVAL
+  return Err(RuleLimit("INTERVAL")) when interval > MAX_INTERVAL
   return Err(InvalidRule("COUNT")) when "COUNT" in parts and "UNTIL" in parts
   var count = 0
   if let Ok(value) = parts.get("COUNT") {
     count = natural(value)
     return Err(InvalidRule("COUNT")) when count < 1
+    return Err(RuleLimit("COUNT")) when count > MAX_COUNT
   }
 
   var deadline: values.Time? = null
@@ -356,5 +362,6 @@ export pure describe(error: RuleError) -> Str {
   match error {
     InvalidRule(part) => "invalid-rule:" + part
     UnsupportedRule(part) => "unsupported-rule:" + part
+    RuleLimit(part) => "rule-limit:" + part
   }
 }

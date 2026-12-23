@@ -404,7 +404,7 @@ pure with_length(plan: Plan, clocks: Map[Clock]) -> Result[Plan, OccurrenceError
     if plan.start.form is .DateOnly { days = length / DAY } else { seconds = length }
   }
 
-  return Err(Event(plan.uid, .TooLong)) when days > MAX_DAYS or seconds > MAX_DAYS * DAY
+  return Err(Event(plan.uid, .TooLong)) when days * DAY + seconds > MAX_DAYS * DAY
   Ok({...plan, days, seconds})
 }
 

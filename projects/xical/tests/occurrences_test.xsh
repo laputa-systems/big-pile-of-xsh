@@ -85,7 +85,13 @@ test unsupported_and_invalid_rules_are_named {
   }
 
   assert rule_refusal("FREQ=YEARLY;BYMONTHDAY=5") == "unsupported-rule:BYMONTHDAY in u"
-  assert rule_refusal("FREQ=DAILY;INTERVAL=1025") == "unsupported-rule:INTERVAL in u"
+  assert rule_refusal("FREQ=DAILY;INTERVAL=1025") == "rule-limit:INTERVAL in u"
+  # Valid by the RFC grammar, but above this library's limits.
+  assert rule_refusal("FREQ=DAILY;INTERVAL=1000000") == "rule-limit:INTERVAL in u"
+  assert rule_refusal("FREQ=DAILY;COUNT=1000000") == "rule-limit:COUNT in u"
+  assert rule_refusal("FREQ=DAILY;COUNT=99999999999999999999") == "rule-limit:COUNT in u"
+  assert rule_refusal("FREQ=DAILY;COUNT=999999") == "362 occurrences"
+  assert rule_refusal("FREQ=DAILY;INTERVAL=1024") == "1 occurrences"
   let invalid: Map[Str] = {
     "BYDAY=FR": "FREQ",
     "FREQ=OFTEN": "FREQ",
@@ -147,9 +153,14 @@ test unsupported_event_properties_are_named {
     "RECURRENCE-ID:20240105T090000Z\r\nRRULE:FREQ=DAILY\r\n": "unsupported-property:RECURRENCE-ID with RRULE",
     "RECURRENCE-ID:20240105T090000Z\r\nRDATE:20240106T090000Z\r\n": "unsupported-property:RECURRENCE-ID with RDATE",
     "DURATION:P3661D\r\n": "too-long",
+    "DURATION:P3660DT1S\r\n": "too-long",
+    "DURATION:P3660DT87840H\r\n": "too-long",
+    "DURATION:PT87840H0M1S\r\n": "too-long",
+    "DURATION:P3660D\r\n": "1 occurrences",
+    "DURATION:P3659DT24H\r\n": "1 occurrences",
   }
   for {key, value} in cases {
-    let expected = if value.starts_with("missing-zone") { value } else { value + " in u" }
+    let expected = if value.starts_with("missing-zone") or value == "1 occurrences" { value } else { value + " in u" }
     assert refusal(event("u", START + key)) == expected
   }
 }
