@@ -10,8 +10,14 @@
  * ("duplicate") in compactCells, vertices that are no coordinate ("latlng") and loops around a
  * pole ("polygon").
  *
- * Polygon cells come from polygonToCellsExperimental in center mode. polygonToCells is another
- * algorithm for the same question and has to find the same cells. */
+ * Polygon cells come from polygonToCellsExperimental in center mode. Two other answers check it.
+ * polygonToCells is another algorithm for the same question. It has to find the same cells,
+ * except that it may miss some when a loop crosses the antimeridian. At resolutions 0 through 3
+ * every cell center of the globe is also tested against the loops by even-odd counting on
+ * unrolled longitudes, which shares no code with H3.
+ *
+ * A loop that crosses the antimeridian and also reaches longitude 0 is answered "polygon" as
+ * well. H3 accepts it, and the same containment test counts how often its cells are wrong. */
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -211,6 +217,52 @@ static void polygons_at(LatLng c, int res, double cells) {
     put_polygon(res, MAX_LIST, &outer, holes, 2);
 }
 
+static double random_degrees(int limit) { return 10 * ((int)(next_word() % (uint64_t)(limit / 5 + 1)) - limit / 10); }
+
+/* Loops that cross the antimeridian, up to and past longitude 0, and tangled loops with
+ * vertices on a grid of ten degrees. */
+static void generate_wide_loops(const Ring *small) {
+    static const double ends[] = {-1, -1e-9, 0, 1e-9, 1};
+    for (int i = 0; i < 5; i++) {
+        for (int side = -1; side <= 1; side += 2) {
+            double lng[] = {170, -90, ends[i]}, pairs[12];
+            for (int j = 0; j < 3; j++) {
+                pairs[2 * j] = 0;
+                pairs[10 - 2 * j] = 30;
+                pairs[2 * j + 1] = pairs[11 - 2 * j] = side * lng[j];
+            }
+            Ring wide = degrees(6, pairs);
+            for (int res = 0; res <= 2; res++) {
+                put_polygon(res, MAX_LIST, &wide, NULL, 0);
+                put_polygon(res, MAX_LIST, small, &wide, 1);
+            }
+        }
+    }
+    /* Where polygonToCells misses cells. */
+    static const double missed[][14] = {
+        {70, -110, -10, 110, -30, -150, 20, 110, 10, 40, -20, -180, -90, 130},
+        {90, -180, 20, 170, 20, -160, -50, 90, -40, -110, -10, 80, -50, -180},
+    };
+    for (int i = 0; i < 2; i++) {
+        Ring loop = degrees(7, missed[i]);
+        put_polygon(1, MAX_LIST, &loop, NULL, 0);
+    }
+    for (int i = 0; i < 240; i++) {
+        Ring loops[3];
+        int count = 1 + (int)(next_word() % 3);
+        for (int k = 0; k < count; k++) {
+            double pairs[14];
+            int size = 3 + (int)(next_word() % 5);
+            for (int j = 0; j < size; j++) {
+                pairs[2 * j] = random_degrees(90);
+                pairs[2 * j + 1] = random_degrees(180);
+            }
+            loops[k] = degrees(size, pairs);
+        }
+        put_polygon(i % 4 ? i % 2 : 2, MAX_LIST, &loops[0], &loops[1], count - 1);
+    }
+}
+
 static void generate_polygons(void) {
     H3Index pentagons[12];
     for (int res = 0; res <= 15; res++) {
@@ -316,6 +368,7 @@ static void generate_polygons(void) {
         put_polygon(3, MAX_LIST, &polar, NULL, 0);
         put_polygon(3, MAX_LIST, &sf, &polar, 1);
     }
+    generate_wide_loops(&sf);
 }
 
 static int by_id(const void *a, const void *b) {
@@ -325,6 +378,7 @@ static int by_id(const void *a, const void *b) {
 
 static long packed = 0, packed_cells = 0, unpacked = 0, unpacked_cells = 0, unchecked = 0;
 static long polygons = 0, polygon_cells = 0, empty = 0, traced = 0, gave_up = 0, holed = 0, limited = 0, refused = 0;
+static long missing = 0, missing_cells = 0, contained = 0, on_edge = 0, wide = 0, wide_wrong = 0;
 
 static int64_t put_sorted(H3Index *cells, int64_t size) {
     int64_t count = 0;
@@ -398,6 +452,76 @@ static int around_pole(const GeoLoop *loop) {
     return fabs(turned) > M_PI;
 }
 
+static int crosses_antimeridian(const GeoLoop *loop) {
+    for (int i = 0; i < loop->numVerts; i++)
+        if (fabs(loop->verts[(i + 1) % loop->numVerts].lng - loop->verts[i].lng) > M_PI) return 1;
+    return 0;
+}
+
+static int reaches_zero(const GeoLoop *loop) {
+    for (int i = 0; i < loop->numVerts; i++) {
+        double a = loop->verts[i].lng, b = loop->verts[(i + 1) % loop->numVerts].lng;
+        if (fabs(a - b) <= M_PI && a * b <= 0) return 1;
+    }
+    return 0;
+}
+
+/* 1 inside, 0 outside, -1 within 1e-9 rad of a side. The loop is unrolled from its first vertex,
+ * so its longitudes never jump, and the point is tried at every full turn. */
+static int in_loop(const GeoLoop *loop, LatLng p) {
+    int inside = 0;
+    for (int turn = -2; turn <= 2; turn++) {
+        double x = p.lng + 2 * M_PI * turn, x1 = loop->numVerts ? loop->verts[0].lng : 0;
+        int odd = 0;
+        for (int i = 0; i < loop->numVerts; i++) {
+            LatLng a = loop->verts[i], b = loop->verts[(i + 1) % loop->numVerts];
+            double dx = wrap(b.lng - a.lng), dy = b.lat - a.lat, length = dx * dx + dy * dy;
+            double along = length > 0 ? ((x - x1) * dx + (p.lat - a.lat) * dy) / length : 0;
+            along = along < 0 ? 0 : along > 1 ? 1 : along;
+            if (hypot(x - x1 - along * dx, p.lat - a.lat - along * dy) < 1e-9) return -1;
+            if ((a.lat > p.lat) != (b.lat > p.lat) && x < x1 + (p.lat - a.lat) / dy * dx) odd ^= 1;
+            x1 += dx;
+        }
+        inside |= odd;
+    }
+    return inside;
+}
+
+/* How many cells of the globe a sorted answer has wrong. */
+static long count_wrong(const GeoPolygon *polygon, int res, const H3Index *found, int64_t count) {
+    static H3Index *globe[4];
+    static LatLng *centers[4];
+    static int64_t sizes[4];
+    if (!globe[res]) {
+        H3Index base[122];
+        if (getRes0Cells(base) || getNumCells(res, &sizes[res])) fail("globe", 0);
+        globe[res] = grab(sizes[res], sizeof(H3Index));
+        centers[res] = grab(sizes[res], sizeof(LatLng));
+        for (int64_t i = 0, used = 0; i < 122; i++) {
+            int64_t size;
+            H3Index *cells = children(base[i], res, &size);
+            memcpy(globe[res] + used, cells, (size_t)size * sizeof(H3Index));
+            used += size;
+            free(cells);
+        }
+        for (int64_t i = 0; i < sizes[res]; i++)
+            if (cellToLatLng(globe[res][i], &centers[res][i])) fail("center", globe[res][i]);
+    }
+    long wrong = 0;
+    for (int64_t i = 0; i < sizes[res]; i++) {
+        int inside = in_loop(&polygon->geoloop, centers[res][i]);
+        for (int k = 0; k < polygon->numHoles && inside > 0; k++) {
+            int hole = in_loop(&polygon->holes[k], centers[res][i]);
+            inside = hole < 0 ? -1 : !hole;
+        }
+        if (inside < 0)
+            on_edge++;
+        else
+            wrong += inside != !!bsearch(&globe[res][i], found, (size_t)count, sizeof(H3Index), by_id);
+    }
+    return wrong;
+}
+
 static void answer_polygon(const GeoPolygon *polygon, int res, int64_t cap) {
     int64_t size;
     if (res < 0 || res > 15) {
@@ -423,8 +547,27 @@ static void answer_polygon(const GeoPolygon *polygon, int res, int64_t cap) {
             return;
         }
     }
+    int crosses = 0, unfit = 0;
+    for (int i = -1; i < polygon->numHoles; i++) {
+        const GeoLoop *loop = i < 0 ? &polygon->geoloop : &polygon->holes[i];
+        crosses |= crosses_antimeridian(loop);
+        unfit |= crosses_antimeridian(loop) && reaches_zero(loop);
+    }
     H3Index *out = grab(cap, sizeof(H3Index));
     H3Error error = polygonToCellsExperimental(polygon, res, 0, cap, out);
+    if (unfit) {
+        if (error || res > 3) fail("wide loop", (H3Index)error);
+        int64_t kept = 0;
+        for (int64_t i = 0; i < cap; i++)
+            if (out[i]) out[kept++] = out[i];
+        qsort(out, (size_t)kept, sizeof(H3Index), by_id);
+        wide++;
+        wide_wrong += count_wrong(polygon, res, out, kept) > 0;
+        puts("polygon");
+        refused++;
+        free(out);
+        return;
+    }
     if (error == E_MEMORY_BOUNDS) {
         puts("limit");
         limited++;
@@ -437,6 +580,10 @@ static void answer_polygon(const GeoPolygon *polygon, int res, int64_t cap) {
     polygon_cells += count;
     empty += !count;
     holed += polygon->numHoles > 0;
+    if (res <= 3) {
+        if (count_wrong(polygon, res, out, count)) fail("containment differs", count ? out[0] : 0);
+        contained++;
+    }
     /* polygonToCells needs an extent in both directions. */
     if (!maxPolygonToCellsSize(polygon, res, 0, &size)) {
         H3Index *again = grab(size, sizeof(H3Index));
@@ -445,10 +592,15 @@ static void answer_polygon(const GeoPolygon *polygon, int res, int64_t cap) {
         for (int64_t i = 0; i < size && !error; i++)
             if (again[i]) again[other++] = again[i];
         qsort(again, (size_t)other, sizeof(H3Index), by_id);
-        if (!error && (other != count || memcmp(again, out, (size_t)count * sizeof(H3Index))))
+        int64_t shared = 0;
+        for (int64_t i = 0; i < other; i++)
+            shared += bsearch(&again[i], out, (size_t)count, sizeof(H3Index), by_id) != NULL;
+        if (!error && (shared != other || (other != count && !(crosses && res <= 3))))
             fail("polygonToCells differs", count ? out[0] : 0);
         if (error)
             gave_up++;
+        else if (other != count)
+            missing++, missing_cells += count - other;
         else
             traced++;
         free(again);
@@ -500,8 +652,10 @@ int main(int argc, char **argv) {
     fprintf(stderr,
             "coverage: %ld sets with %ld cells compacted, %ld uncompacted to %ld cells, %ld unusable sets H3 accepts, "
             "%ld polygons (%ld with holes, %ld without cells) covering %ld cells, %ld of them the same from "
-            "polygonToCells and %ld where it fails, %ld over the limit, %ld refused\n",
+            "polygonToCells, %ld where it misses %ld cells and %ld where it fails, %ld over the limit, %ld refused\n"
+            "coverage: containment agrees for all %ld polygons at resolutions 0-3 except %ld centers on a side; of the "
+            "%ld refused for the antimeridian and longitude 0 it finds H3's cells wrong in %ld\n",
             packed, packed_cells, unpacked, unpacked_cells, unchecked, polygons, holed, empty, polygon_cells, traced,
-            gave_up, limited, refused);
+            missing, missing_cells, gave_up, limited, refused, contained, on_edge, wide, wide_wrong);
     return fflush(stdout) != 0;
 }

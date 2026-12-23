@@ -2,7 +2,9 @@
  *
  * `distance generate` writes pairs of cells. `distance < pairs` writes H3's distance between them and
  * the cells of its path, in H3's order. "invalid" stands where isValidCell is false for either
- * cell, because H3 does not check them. */
+ * cell, because H3 does not check them. `distance search COUNT` lays out paths between random
+ * cells near pentagons at resolutions 1 through 6 until it has COUNT of them, writes the pairs
+ * H3 refuses and reports the reasons. */
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -148,6 +150,34 @@ static int generate(void) {
     return fflush(stdout) != 0;
 }
 
+static int search(long wanted) {
+    long found = 0, failed = 0, pentagon = 0;
+    H3Index pentagons[6][12];
+    for (int res = 1; res <= 6; res++)
+        if (getPentagons(res, pentagons[res - 1])) return 1;
+    for (long i = 0; found < wanted; i++) {
+        int res = 1 + (int)(i % 6);
+        H3Index near = pentagons[res - 1][next_word() % 12], a = nearby(near, 0.5), b = nearby(near, 0.5);
+        int64_t size;
+        if (gridPathCellsSize(a, b, &size)) continue;
+        H3Index *path = calloc((size_t)size, sizeof(H3Index));
+        if (!path) fail("memory", a);
+        H3Error error = gridPathCells(a, b, path);
+        free(path);
+        if (!error) {
+            found++;
+            continue;
+        }
+        if (error == E_FAILED) failed++;
+        else if (error == E_PENTAGON) pentagon++;
+        else fail("unexpected error", a);
+        pair("path", a, b);
+    }
+    fprintf(stderr, "distance search: %ld paths, %ld refused with E_FAILED and %ld with E_PENTAGON\n", found, failed,
+            pentagon);
+    return fflush(stdout) != 0;
+}
+
 static long measured = 0, undefined = 0, paths = 0, cells = 0, bent = 0, limited = 0, longest = 0;
 
 static void print_error(H3Error error, H3Index h) {
@@ -200,6 +230,7 @@ static void answer(const char *op, H3Index a, H3Index b) {
 
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "generate")) return generate();
+    if (argc == 3 && !strcmp(argv[1], "search")) return search(atol(argv[2]));
     if (argc != 1) return 2;
     char line[128], op[16];
     while (fgets(line, sizeof(line), stdin)) {
