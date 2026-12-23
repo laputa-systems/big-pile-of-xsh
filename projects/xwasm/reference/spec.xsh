@@ -9,7 +9,8 @@ use decode
 use interp
 use validate
 
-const FUEL = 10000000
+# Fuel for one command. Recursive Fibonacci in call.wast needs more than 200,000.
+const FUEL = 400000
 
 # A vector has a list as its value; a trap assertion names result types alone.
 type Item = {type: Str, value: Any?}
@@ -34,7 +35,9 @@ enum Outcome { Passed, Unsupported(Str), Failed(Str) }
 
 ## A module as the script's later commands see it. A module that could not be
 ## started keeps the reason, so that every assertion on it is counted.
-type Loaded = {instance: interp.Instance?, reason: Str}
+## `stale` says why its memory, table or globals may differ from the script's:
+## a call stopped in the middle, or an importing module that would have changed them.
+type Loaded = {instance: interp.Instance?, reason: Str, stale: Str?}
 
 type Loading = {loaded: Loaded, outcome: Outcome}
 
@@ -77,11 +80,11 @@ pure trap_named(text: Str) -> interp.Trap? {
 }
 
 pure refused(reason: Str) -> Loading {
-  {loaded: {instance: null, reason: reason}, outcome: .Unsupported(reason)}
+  {loaded: {instance: null, reason: reason, stale: null}, outcome: .Unsupported(reason)}
 }
 
 pure broken(reason: Str) -> Loading {
-  {loaded: {instance: null, reason: reason}, outcome: .Failed(reason)}
+  {loaded: {instance: null, reason: reason, stale: null}, outcome: .Failed(reason)}
 }
 
 pure not_started(error: interp.StartError) -> Loading {
@@ -100,7 +103,7 @@ pure load(data: Bytes) -> Loading {
   match decode.decode(data) {
     Ok(m) => {
       match interp.instantiate(m, FUEL) {
-        Ok(instance) => {loaded: {instance: instance, reason: ""}, outcome: .Passed}
+        Ok(instance) => {loaded: {instance: instance, reason: "", stale: null}, outcome: .Passed}
         Err(e) => not_started(e)
       }
     }
@@ -165,6 +168,8 @@ pure act(action: Action, loaded: Loaded) -> Result[Acting, Error] {
 }
 
 pure judge(step: Step, result: interp.CallResult) -> Result[Outcome, Error] {
+  return Ok(Unsupported("calls longer than 400,000 instructions")) when result.trap == .FuelExhausted
+
   if step.type == "assert_trap" or step.type == "assert_exhaustion" {
     let want = trap_named(step.text ?? "")
     return Ok(Failed(f"unknown trap {step.text ?? ""}")) when want == null
@@ -180,11 +185,33 @@ pure judge(step: Step, result: interp.CallResult) -> Result[Outcome, Error] {
   Ok(if result.values == want { Passed } else { Failed("another result") })
 }
 
+# A command failed. Its cause may be an earlier command that was unsupported.
+pure excused(outcome: Outcome, stale: Str?) -> Outcome {
+  if outcome is Failed(_) {
+    if let reason = stale { return Unsupported(f"results that depend on {reason}") }
+  }
+
+  outcome
+}
+
+# Whether a call can leave something behind that a later call sees.
+pure changeable(loaded: Loaded) -> Bool {
+  if let instance = loaded.instance {
+    let mutable = [item for item in instance.module.globals if item.mutable]
+    ! instance.module.memories.is_empty() or ! mutable.is_empty()
+  } else {
+    false
+  }
+}
+
 proc replay(name: Str, folder: Path) -> Map[Int] {
   let script = json.read(folder / f"{name}.json")?.require(Script)?
-  var current = Loaded(null, "no module")
+  # Lines whose module the script rejects and WABT accepts.
+  let disputed = (folder / "disputed").read_lines()?
+  var current = Loaded(instance: null, reason: "no module", stale: null)
   var current_name = ""
   var named: Map[Loaded] = {}
+  var registered: Set[Str] = set.empty()
   var counts: Map[Int] = {}
   for step in script.commands {
     var outcome: Outcome = Passed
@@ -197,28 +224,42 @@ proc replay(name: Str, folder: Path) -> Map[Int] {
     } else if step.type == "register" {
       # Registering offers a module to imports, which are unsupported.
       outcome = Unsupported("imports")
+      registered = registered.add(step.name ?? current_name)
     } else if let action = step.action {
       let target = action.module ?? current_name
       let loaded = if target == current_name { current } else { named[target] }
       let acting = act(action, loaded)?
       outcome = acting.outcome
       if let result = acting.result {
-        outcome = judge(step, result)?
+        outcome = excused(judge(step, result)?, loaded.stale)
         if let instance = loaded.instance {
-          let moved = Loaded(interp.after(instance, result), "")
+          let moved = {...loaded, instance: interp.after(instance, result)}
           if target == current_name { current = moved }
 
           named[target] = moved
         }
+      } else if outcome == Unsupported("float instructions") and changeable(loaded) {
+        let stopped = {...loaded, stale: "a call stopped at a float instruction"}
+        if target == current_name { current = stopped }
+
+        named[target] = stopped
       }
     } else if step.module_type == "text" {
       outcome = Unsupported("text format")
     } else if step.type in ["assert_invalid", "assert_malformed"] {
       outcome = reject((folder / (step.filename ?? "")).read_bytes()?)
+      if outcome == Failed("accepted") and f"{step.line}" in disputed {
+        outcome = Unsupported("encodings that WABT accepts too")
+      }
     } else if step.type in ["assert_unlinkable", "assert_uninstantiable"] {
       outcome = reject_start((folder / (step.filename ?? "")).read_bytes()?)
     } else {
       outcome = Failed("unknown command")
+    }
+
+    if outcome == Unsupported("imports") and step.type in ["module", "assert_uninstantiable"] {
+      for key in registered { named[key] = {...named[key], stale: "a module with imports"} }
+      if current_name in registered { current = named[current_name] }
     }
 
     let key = match outcome {

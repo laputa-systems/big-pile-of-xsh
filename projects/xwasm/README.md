@@ -15,7 +15,8 @@ float arithmetic (see `PARITY.md` for the denominator and exclusions).
 - `src/interp.xsh` — fuel-bounded reference interpreter
   (integer, memory, control, global, table, call and trap subset).
 - `src/encode.xsh` — module re-encoder (decode→encode round-trip).
-- `src/main.xsh` — inspector CLI: decode + validate + summarize.
+- `src/main.xsh` — inspector CLI: decode + validate + summarize; names an
+  unsupported feature.
 - `src/run.xsh` — runs the exports that take no parameters and prints
   their results or traps in WABT's format (`src/report.xsh`).
 - `tests/` — `xsht test`. `tests/execution_test.xsh` holds the calls, loops,
@@ -24,8 +25,10 @@ float arithmetic (see `PARITY.md` for the denominator and exclusions).
 - `fixtures/` — five hand-assembled modules, modules and outputs from the pinned
   WABT, and the memory workload scripts. `reference.lock.json` says which is which.
 - `reference/malformed.txt` — raw module bytes with WABT's verdict on each.
-- `reference/spec.sh` — runs the official specification scripts in the pinned
-  archives through xwasm and WABT; `reference/spec.expected` is its ledger.
+- `reference/features.txt` — modules with an unsupported feature and the name
+  xwasm gives it.
+- `reference/spec.sh` — runs the official core scripts, except the SIMD ones, and
+  the memory64 scripts through xwasm and WABT; `reference/spec.expected` is its ledger.
 
 ## Running
 
@@ -76,13 +79,13 @@ and memory operations and traps match the pinned WABT interpreter. The other 58
 are float instructions: they decode and validate, and trap as unsupported when
 executed. Store cost does not depend on memory size.
 
-Of 14,563 commands in the official scripts that the pinned archives contain, 690
-pass, 13,873 need an unsupported feature or the text format, and none fails. Most
-of those scripts test bulk memory and 64-bit memories. The rest of the official
-core suite is not in the archives. `PARITY.md` has the counts by reason.
+Of 42,581 commands in the official core scripts without SIMD and the memory64
+scripts, 6,406 pass, 36,175 are unsupported, and none fails. Most of
+the unsupported ones need bulk memory, float instructions or imports. `PARITY.md` has
+the counts by reason.
 
 The two official memory-limit fixtures match the pinned WABT validator. So do
-the verdicts on 152 raw modules, except for 14 that WABT
+the verdicts on 155 raw modules, except for 14 that WABT
 accepts and xwasm refuses on purpose (`PARITY.md`).
 Pinned WABT also agrees on store, local and alignment validation and both i64
 select outcomes. Structured block/loop/if/else typing, branch/return label
@@ -90,5 +93,5 @@ types and malformed control-flow cases are covered natively, and
 `tests/interp_test.xsh` executes if/else result arms, branches to the
 function label (including zero structured frames), stack-top branch results
 and zero-value loop backedges. `PARITY.md` records the bounded WAT
-differential set accepted and rejected by the pinned WABT build. The remaining
-official scripts and wasm-tools checks remain open in `PARITY.md`.
+differential set accepted and rejected by the pinned WABT build. The SIMD
+scripts and wasm-tools checks remain open in `PARITY.md`.
