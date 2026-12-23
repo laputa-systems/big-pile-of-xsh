@@ -56,6 +56,7 @@ const (
 	failOrSame                    // parse_error, or as sameMessage
 	mustNotWrite                  // serialize_error
 	validated                     // JSON that valid accepts
+	sameSet                       // the MessageSet want in field 500, which Go cannot read
 	noReference                   // Go has no such type, only "skipped" is understood here
 )
 
@@ -520,19 +521,22 @@ func (s *suite) composite() {
 func (s *suite) messageSets() {
 	item := func(id uint64, body ...[]byte) []byte { return group(1, num(2, id), length(3, body...)) }
 	const known = 4135312
-	accept := func(level, name string, body ...[]byte) {
-		s.add(level, "ValidMessageSetEncoding"+name, ".ProtobufOutput", length(500, body...), nil, noReference)
+	usual := item(known, num(9, 99))
+	merged := item(known, num(9, 99), length(10))
+	accept := func(level, name string, want []byte, body ...[]byte) {
+		s.add(level, "ValidMessageSetEncoding"+name, ".ProtobufOutput", length(500, body...), want, sameSet)
 	}
-	accept("Required", "", item(known, num(9, 99)))
-	accept("Required", ".OutOfOrderGroupsEntries", group(1, length(3, num(9, 99)), num(2, known)))
-	s.add("Required", "MessageSetEncoding.UnknownExtension", ".ProtobufOutput", length(500, item(4135300, num(0, 99))), nil, noReference)
-	accept("Recommended", ".SubmessageEncoding", length(known, num(9, 99)))
-	accept("Recommended", ".SubmessageEncoding.NotUnknown", length(123456789, num(1, 42)), item(123456789, num(2, 99)))
-	accept("Required", ".DuplicateItems", item(known, num(9, 99)), item(known, length(10)), item(known))
-	accept("Recommended", ".SubmessageEncoding.Merge", length(known, num(9, 99)), item(known, length(10)))
-	accept("Recommended", ".DuplicateDifferentTypeId", group(1, num(2, known), length(3, num(9, 99)), num(2, 1547769)))
-	accept("Recommended", ".DuplicateValue", group(1, num(2, known), length(3, num(9, 99)), length(3, num(9, 88))))
-	accept("Recommended", ".DuplicateValueOutOfOrder", group(1, length(3, num(9, 99)), num(2, known), length(3, num(9, 88))))
+	accept("Required", "", usual, usual)
+	accept("Required", ".OutOfOrderGroupsEntries", usual, group(1, length(3, num(9, 99)), num(2, known)))
+	unknown := length(500, item(4135300, num(0, 99)))
+	s.exact("Required", "MessageSetEncoding.UnknownExtension", unknown, unknown)
+	accept("Recommended", ".SubmessageEncoding", usual, length(known, num(9, 99)))
+	accept("Recommended", ".SubmessageEncoding.NotUnknown", item(123456789, num(2, 99)), length(123456789, num(1, 42)), item(123456789, num(2, 99)))
+	accept("Required", ".DuplicateItems", merged, usual, item(known, length(10)), item(known))
+	accept("Recommended", ".SubmessageEncoding.Merge", merged, length(known, num(9, 99)), item(known, length(10)))
+	accept("Recommended", ".DuplicateDifferentTypeId", usual, group(1, num(2, known), length(3, num(9, 99)), num(2, 1547769)))
+	accept("Recommended", ".DuplicateValue", usual, group(1, num(2, known), length(3, num(9, 99)), length(3, num(9, 88))))
+	accept("Recommended", ".DuplicateValueOutOfOrder", usual, group(1, length(3, num(9, 99)), num(2, known), length(3, num(9, 88))))
 	reject := func(name string, body ...[]byte) {
 		s.fails("InvalidMessageSetEncoding."+name, length(500, tag(1, 3), cat(body...)))
 	}
@@ -720,6 +724,9 @@ func (r *reference) verdict(t *testing.T, c suiteCase, number int, value []byte)
 	if c.asJSON {
 		return r.judgeJSON(t, c, value)
 	}
+	if c.judge == sameSet {
+		return r.judgeSet(t, c, value)
+	}
 	if c.judge == sameBytes {
 		if !bytes.Equal(value, c.want) {
 			return fmt.Sprintf("bytes %x, want %x", value, c.want)
@@ -739,32 +746,53 @@ func (r *reference) verdict(t *testing.T, c suiteCase, number int, value []byte)
 	return ""
 }
 
-// MessageSet types are unsupported, so xgrpc skips these also when the input is
-// invalid.
-var skippedRejects = map[string]bool{
-	"Required.Proto2.ProtobufInput.InvalidMessageSetEncoding.TruncatedEmptyItem":               true,
-	"Required.Proto2.ProtobufInput.InvalidMessageSetEncoding.TruncatedItemAfterTypeId":         true,
-	"Required.Proto2.ProtobufInput.InvalidMessageSetEncoding.TruncatedItemCompletePayload":     true,
-	"Required.Proto2.ProtobufInput.InvalidMessageSetEncoding.TruncatedItemFollowedByValidItem": true,
-}
-
 func (c suiteCase) level() string {
 	level, _, _ := strings.Cut(c.name, ".")
 	return level
 }
 
-func (c suiteCase) maySkip() bool {
-	return c.judge == noReference || skippedRejects[c.name]
+// setItem takes one MessageSet item, in the form that serializers write.
+func setItem(data []byte) (id uint64, body []byte, ok bool) {
+	id, n := protowire.ConsumeVarint(bytes.TrimPrefix(data, []byte{0x0b, 0x10}))
+	if n < 0 || len(data) < n+3 {
+		return 0, nil, false
+	}
+	body, size := protowire.ConsumeBytes(bytes.TrimPrefix(data[2+n:], []byte{0x1a}))
+	return id, body, size > 0 && bytes.Equal(data, group(1, num(2, id), length(3, body)))
+}
+
+// judgeSet compares a message whose only content is a MessageSet with one item
+// in field 500. Go rejects MessageSet types, so the item is taken apart here,
+// and Go compares the messages of the extension.
+func (r *reference) judgeSet(t *testing.T, c suiteCase, value []byte) string {
+	id, want, ok := setItem(c.want)
+	if !ok {
+		t.Fatalf("%s: reference %x", c.name, c.want)
+	}
+	kind := map[uint64]string{4135312: "MessageSetCorrectExtension2", 123456789: "ExtensionWithOneof"}[id]
+	number, _, n := protowire.ConsumeTag(value)
+	if n < 0 || number != 500 {
+		return fmt.Sprintf("message %x", value)
+	}
+	set, size := protowire.ConsumeBytes(value[n:])
+	gotID, got, ok := setItem(set)
+	if !ok || gotID != id || n+size != len(value) {
+		return fmt.Sprintf("set %x, want %x", set, c.want)
+	}
+	left, right := r.message(t, c.kind+"."+kind), r.message(t, c.kind+"."+kind)
+	if proto.Unmarshal(got, left) != nil || proto.Unmarshal(want, right) != nil || !proto.Equal(left, right) {
+		return fmt.Sprintf("item %x, want %x", got, want)
+	}
+	return ""
 }
 
 // Pinned results: passed, then skipped by the reason given.
 var (
-	xshTally = tally{passed: map[string]int{"Recommended": 1584, "Required": 4689}, skipped: map[string]int{
-		allTypes2 + ".MessageSetCorrect uses message_set_wire_format": 14,
-		"no message type " + edition2026:                              64,
-		"no message type " + unstable:                                 4,
+	xshTally = tally{passed: map[string]int{"Recommended": 1590, "Required": 4697}, skipped: map[string]int{
+		"no message type " + edition2026: 64,
+		"no message type " + unstable:    4,
 	}}
-	pythonTally = tally{passed: map[string]int{"Recommended": 1456, "Required": 4643}, skipped: map[string]int{}}
+	pythonTally = tally{passed: map[string]int{"Recommended": 1462, "Required": 4647}, skipped: map[string]int{}}
 )
 
 func (o tally) requireCounts(t *testing.T, want tally, failed, total int) {
@@ -797,7 +825,7 @@ func (r *reference) runSuite(t *testing.T, p *testee, cases []suiteCase) tally {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if number == skipped {
-			if c.maySkip() {
+			if c.judge == noReference {
 				out.skipped[string(value)]++
 			} else {
 				out.failed[c.name] = "skipped: " + string(value)

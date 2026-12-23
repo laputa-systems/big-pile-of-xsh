@@ -55,7 +55,7 @@ runs, and by the goldens in [tests/typed.xsh](tests/typed.xsh).
 | Bounds | descriptor set 1 MiB, 4,096 types, 32 nested types, 8 MiB of scope names repeated by the declarations inside them. Message 4 MiB and 100 levels by default |
 | Edition 2023 | done: field presence, enum type, repeated encoding and message encoding, set by a file, field or enum, and refused where protoc refuses them, except as listed below. UTF-8 is always checked, whatever `utf8_validation` says |
 | Other editions | unsupported, `SchemaError.Unsupported` |
-| MessageSet types | unsupported, `TypedError.UnsupportedType` when used |
+| MessageSet types | done on the wire: items in any order, merged by type id, written as items. The message of an item stays bytes, so damage inside it is not seen. No JSON form |
 | Extension values | kept as unknown fields, not typed. Declarations are ignored |
 | Default values, options other than `packed`, `map_entry` and `message_set_wire_format` | ignored |
 | Well-known types | plain messages, apart from their JSON form |
@@ -182,6 +182,7 @@ binary64 number.
 |---|---|
 | Absent fields | left out. There is no option to write them, or to keep proto names or enum numbers |
 | Unknown fields, and so extension values | left out |
+| MessageSet types | refused in both directions, like Go |
 | Timestamp or Duration out of range, or nanoseconds with the wrong sign | refused |
 | FieldMask path that would not read back | refused |
 | Value without a kind, or with a number that is not finite | refused, like Go. C++ leaves out an empty Value |
@@ -254,21 +255,21 @@ it is parsed back, here with `protojson`, and the resulting message is compared 
 the expected one. For the validator cases it is read as strict JSON, without duplicate
 names, and the validator looks at the values.
 
-Upstream's Python testee is run on all 6,280 cases of types that Go can load. It passes
-6,099 and fails 181, and these are exactly the cases that upstream's
+Upstream's Python testee is run on all 6,290 cases of types with a pinned schema. It passes
+6,109 and fails 181, and these are exactly the cases that upstream's
 `failure_list_python.txt` names. So each name on that list exists here, and each other
 case has the answer that upstream's runtime gives. This cannot show that the hand
 copy is complete.
 
 The test pins every count of both runs, so a case cannot disappear unnoticed. A skip counts
-only for a type that Go cannot judge, and for four invalid MessageSet
-inputs named in the test. Any other skip is a failure.
+only for a type that Go cannot judge. Any other skip is a failure. Go refuses MessageSet
+types, so the test takes those answers apart itself and lets Go compare the message in
+the item.
 
 | 6,358 cases | Required | Recommended | All |
 |---|---:|---:|---:|
-| Passed, Protobuf input | 3,285 | 1,034 | 4,319 |
+| Passed, Protobuf input | 3,293 | 1,040 | 4,333 |
 | Passed, JSON input | 1,404 | 550 | 1,954 |
-| Skipped, MessageSet | 8 | 6 | 14 |
 | Skipped, editions 2026 and unstable | 38 | 30 | 68 |
 | Failed | 0 | 3 | 3 |
 

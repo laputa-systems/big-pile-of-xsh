@@ -97,10 +97,10 @@ nested levels.
 ## Status
 
 Implemented: wire codec, flat schema codec, typed messages for proto2,
-proto3 and edition 2023 descriptor sets, their JSON form, a conformance testee, FileDescriptorProto metadata decoder and framing
+proto3 and edition 2023 descriptor sets, MessageSet on the wire, their JSON form, a conformance testee, FileDescriptorProto metadata decoder and framing
 helpers.
 Not supported (see PARITY.md): editions other than 2023, extension values as typed fields,
-MessageSet, default values, the text format, `.proto` parsing and code
+default values, the text format, `.proto` parsing and code
 generation, HTTP/2 transport (current XSH exposure audit in FEEDBACK.md F-01),
 metadata/status/trailers, TLS, compression, deadlines/cancellation, and any
 RPC client/server.

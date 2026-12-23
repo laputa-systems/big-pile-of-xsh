@@ -341,6 +341,13 @@ pure field_text(
   }
 }
 
+# The items of a MessageSet have no names here.
+pure plain_type(pool: schema.Pool, name: Str) -> Result[schema.MessageType, JsonError] {
+  let own = lift(typed.type_of(pool, name))?
+  fail .Typed(error: .UnsupportedType(name:, detail: "MessageSet, which has no JSON form")) when own.message_set
+  Ok(own)
+}
+
 # The fields of a message as members of an object.
 pure member_texts(
   pool: schema.Pool,
@@ -348,7 +355,7 @@ pure member_texts(
   depth: Int,
   limits: typed.Limits,
 ) -> Result[List[Str], JsonError] {
-  let own = lift(typed.type_of(pool, item.type_name))?
+  let own = plain_type(pool, item.type_name)?
   let out: List[Str] = collect {
     for {key, value} in item.fields {
       guard let field = own.fields.get(key) else { fail .Typed(error: .UnknownField(name: f"{own.name}.{key}")) }
@@ -638,7 +645,7 @@ pure read_fields(
   members: List[jsontext.Member],
   depth: Int,
 ) -> Result[typed.Message, JsonError] {
-  let own = lift(typed.type_of(reader.pool, name))?
+  let own = plain_type(reader.pool, name)?
   var fields: Map[Int, typed.Value] = {}
   var seen: Set[Int] = set.empty()
   var chosen: Set[Int] = set.empty()

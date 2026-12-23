@@ -477,9 +477,33 @@ test names_imports_and_ranges_are_checked {
   assert schema.load(bytes.concat([inside, first])) is Err(schema.SchemaError.Invalid {..})
 }
 
-test message_set_types_are_refused {
-  let pool = schema.load(file_set([sub(4, [named("M"), sub(7, [integer(1, 1)])])]))?
-  assert typed.decode(pool, "M", b"") is Err(typed.TypedError.UnsupportedType {..})
+# Type ids 5 and 6 in every form: items, items in the other order, plain fields,
+# and an item that lacks its message. The bytes are those of upstream's
+# conformance cases with other numbers.
+test message_set_items_are_merged {
+  let pool = schema.load(
+    file_set(
+      [
+        sub(4, [named("S"), sub(7, [integer(1, 1)])]),
+        sub(4, [named("M"), field("s", 1, 1, 11, [sub(6, [b".S"])])]),
+        sub(4, [named("Bad"), sub(7, [integer(1, 1)]), field("a", 1, 1, 5, [])]),
+      ],
+    ),
+  )?
+  let six = b"\x0b\x1a\x01a\x10\x06\x1a\x01x\x10\x05\x0c"
+  let data = bytes.concat([six, b"2\x01b", b"\x08\x01", b"\x0b\x10\x05\x1a\0\x0c", b"\x0b\x10\x07\x0c"])
+  let item = typed.decode(pool, "S", data)?
+  let want = b"\x0b\x10\x05\x1a\0\x0c\x0b\x10\x06\x1a\x02ab\x0c\x08\x01"
+  assert typed.encode(pool, item)? == want
+  assert typed.merge(pool, item, b"2\x01c")?.unknown[1] == b"\x0b\x10\x06\x1a\x03abc\x0c"
+  # Two occurrences of a field that holds a set merge too.
+  let twice = typed.decode(pool, "M", bytes.concat([sub(1, [six]), sub(1, [six])]))?
+  assert typed.encode(pool, twice)? == sub(1, [b"\x0b\x10\x06\x1a\x02aa\x0c"])
+  for bad in [b"\x0b", b"\x0b\x10\x05\x1a\0", b"\x0b\x10\x05\x1a\0\x14", b"\x0c", b"\x0b\x1a\x05a\x0c"] {
+    assert typed.decode(pool, "S", bad) is Err(_)
+  }
+
+  assert typed.decode(pool, "Bad", b"") is Err(typed.TypedError.UnsupportedType {..})
 }
 
 test binary32_fields_keep_the_rounded_value {
