@@ -32,32 +32,23 @@ pure info_frame(cfg: Config, again: Bool) -> Bytes {
 # The broker state plus the queue of every peer that has bytes waiting.
 type Live = {state: broker.BrokerState, out: Map[Int, outbox.Outbox]}
 
-type Flushed = {box: outbox.Outbox, ok: Bool, moved: Bool}
+type Flushed = {box: outbox.Outbox, ok: Bool}
 
 # Offers queued bytes to the host without waiting for the peer. `ok` is false
-# when the connection failed, or took a prefix of unknown length.
+# when the connection failed.
 proc flush(conn: TcpConnection, queued: outbox.Outbox, now: Int) [net, error] -> Flushed {
   var box: outbox.Outbox = {...outbox.seal(queued), blocked: false}
-  var moved = false
   for _ in range(FLUSH_SENDS) {
     let data = outbox.head(box)
     break when data.is_empty()
-    match conn.send(data, timeout: 0 * 1ms) {
-      Ok(_) => {
-        box = outbox.advance(box, data.len(), now)
-        moved = true
-      }
-      Err(.Timeout as failure) => {
-        let sent = outbox.sent_prefix(failure.message, data.len())
-        return {box: box, ok: false, moved: moved} when sent == null
-        box = {...outbox.advance(box, sent, now), blocked: true}
-        return {box: box, ok: true, moved: moved or sent > 0}
-      }
-      else => return {box: box, ok: false, moved: moved}
+    match conn.send_some(data, timeout: 0ms) {
+      Ok(sent) => box = outbox.advance(box, sent, now)
+      Err(.Timeout) => return {box: {...box, blocked: true}, ok: true}
+      else => return {box: box, ok: false}
     }
   }
 
-  {box: box, ok: true, moved: moved}
+  {box: box, ok: true}
 }
 
 # Closes one connection and forgets its subscriptions and its queue.
@@ -101,19 +92,15 @@ proc enqueue(
   {state: live.state, out: live.out.set(peer.id, flushed.box)}
 }
 
-type Round = {live: Live, active: Bool}
-
 # Flushes every queue once. Peers that refused bytes earlier in this round are
 # tried again only with `again`, which also applies the stall limit.
-proc flush_peers(start: Live, limits: outbox.Limits, now: Int, again: Bool) -> Round {
-  return {live: start, active: false} when start.out.is_empty()
+proc flush_peers(start: Live, limits: outbox.Limits, now: Int, again: Bool) -> Live {
+  return start when start.out.is_empty()
   var live = start
-  var active = false
   for peer in start.state.conns {
     if let Ok(box) = live.out.get(peer.id) {
       continue when box.blocked and ! again
       let flushed = flush(peer.conn, box, now)
-      if flushed.moved { active = true }
       if ! flushed.ok {
         live = drop_peer(live, peer)
       } else if flushed.box.bytes == 0 {
@@ -126,7 +113,7 @@ proc flush_peers(start: Live, limits: outbox.Limits, now: Int, again: Bool) -> R
     }
   }
 
-  {live: live, active: active}
+  live
 }
 
 # What to do after one client frame: the new state, the bytes for this client,
@@ -321,37 +308,32 @@ proc read_frames(start: Live, peer: broker.ConnState, data: Bytes, limits: outbo
   live
 }
 
-# Reads every live connection once and flushes what each read produced. No
+# Reads the connections at `ready` once and flushes what each read produced. No
 # call here waits for a peer.
-proc poll_conns(start: Live, limits: outbox.Limits) -> Result[Round, Error] {
-  var active = false
+proc poll_conns(start: Live, ready: List[Int], limits: outbox.Limits) -> Result[Live, Error] {
   var live = start
-  for peer in start.state.conns {
+  for position in ready {
+    let peer = start.state.conns[position]
     if live.state.conns.len() != start.state.conns.len() {
       continue unless connected(live.state, peer.id)
     }
 
     match peer.conn.recv(65536, timeout: 0 * 1ms) {
       Ok(data) => {
-        active = true
         let now = time.monotonic()?
         if data.is_empty() {
           live = finish_peer(live, peer, now)
         } else {
           live = read_frames(live, peer, data, limits, now)
-          live = flush_peers(live, limits, now, false).live
+          live = flush_peers(live, limits, now, false)
         }
       }
       Err(.Timeout) => {}
-      else => {
-        active = true
-        live = drop_peer(live, peer)
-      }
+      else => live = drop_peer(live, peer)
     }
   }
 
-  let flushed = flush_peers(live, limits, time.monotonic()?, true)
-  Ok({live: flushed.live, active: active or flushed.active})
+  Ok(flush_peers(live, limits, time.monotonic()?, true))
 }
 
 ## Serves NATS clients on one address for at most five minutes.
@@ -381,31 +363,50 @@ cli main serve(
   let deadline = time.monotonic()? + 300000000000
   var running = true
   while running {
-    var accepted = false
-    if let Ok(conn) = listener.accept(timeout: 0 * 1ms) {
-      accepted = true
-      let peer = broker.ConnState(
-        id: live.state.next_conn_id,
-        conn:,
-        buf: b"",
-        connected: false,
-        options: options.defaults(),
-        info: info_frame(cfg, true),
-      )
-      let state: broker.BrokerState = {
-        ...live.state,
-        next_conn_id: live.state.next_conn_id + 1,
-        conns: live.state.conns.push(peer),
+    let {state: {conns, ..}, out: unsent, ..} = live
+    let ready = net.wait_ready(
+      [
+        peer.conn
+        for peer in conns
+      ],
+      writable: [
+        peer.conn
+        for peer in conns
+        if peer.id in unsent
+      ],
+      listeners: [listener],
+      timeout: if unsent.is_empty() {
+        1s
+      } else {
+        100ms
+      },
+    )?
+    if ! ready.listeners.is_empty() {
+      match listener.accept(timeout: 0ms) {
+        Ok(conn) => {
+          let peer = broker.ConnState(
+            id: live.state.next_conn_id,
+            conn:,
+            buf: b"",
+            connected: false,
+            options: options.defaults(),
+            info: info_frame(cfg, true),
+          )
+          let state: broker.BrokerState = {
+            ...live.state,
+            next_conn_id: live.state.next_conn_id + 1,
+            conns: live.state.conns.push(peer),
+          }
+          live = enqueue({state: state, out: live.out}, peer, info_frame(cfg, false), 0, limits, time.monotonic()?)
+        }
+        Err(.Timeout) => {}
+        # For example no free descriptor. The listener stays ready, so pause.
+        Err(_) => time.sleep(10ms)
       }
-      live = enqueue({state: state, out: live.out}, peer, info_frame(cfg, false), 0, limits, time.monotonic()?)
     }
 
-    let round = poll_conns(live, limits)?
-    live = round.live
+    live = poll_conns(live, ready.readable, limits)?
     if time.monotonic()? >= deadline { running = false }
-    if running and ! accepted and ! round.active {
-      time.sleep(time.millis(broker.POLL_IDLE_MS))
-    }
   }
 
   listener.close()

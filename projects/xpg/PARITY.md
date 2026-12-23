@@ -69,8 +69,7 @@ packet regression also runs in the ordinary `xsh ../../dev/test.xsh` suite.
 | Feature | Status | Reason |
 | --- | --- | --- |
 | Cleartext / MD5 password auth | NOT IMPLEMENTED | `PgError.Auth` boundary; no password primitive needed for MD5 hash (see FEEDBACK) |
-| SCRAM-SHA-256 | NOT IMPLEMENTED | No PBKDF2 primitive in XSH (FEEDBACK) |
-| TLS (`SSLRequest`) | NOT IMPLEMENTED | No TLS-client API on `TcpConnection` (server-side `tls_accept` only) |
+| SCRAM-SHA-256, TLS | done later | See [Login](#login) |
 | Transactions (BEGIN/COMMIT/ROLLBACK control) | NOT IMPLEMENTED | BEGIN and ROLLBACK exercised via simple SQL, no transaction API |
 | COPY, notices-as-events, pooling | NOT IMPLEMENTED | L2/L3 |
 
@@ -211,34 +210,27 @@ for 5,000 orders, and `postgres_check.xsh` compares the seven lines.
 | Limit on the whole reply of every request | PASS (pinned 20devel) | `reply_limits` in `tests/typed_check.xsh` |
 | Cancel with the backend key, by time limit or from another process | PASS (pinned 20devel, pgx transcript) | `cancel` steps, `cancels` in `tests/typed_check.xsh` |
 | Interval, time, enum, range, composite and other typed codecs | NOT IMPLEMENTED | `execute` and `open_portal` refuse such columns before sending |
-| SCRAM-SHA-256 | BLOCKED (FB-8) | No PBKDF2, see below. The request is refused with `PgError.Auth` and the connection is closed |
-| TLS | BLOCKED (FB-8) | No client handshake on a `TcpConnection`. Tests use trust authentication on loopback only |
+| SCRAM-SHA-256 without channel binding | PASS (pinned 20devel) | `tests/login_check.xsh`, `tests/login_test.xsh`, `tests/scram_test.xsh` |
+| TLS with a checked certificate, cancel included | PASS (pinned 20devel, OpenSSL) | `tests/login_check.xsh`, `tests/login_test.xsh` |
+| Channel binding (SCRAM-SHA-256-PLUS), client certificates, SASLprep | NOT IMPLEMENTED | A password that needs SASLprep is refused |
 | Transactions and rollback API | NOT IMPLEMENTED | BEGIN/ROLLBACK issued as simple SQL; status observed only |
 | Notices as events, COPY in/out, pooling | NOT IMPLEMENTED | COPY is refused on every path and the connection stays usable |
 
-### What SCRAM and TLS need
+### Login
 
-Checked on `fefd5975` with `xsht api`, and in the XSH source at `61527feae`.
+XSH supplies the cryptography: `crypto.pbkdf2_hmac_sha256`, `crypto.hmac_sha256` and its
+constant-time check, `random.secure_bytes` and `TcpConnection.tls_connect`.
+`src/scram.xsh` only orders the steps.
 
-| SCRAM-SHA-256 step | XSH |
-| --- | --- |
-| Client nonce | `random.secure_bytes` |
-| HMAC-SHA-256 and SHA-256 | `crypto.hmac_sha256`, `Bytes.sha256` |
-| Check of the server signature | `crypto.hmac_sha256_verify`, constant time |
-| XOR of proof and key, base64 | `Int.word_xor` on four words, `Str.base64_decode` |
-| Salted password (PBKDF2) | missing |
-| SASLprep of a password outside ASCII | missing. Such a password could be refused |
-
-The missing piece is one function,
-`crypto.pbkdf2_hmac_sha256(password: Bytes, salt: Bytes, iterations: Int, length: Int) -> Result[Bytes, Error]`.
-A loop over `crypto.hmac_sha256` would give the same bytes, but it would be
-cryptography written in this lane without a review, so it was not done.
-
-For TLS the server side exists as `TcpConnection.tls_accept`, and the HTTP client
-has certificate checks. The missing piece is
-`TcpConnection.tls_connect(server_name: Str, roots: Path = default, timeout: Duration = default)`
-on a connection whose `SSLRequest` the server has accepted. Channel binding
-(SCRAM-SHA-256-PLUS) would also need the hash of the server certificate.
+- `tests/scram_test.xsh` repeats the example of RFC 7677 byte for byte, and refuses
+  challenges with another nonce, no salt, extensions or too many rounds.
+- `tests/login_test.xsh` plays servers that skip the proof, ask twice, refuse TLS, or send
+  bytes together with the answer to `SSLRequest`. The client reads exactly one byte of that
+  answer, so injected bytes reach the handshake and make it fail (CVE-2021-23222).
+- `tests/login_check.xsh` logs in to the pinned server, with and without TLS. It checks
+  `pg_stat_ssl`, a 3 MB value, a cancel over TLS, a wrong password, a wrong server name,
+  an unknown CA and a role with 700,000 rounds. `dev/oracle xpg` builds the server with
+  OpenSSL and makes a CA and a certificate for each run.
 
 Each remaining item needs an explicit disposition before being marked
 done; none is silently claimed.
