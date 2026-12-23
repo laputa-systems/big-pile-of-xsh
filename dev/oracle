@@ -100,13 +100,52 @@ assembled() {
     cmp "$work/work.wasm" "$project/$1"
     wasm-interp "$work/work.wasm" --run-all-exports
 }
+# Runs XSH and gRPC for Go against each other as client and server, without and with TLS.
+calls() {
+    (cd "$project/dev/oracle" && go build -o "$work/peer" ./cmd/peer)
+    cd "$work"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=xgrpc-test-ca -keyout ca.key -out ca.pem 2> /dev/null
+    certificate ca leaf
+    export RPC_FILES=$work
+    for RPC_TLS in 0 1; do
+        export RPC_TLS
+        if [ "$RPC_TLS" = 1 ]; then secure="--secure --ca $work/ca.pem"; own="--secure --cert $work/leaf.pem --key $work/leaf.key"; else secure=; own=; fi
+        echo "calls with TLS $RPC_TLS"
+        ./peer serve > serve.port & server=$!
+        # The options hold no spaces of their own: $work comes from mktemp.
+        (cd "$project" && xsh fixtures/rpc_client.xsh $secure "$(first_line "$work/serve.port")")
+        kill "$server" && wait "$server" 2> /dev/null || :
+        (cd "$project" && exec xsh fixtures/rpc_server.xsh $own) > own.port & server=$!
+        listen=$(first_line "$work/own.port")
+        ./peer call "$listen"
+        (cd "$project" && xsh fixtures/rpc_client.xsh $secure "$listen")
+        kill "$server" && wait "$server" 2> /dev/null || :
+        server=
+        rm serve.port own.port
+    done
+}
+first_line() {
+    n=0
+    until [ -s "$1" ]; do
+        if [ "$n" -ge 100 ]; then echo "$1 stayed empty" >&2; return 1; fi
+        sleep 0.1
+        n=$((n+1))
+    done
+    head -n 1 "$1"
+}
+# Makes $2.pem and $2.key for localhost, signed by the CA $1.pem and $1.key.
+certificate() {
+    openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout "$2.key" -out leaf.csr 2> /dev/null
+    printf 'subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n' > leaf.ext
+    openssl x509 -req -in leaf.csr -CA "$1.pem" -CAkey "$1.key" -CAcreateserial -days 2 -extfile leaf.ext -out "$2.pem" 2> /dev/null
+}
 # Gives the PostgreSQL server in `data` a certificate for localhost and three roles that log in
 # with a password: `scram`, `sealed` over TLS only, and `slow` with more rounds than xpg does.
 login_server() {
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=xpg-test-ca -keyout ca.key -out ca.pem 2> /dev/null
-    openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout data/server.key -out server.csr 2> /dev/null
-    printf 'subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n' > server.ext
-    openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile server.ext -out data/server.crt 2> /dev/null
+    certificate ca leaf
+    cp leaf.pem data/server.crt
+    cp leaf.key data/server.key
     chmod 600 data/server.key
     echo 'ssl = on' >> data/postgresql.conf
     printf '%s all %s 127.0.0.1/32 %s\n' host xpg trust host scram scram-sha-256 host slow scram-sha-256 \
@@ -351,5 +390,6 @@ xgrpc)
     go run ./cmd/words > "$work/go-words"
     (cd "$project" && xsh fixtures/words.xsh) > "$work/xsh-words"
     cmp "$work/go-words" "$work/xsh-words"
+    calls
     ;;
 esac
