@@ -1360,7 +1360,7 @@ func inOneof(field *descriptorpb.FieldDescriptorProto) *descriptorpb.FieldDescri
 }
 
 // TestTypedRejectedSchemas compares verdicts on descriptor sets that protoc
-// would not write.
+// would not write. schema_test.go has more, with protoc's own verdict.
 func TestTypedRejectedSchemas(t *testing.T) {
 	const optional, required = descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL, descriptorpb.FieldDescriptorProto_LABEL_REQUIRED
 	type file = descriptorpb.FileDescriptorProto
@@ -1393,11 +1393,10 @@ func TestTypedRejectedSchemas(t *testing.T) {
 		{"proto3 enum from one", "proto3", &file{EnumType: enums(enumType("E", enumValue("A", 1), enumValue("B", 0)))}, false, false},
 		{"alias not allowed", "proto2", &file{EnumType: enums(enumType("E", enumValue("A", 0), enumValue("B", 0)))}, false, false},
 		{"empty oneof", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{OneofDecl: oneof})}, false, false},
-		// Not checked by xgrpc.schema, see PARITY.md.
-		{"oneof with a gap", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(inOneof(intField("a", 1, optional)), intField("b", 2, optional), inOneof(intField("c", 3, optional))), OneofDecl: oneof})}, false, true},
-		{"reserved number", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional)), ReservedRange: reserved})}, false, true},
+		{"oneof with a gap", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(inOneof(intField("a", 1, optional)), intField("b", 2, optional), inOneof(intField("c", 3, optional))), OneofDecl: oneof})}, false, false},
+		{"reserved number", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional)), ReservedRange: reserved})}, false, false},
 		{"proto3 group", "proto3", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(groupField)})}, false, false},
-		{"reserved name", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional)), ReservedName: []string{"a"}})}, false, true},
+		{"reserved name", "proto2", &file{MessageType: message(&descriptorpb.DescriptorProto{Field: fields(intField("a", 1, optional)), ReservedName: []string{"a"}})}, false, false},
 	} {
 		c.file.Name, c.file.Syntax = proto.String("f.proto"), &c.syntax
 		set := &descriptorpb.FileDescriptorSet{File: []*file{c.file}}
