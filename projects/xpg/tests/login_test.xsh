@@ -74,7 +74,7 @@ test only_scram_answers_a_request_for_a_password {
 }
 
 test there_is_no_way_back_from_tls {
-  let tls = pg.Tls(server_name: "localhost")
+  let tls = pg.Tls("localhost")
   for case in [
     {reply: b"N", reason: "does not offer TLS"},
     {reply: b"E\0\0\0\x05", reason: "did not understand"},

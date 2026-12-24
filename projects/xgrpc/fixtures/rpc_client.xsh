@@ -21,9 +21,10 @@ cli main(port: Int, ca = p"", secure = false) [fs, net, env, time, error, io] {
     assert rpc.header(reply.trailers, "x-size") == f"{size}"
   }
 
-  match rpc.call(conn, "localhost", "/echo.Echo/Unary", [b"fail"]) {
-    Err(.Refused {status, ..}) => assert status == rpc.RpcStatus(5, "no such thing: 100% gone, naïve"), status.message
-    else => fail "the call must fail"
+  if let Err(.Refused {status, ..}) = rpc.call(conn, "localhost", "/echo.Echo/Unary", [b"fail"]) {
+    assert status == rpc.RpcStatus(5, "no such thing: 100% gone, naïve"), status.message
+  } else {
+    fail "the call must fail"
   }
 
   assert rpc.call(conn, "localhost", "/echo.Echo/Nothing", [b""]) is Err(.Refused {status: {code: 12, ..}, ..})
@@ -56,7 +57,7 @@ cli main(port: Int, ca = p"", secure = false) [fs, net, env, time, error, io] {
         let next = rpc.receive(turn.state, data, 100)?
         var count = turn.turn
         for message in next.messages {
-          assert message.utf8()? == f"{id}-{count}"
+          assert message as Str == f"{id}-{count}"
           count += 1
           if count == 20 {
             conn.send(id, b"", end: true)

@@ -69,7 +69,7 @@ export pure prove(password: Str, nonce: Str, challenge: Str, user = "") -> Resul
     fail .Refused(problem.message)
   }
   let client_key = signed(salted, b"Client Key")?
-  let signature = signed(raw(client_key.sha256()), transcript)?
+  let signature = raw(client_key.sha256()) |> signed(_, transcript)?
   let server_key = signed(salted, b"Server Key")?
   Ok(Proof(message: closing + ",p=" + xor(client_key, signature).base64(), server_key:, transcript:))
 }

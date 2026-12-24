@@ -60,7 +60,7 @@ pure close_side(call: Call) -> Call {
 }
 
 ## Sends what the client takes now. Returns null once the call is over.
-proc flush(conn: Http2Connection, call: Call) [net, error] -> Result[Call?, NetError] {
+proc flush(conn: Http2Connection, call: Call) -> Result[Call?, NetError] {
   var out = call.out
   if ! out.is_empty() {
     let taken = conn.send_some(call.id, out, timeout: 0ms) ?? { |problem|
@@ -99,7 +99,7 @@ cli main(cert = p"", key = p"", secure = false) [fs, net, time, error, io] {
       }
     }
 
-    var gone: List[Int] = []
+    var gone = []
     for position in ready.http2 {
       let peer = peers[position]
       while true {
@@ -128,13 +128,12 @@ cli main(cert = p"", key = p"", secure = false) [fs, net, time, error, io] {
           }
           Ok(.Data({id, data, end})) => {
             if let Ok(open) = calls[peer.key].get(id) {
-              match rpc.receive(open.state, data, LIMIT) {
-                Ok(next) => {
-                  var current: Call = {...open, state: next.inbound}
-                  for message in next.messages { current = take(current, message) }
-                  call = if end { close_side(current) } else { current }
-                }
-                Err(_) => call = ended(open, 8, "the message is too long", [])
+              if let Ok(next) = rpc.receive(open.state, data, LIMIT) {
+                var current: Call = {...open, state: next.inbound}
+                for message in next.messages { current = take(current, message) }
+                call = if end { close_side(current) } else { current }
+              } else {
+                call = ended(open, 8, "the message is too long", [])
               }
             }
           }

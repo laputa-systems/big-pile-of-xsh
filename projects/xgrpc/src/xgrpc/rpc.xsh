@@ -187,7 +187,7 @@ export proc call(
   var headers: List[Header] = []
   var http = 0
   var state = inbound()
-  var received: List[Bytes] = []
+  var received = []
   while true {
     match conn.next_event(timeout: left(deadline)) {
       Ok(.Response({id: from, status, headers: head, end})) if from == id => {
@@ -229,7 +229,7 @@ export proc call(
   }
 }
 
-proc left(deadline: Int) [time] -> Duration {
+proc left(deadline: Int) -> Duration {
   let millis = (deadline - (time.monotonic() ?? 0)) / 1000000
   if millis > 0 { millis * 1ms } else { 0ms }
 }

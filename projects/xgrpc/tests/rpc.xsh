@@ -11,11 +11,12 @@ test messages_arrive_in_any_pieces {
   let body = bytes.concat([frame.encode_message(message, 1000)? for message in wanted])
   for size in [1, 2, 4, 5, 6, 7, 299, 306, 1000] {
     var state = rpc.inbound()
-    var got: List[Bytes] = []
-    for piece in range((body.len() + size - 1) / size) {
-      let next = rpc.receive(state, body[piece * size..(piece + 1) * size], 1000)?
-      state = next.inbound
-      got += next.messages
+    let got: List[Bytes] = collect {
+      for piece in range((body.len() + size - 1) / size) {
+        let next = rpc.receive(state, body[piece * size..(piece + 1) * size], 1000)?
+        state = next.inbound
+        yield @next.messages
+      }
     }
 
     assert got == wanted and rpc.is_whole(state), f"pieces of {size}"

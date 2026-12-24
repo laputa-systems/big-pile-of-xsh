@@ -62,7 +62,7 @@ proc main(port_text: Str, ca_text: Str) [fs, net, env, time, error, io] {
   assert told(pg.connect("127.0.0.1", port, "scram", "postgres", password: "pencils", tls:)) == "server: 28P01"
   for wrong in [
     pg.Tls(server_name: "example.com", ca_certificate: ca),
-    pg.Tls(server_name: "localhost"),
+    pg.Tls("localhost"),
     pg.Tls(server_name: "localhost", ca_certificate: ca.parent() / p"missing.pem"),
   ] {
     assert told(pg.connect("127.0.0.1", port, "scram", "postgres", password: "pencil", tls: wrong)).starts_with("tls: ")
