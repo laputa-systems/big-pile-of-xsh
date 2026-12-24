@@ -53,16 +53,10 @@ xsht test
 
 - No task/channel primitive exists at this pin. `par-map` is the only parallel
   primitive, and captured `var` writes inside callbacks are compile errors.
-  The broker therefore uses a single-threaded `accept(timeout: 0)` /
-  `recv(timeout: 0)` poll loop — a zero timeout is a non-blocking probe.
-- `recv` distinguishes no-data (`Err` Timeout) from EOF (`Ok` empty), which
-  makes the poll loop sound.
-- Owned `TcpConnection`s expose only per-handle zero-timeout probing: no
-  multi-handle readiness/select, no raw fd, and a `send` that times out tells how
-  much it sent only in its error text. The broker reads that text strictly and
-  closes the connection when it does not match. `tests/concurrency_test.xsh`
-  checks idle timeouts and EOF. See `FEEDBACK.md`
-  XNATS-7 and `PARITY.md` next gate.
+  The broker is therefore one loop: `net.wait_ready` names the connections that have
+  something to read or room to write, and calls with a zero timeout do the rest.
+- `recv` distinguishes no-data (`Err` Timeout) from EOF (`Ok` empty), and `send_some`
+  returns how many bytes were taken, so a slow peer never holds up the others.
 - Use one entry point. An explicit call to `main()` can precede its implicit invocation.
 - `process.spawn_duplex` + `read_stdout_line` is a working way to start a
   broker subprocess and learn its bound port; tests use it.
@@ -89,7 +83,7 @@ peer to read. A peer that falls too far behind is dropped, as nats-server does
 - The same raw bytes to the pinned nats-server and to xnats, compared byte for
   byte: `oracle/protocol_test.go`, with the remaining differences in
   [PARITY.md](PARITY.md#protocol-answers).
-- Native suite: 99 passed, 0 failed, including deterministic queue-group
+- Native suite: 97 passed, 0 failed, including deterministic queue-group
   round-robin, fanout to plain subscribers, multiple independent groups,
   bounded UNSUB limits with already-delivered, repeated-request and queue
   cleanup cases, UNSUB/disconnect member removal, the bounded loopback poll

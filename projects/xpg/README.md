@@ -192,11 +192,30 @@ The client sends and expects UTF-8, so do not change `client_encoding`.
 `COPY` is refused with a `Protocol` error, but the server has then already
 run a `COPY ... TO STDOUT`.
 
+## Login
+
+```xsh
+let tls = pg.Tls(server_name: "db.example.com", ca_certificate: p"ca.pem")
+let conn = pg.connect("10.0.0.5", 5432, "app", "shop", password:, tls:)?
+```
+
+- Without `ca_certificate` the roots of the system count. The certificate is always
+  checked, and there is no fallback to an unprotected connection. A cancel goes out over
+  TLS too.
+- Without `tls` nothing is protected. SCRAM still hides the password, but not the data.
+- `password` is used when the server asks for SCRAM-SHA-256. The login fails unless the
+  server proves that it knows the password too. A server that asks for nothing is
+  accepted, as in libpq.
+- A server may ask for 600,000 PBKDF2 rounds at most (PostgreSQL's default is 4,096).
+- A password outside printable ASCII is refused, because it would need SASLprep.
+- Errors hold neither the password nor a key.
+
 ## What works (L1 plus bounded extended slice)
 
 - Startup handshake with `user`/`database`, protocol 3.0.
-- `AuthenticationOk` only. Cleartext / MD5 / SASL (SCRAM) /
-  GSS / SSPI requests fail with `PgError.Auth`.
+- Login without a password or with SCRAM-SHA-256, see [Login](#login).
+  Cleartext, MD5, GSS and SSPI requests fail with `PgError.Auth`.
+- TLS, with the server's certificate checked.
 - Simple `Query` with `RowDescription`, `DataRow`,
   `CommandComplete`, `EmptyQueryResponse`, `ReadyForQuery`.
 - Text-format values only: int (`text_to_int`), bool
@@ -215,8 +234,8 @@ run a `COPY ... TO STDOUT`.
 
 COPY (refused, and the connection stays usable), codecs for interval, time,
 ranges, enums, composite types and arrays of several dimensions, transactions beyond observing
-`ReadyForQuery` status, TLS, SCRAM/cleartext/MD5 authentication,
-connection pooling. See `PARITY.md` for the frozen
+`ReadyForQuery` status, cleartext and MD5 authentication, channel binding,
+client certificates, connection pooling. See `PARITY.md` for the frozen
 denominator and `FEEDBACK.md` for XSH deficiencies found while
 building the slice.
 

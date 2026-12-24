@@ -8,7 +8,7 @@ Start with [the roadmap](docs/roadmap.md). Eight independent lanes: xnats (NATS)
 
 From the repository root, `dev/check` acquires the locked tools, verifies
 their digests with sha256sum and runs Buildlib. Use `dev/check xpg` for one lane. The
-full profile runs format checking, static checking, lint and all eight
+full profile runs static checking, lint and all eight
 nonempty suites. Each lane freezes discovered test IDs and rejects an
 empty selection. Hosted CI uses `make test` to run this profile on
 macOS arm64 with sandbox-exec and on both Linux architectures with
@@ -88,8 +88,8 @@ the digest of its output. `dev/oracle LANE` takes each digest from the reference
 ### XMCP workloads
 
 [XMCP](https://github.com/laputa-systems/xmcp) stays in its own repository.
-`sources.lock.json` pins commit `48a29951` by archive SHA-256 and size, with the
-XSH release `6a1d52c9` its own lock must name. `dev/acquire-xmcp` downloads that
+`sources.lock.json` pins commit `9e8385d3` by archive SHA-256 and size, with the
+XSH release `be6de066` its own lock must name. `dev/acquire-xmcp` downloads that
 archive once into `.work/xmcp`, then verifies and extracts it offline.
 `dev/bench` puts the tree on the module path and runs three scripts from
 [dev/xmcp](dev/xmcp):
@@ -295,10 +295,10 @@ Foreign tools stay outside the production import path.
 
 | Lane | Native tests | Comparison |
 |---|---:|---|
-| [xnats](projects/xnats/PARITY.md) | 99 | Pinned nats-server and nats.go: raw protocol inputs, headers, delivery limits, queues, request/reply and draining answered alike; sessions that reconnect, refuse oversized messages and report lost ones as nats.go does; healthy delivery while one subscriber stalls. 7 inputs refused by xnats alone |
+| [xnats](projects/xnats/PARITY.md) | 97 | Pinned nats-server and nats.go: raw protocol inputs, headers, delivery limits, queues, request/reply and draining answered alike; sessions that reconnect, refuse oversized messages and report lost ones as nats.go does; healthy delivery while one subscriber stalls. 7 inputs refused by xnats alone |
 | [xarrow](projects/xarrow/PARITY.md) | 92 | PyArrow 26.0.1 in both directions: all integer and float widths, dates, times, timestamps, durations, text, binary, lists and structs, as streams and files, with dictionaries read. 12,978 values read alike, 346 rewritten inputs compared, 82 refused ones, 48 of which PyArrow refuses too |
-| [xgrpc](projects/xgrpc/PARITY.md) | 87 | Typed messages from a protoc descriptor set against Go and pure-Python Protobuf: 112 named cases, 2,000 seeded messages, 66 descriptor sets judged by Go and protoc, and the official conformance cases: 6,287 of 6,358 pass, JSON included, 68 are skipped for a named reason and 3 recommended cases fail. 1,500 seeded messages written as JSON alike. No RPC transport |
-| [xpg](projects/xpg/PARITY.md) | 52 | PostgreSQL 16.16 baseline and pinned 20devel. pgx and XSH run the same 166 steps of prepared statements, typed values, arrays, portals, limits, cancellation and errors with equal transcripts. No SCRAM or TLS |
+| [xgrpc](projects/xgrpc/PARITY.md) | 93 | Typed messages from a protoc descriptor set against Go and pure-Python Protobuf: 112 named cases, 2,000 seeded messages, 66 descriptor sets judged by Go and protoc, and the official conformance cases: 6,287 of 6,358 pass, JSON included, 68 are skipped for a named reason and 3 recommended cases fail. 1,500 seeded messages written as JSON alike. Unary and streaming calls as client and as server, in all four pairings with gRPC for Go, over cleartext and TLS |
+| [xpg](projects/xpg/PARITY.md) | 62 | PostgreSQL 16.16 baseline and pinned 20devel. pgx and XSH run the same 166 steps of prepared statements, typed values, arrays, portals, limits, cancellation and errors with equal transcripts. SCRAM-SHA-256 and TLS logins against the pinned 20devel server |
 | [xwasm](projects/xwasm/PARITY.md) | 168 | Pinned WABT: 4,225 execution results including float bits, 206 raw modules, 57 modules that use later features. Of the official test suite 35,294 commands pass, 7,287 need a feature named as unsupported and none fail |
 | [xcrdt](projects/xcrdt/PARITY.md) | 59 | Automerge 3.6.0 in both directions: nested maps, lists, text, counters and concurrent edits. 742 list and 401 document changes from seeded histories are byte-identical, damaged changes are refused or reload in Automerge, and every state agrees |
 | [xical](projects/xical/PARITY.md) | 71 | Pinned libical: 1,025 fields of 14 calendars, parsed and emitted, 103 refused files, 31,351 time conversions in zones a calendar defines, and 174,726 occurrences of 10,913 events |

@@ -174,11 +174,13 @@ type SubResult = {client: Client, sid: Int}
 ## Sends SUB, for one member of a queue group when `queue` is given.
 export proc subscribe(client: Client, subject: Str, queue: Str?) [net, error] -> SubResult {
   let sid = client.next_sid
-  let line = if queue == null {
-    bytes.from_text(f"SUB {subject} {sid}\r\n")
-  } else {
-    bytes.from_text(f"SUB {subject} {queue} {sid}\r\n")
-  }
+  let line = bytes.from_text(
+    if queue == null {
+      f"SUB {subject} {sid}\r\n"
+    } else {
+      f"SUB {subject} {queue} {sid}\r\n"
+    },
+  )
   let _ = client.conn.send(line, timeout: 5 * 1s)?
   {client: {...client, next_sid: sid + 1}, sid: sid}
 }
@@ -214,9 +216,12 @@ export proc next_msg(client: Client) [net, time, error] -> Result[NextMsg, Error
 ## the server says that nobody listens there.
 export proc request(client: Client, subject: Str, payload: Bytes) [net, time, error] -> Result[NextMsg, Error] {
   let inbox = f"_INBOX.{client.inbox_n}"
-  let sub = subscribe(client, inbox, null)
-  let pub = publish(sub.client, subject, inbox, payload)?
-  let got = next_msg(pub)?
+  let sid = client.next_sid
+  fail "maximum payload exceeded" when payload.len() > client.max_payload
+  # Both lines go out in one write, so the server answers a single packet.
+  let lines = [bytes.from_text(f"SUB {inbox} {sid}\r\n"), frame.encode_pub(subject, inbox, payload)]
+  let _ = client.conn.send(bytes.concat(lines), timeout: 5 * 1s)?
+  let got = next_msg({...client, next_sid: sid + 1})?
   fail "no responders available for request" when frame.no_responders(got.frame.header, got.frame.payload)
   Ok({client: {...got.client, inbox_n: client.inbox_n + 1}, frame: got.frame})
 }

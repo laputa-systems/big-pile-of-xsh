@@ -101,7 +101,12 @@ print ${main()?}
   Callers must null-guard first (`if line != null { ... }`). Minor friction
   in the duplex READY-line parsing; worked around with explicit guards.
 
-## XNATS-7 — Owned sockets lack multi-handle readiness and resumable writes (feature/perf, high)
+## XNATS-7 — Owned sockets lack multi-handle readiness and resumable writes (feature/perf, resolved)
+
+**Resolved** by [XSH #1353](https://github.com/laputa-systems/xsh/pull/1353):
+`net.wait_ready` waits on listeners and connections at once, and
+`TcpConnection.send_some` returns the count of bytes taken. The broker uses both, see
+[Waiting](PARITY.md#waiting). The entries below are the record of how it stood.
 
 **Update on `fefd5975`:** the broker no longer waits for a stalled peer, see
 [Slow consumers](PARITY.md#slow-consumers). The missing primitive is now narrow.

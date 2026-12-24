@@ -2,4 +2,14 @@ module xgrpc.local/oracle
 
 go 1.27.5
 
-require google.golang.org/protobuf v1.36.12
+require (
+	google.golang.org/grpc v1.87.0-dev.0.20261217174503-80aaccd1c867
+	google.golang.org/protobuf v1.36.12
+)
+
+require (
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261123191846-1e707ab9fbc2 // indirect
+)

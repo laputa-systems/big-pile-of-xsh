@@ -100,6 +100,60 @@ assembled() {
     cmp "$work/work.wasm" "$project/$1"
     wasm-interp "$work/work.wasm" --run-all-exports
 }
+# Runs XSH and gRPC for Go against each other as client and server, without and with TLS.
+calls() {
+    (cd "$project/dev/oracle" && go build -o "$work/peer" ./cmd/peer)
+    cd "$work"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=xgrpc-test-ca -keyout ca.key -out ca.pem 2> /dev/null
+    certificate ca leaf
+    export RPC_FILES=$work
+    for RPC_TLS in 0 1; do
+        export RPC_TLS
+        if [ "$RPC_TLS" = 1 ]; then secure="--secure --ca $work/ca.pem"; own="--secure --cert $work/leaf.pem --key $work/leaf.key"; else secure=; own=; fi
+        echo "calls with TLS $RPC_TLS"
+        ./peer serve > serve.port & server=$!
+        # The options hold no spaces of their own: $work comes from mktemp.
+        (cd "$project" && xsh fixtures/rpc_client.xsh $secure "$(first_line "$work/serve.port")")
+        kill "$server" && wait "$server" 2> /dev/null || :
+        (cd "$project" && exec xsh fixtures/rpc_server.xsh $own) > own.port & server=$!
+        listen=$(first_line "$work/own.port")
+        ./peer call "$listen"
+        (cd "$project" && xsh fixtures/rpc_client.xsh $secure "$listen")
+        kill "$server" && wait "$server" 2> /dev/null || :
+        server=
+        rm serve.port own.port
+    done
+}
+first_line() {
+    n=0
+    until [ -s "$1" ]; do
+        if [ "$n" -ge 100 ]; then echo "$1 stayed empty" >&2; return 1; fi
+        sleep 0.1
+        n=$((n+1))
+    done
+    head -n 1 "$1"
+}
+# Makes $2.pem and $2.key for localhost, signed by the CA $1.pem and $1.key.
+certificate() {
+    openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout "$2.key" -out leaf.csr 2> /dev/null
+    printf 'subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n' > leaf.ext
+    openssl x509 -req -in leaf.csr -CA "$1.pem" -CAkey "$1.key" -CAcreateserial -days 2 -extfile leaf.ext -out "$2.pem" 2> /dev/null
+}
+# Gives the PostgreSQL server in `data` a certificate for localhost and three roles that log in
+# with a password: `scram`, `sealed` over TLS only, and `slow` with more rounds than xpg does.
+login_server() {
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=xpg-test-ca -keyout ca.key -out ca.pem 2> /dev/null
+    certificate ca leaf
+    cp leaf.pem data/server.crt
+    cp leaf.key data/server.key
+    chmod 600 data/server.key
+    echo 'ssl = on' >> data/postgresql.conf
+    printf '%s all %s 127.0.0.1/32 %s\n' host xpg trust host scram scram-sha-256 host slow scram-sha-256 \
+        hostssl sealed scram-sha-256 > data/pg_hba.conf
+    printf '%s\n' "CREATE ROLE scram LOGIN PASSWORD 'pencil';" "CREATE ROLE sealed LOGIN PASSWORD 'pencil';" \
+        "SET scram_iterations = 700000;" "CREATE ROLE slow LOGIN PASSWORD 'pencil';" > roles.sql
+    pg/bin/postgres --single -D data postgres < roles.sql > roles.log 2>&1
+}
 port() { xsh "$root/dev/port.xsh"; }
 cd "$work"
 case "$lane" in
@@ -252,8 +306,7 @@ xgeo)
     count=$(wc -l < res-cells)
     echo "$count cells to check centers for"
     case "$target" in
-        aarch64-unknown-linux-gnu) test "$count" -eq 39413 ;;
-        aarch64-apple-darwin) test "$count" -gt 39400 ;;
+        aarch64-unknown-linux-gnu | aarch64-apple-darwin) test "$count" -eq 39413 ;;
         *) test "$count" -eq 39409 ;;
     esac
     (cd "$project" && xsh reference/resolutions.xsh centers "$work/res-cells") > res-centers
@@ -317,13 +370,22 @@ xwasm)
     ;;
 xpg)
     source_tree "$source_sha"
-    (cd source && ./configure --prefix="$work/pg" --without-icu --without-readline --without-zlib && make -j2 && make install)
+    set --
+    if [ "$target" = aarch64-apple-darwin ]; then
+        # macOS has no OpenSSL headers, and its own openssl is LibreSSL.
+        ssl=$(brew --prefix openssl@3)
+        PATH=$ssl/bin:$PATH
+        set -- --with-includes="$ssl/include" --with-libraries="$ssl/lib"
+    fi
+    (cd source && ./configure --prefix="$work/pg" --without-icu --without-readline --without-zlib --with-ssl=openssl "$@" && make -j2 && make install)
     (cd "$project/reference" && go test -c -o "$work/pgxoracle")
     pg/bin/initdb -D data -A trust -U xpg --no-locale --encoding=UTF8
+    login_server
     listen=$(port)
     pg/bin/pg_ctl -D data -l server.log -o "-c unix_socket_directories='' -h 127.0.0.1 -p $listen" -w start
     env -i HOME="$work" XPG_TEST_PORT="$listen" ./pgxoracle -test.v
     (cd "$project" && xsh tests/postgres_check.xsh "$listen")
+    (cd "$project" && xsh tests/login_check.xsh "$listen" "$work/ca.pem")
     ;;
 xgrpc)
     source_tree "$source_sha"
@@ -343,5 +405,6 @@ xgrpc)
     go run ./cmd/words > "$work/go-words"
     (cd "$project" && xsh fixtures/words.xsh) > "$work/xsh-words"
     cmp "$work/go-words" "$work/xsh-words"
+    calls
     ;;
 esac

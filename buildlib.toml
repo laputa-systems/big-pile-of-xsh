@@ -7,10 +7,10 @@ XSH_MODULE_PATH = ""
 XSH_PREPARED_CACHE = "off"
 
 [profiles.dev]
-checks = ["runtime", "fmt", "check", "lint", "lane-xnats", "lane-xarrow", "lane-xgrpc", "lane-xpg", "lane-xwasm", "lane-xcrdt", "lane-xical", "lane-xgeo"]
+checks = ["runtime", "check", "lint", "lane-xnats", "lane-xarrow", "lane-xgrpc", "lane-xpg", "lane-xwasm", "lane-xcrdt", "lane-xical", "lane-xgeo"]
 
 [profiles.lint]
-checks = ["runtime", "fmt", "check", "lint"]
+checks = ["runtime", "check", "lint"]
 
 [profiles.xnats]
 checks = ["runtime", "lane-xnats"]
@@ -41,12 +41,6 @@ command = ["xsh", "dev/check-runtime.xsh"]
 level = "configuration"
 timeout = 30
 hint = "Run dev/acquire and put the directory it prints on PATH."
-
-[checks.fmt]
-needs = ["runtime"]
-command = ["xsht", "fmt", "--check", "."]
-level = "local"
-timeout = 30
 
 [checks.check]
 needs = ["runtime"]

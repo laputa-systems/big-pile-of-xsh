@@ -9,9 +9,6 @@
 
 use options
 
-## Idle sleep between poll rounds when nothing changed.
-export const POLL_IDLE_MS = 2
-
 ## One live connection: owned socket, the start of a frame that is not complete
 ## yet, whether it has sent CONNECT, and what that asked for. `info` is the
 ## second INFO, which follows the first PONG after CONNECT, or empty after that.

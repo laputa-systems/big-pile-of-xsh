@@ -240,16 +240,9 @@ a second between the first and the last quarter, while the queue grew past
 10 MiB. Without one it was 3,787 and 3,765. nats-server handled 268,000 to
 520,000.
 
-The dependency: `TcpConnection.send` reports how much of a timed-out send went
-out only in the text of its error, `send: sent N of M bytes`, which no document
-promises. `outbox.sent_prefix` accepts that exact wording and the exact length.
-For anything else the broker closes the connection, so a release that changes
-the text would make xnats drop peers early, not send wrong bytes.
-`outbox_test::a_timed_out_send_reports_exactly_what_the_peer_gets` would fail
-on such a release. `integration_test::a_send_count_that_cannot_be_read_closes_the_peer`
-runs a broker that looks for other words: it closes the stalled peer after an
-exact prefix and serves the rest. A broker changed to go on instead fails it.
-See XNATS-7 in `FEEDBACK.md`.
+`TcpConnection.send_some` returns how much was taken, and
+`outbox_test::send_some_counts_exactly_what_the_peer_gets` compares that with what
+arrives.
 
 Not covered: TLS connections, more than one stalled peer at a time, and
 fairness among many busy publishers.
@@ -298,40 +291,24 @@ What limits it now:
   byte in a loop, with the arithmetic for a digit, about 11,000. `xsht profile` spreads the time in the same way:
   `deliver`, `read_frames` and `handle_client_frame`, which mostly rebuild
   records, take as much as parsing.
-- **Latency is the 2 ms sleep.** Without readiness the broker cannot know when
-  bytes arrive. See XNATS-7 for what that costs with idle connections.
 
-## Next gate (L2) — readiness
+## Waiting
 
-The broker still probes each connection in turn and sleeps two milliseconds
-when a round did nothing. The survey below was made before the queues existed.
+The broker waits in `net.wait_ready` for a new connection, input from any peer, or room
+for a peer with bytes in its queue. Until 2026-12-23 it asked each connection in turn and
+slept 2 ms when none had anything. `go test -run '^$' -bench Idle -benchtime=1x` in
+`oracle`, one run each on a shared 4-core x86_64 VM, all connections idle for a second,
+then one of them sends PING 200 times:
 
-The latest local XSH source at `origin/master` `23549eaf` has the same
-concurrency and socket API surface as the admitted `7c95adff` pair. Existing
-usable pieces are narrow:
+| Connections | nats-server CPU ms/s | before | now | nats-server p50 | before | now |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2.1 | 61 | 2.9 | 119 us | 2,606 us | 328 us |
+| 16 | 1.1 | 120 | 3.6 | 101 us | 466 us | 354 us |
+| 64 | 1.5 | 257 | 5.9 | 110 us | 1,030 us | 433 us |
+| 256 | 1.6 | 531 | 14 | 95 us | 3,987 us | 1,319 us |
 
-- Nonblocking socket internals plus evaluator-owned deadlines, signals and
-  `within` cancellation; zero-timeout `accept`/`recv` are per-handle probes, not
-  multi-handle readiness.
-- `TcpListener.accept` shared by `par-map` workers, with each accepted
-  `TcpConnection` owned by one worker; this helps accept fan-in only.
-- Owner-pushed `List.to_queue`/`Stream.push` work lists with bounded worker
-  count, completion-ordered body delivery and cancellation cleanup; the queue
-  is unbounded and workers cannot push, so it is not a channel or event loop.
-- `unix.poll_fd`/`unix.poll_fds` provide raw-fd readiness up to 64 descriptors
-  but are OS-specific, require an int fd that `TcpConnection` does not expose,
-  and are not a lane dependency.
-- The HTTP `net` runtime's evaluator-owned async driver, bounded active/pending
-  slots, `NetJob` wait/cancel and `receive_any` are prior art, but HTTP-only and
-  do not execute XSH code.
-
-The next gate needs a minimal generic producer contract before any lane
-workaround: readiness over owned portable handles (no raw fds), move-only
-ownership that never crosses workers, cooperative cancellation/deadlines that
-reach paused waits, a documented count of the bytes a timed-out send
-wrote, and distinct failure paths with deterministic close/drop cleanup. The full contract
-is in `FEEDBACK.md` under XNATS-7; no speculative API or production
-architecture change is made in this slice.
+A burst takes 2 to 28% less processor time a message than before, in four alternating
+pairs on one XSH build.
 
 `tests/concurrency_test.xsh` checks idle zero-timeout accept and receive,
 then polls for data and EOF with a two-second deadline per event. It tests shared-listener
@@ -351,9 +328,6 @@ Each fresh broker sees one idle second or a burst of 256 or 2,048
 process including startup. Throughput covers the burst through receipt.
 Client allocations do not measure interpreter allocations.
 
-The broker now sleeps for the existing two milliseconds only after
-an entire round without an accepted connection or received data. This
-trades up to one poll interval of extra wakeup latency for lower idle CPU.
 The loop owns its sockets directly. It does not dispatch queue work
 through par-map or serialize replies on a shared descriptor.
 
