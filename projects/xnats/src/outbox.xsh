@@ -111,19 +111,3 @@ export pure over(box: Outbox, limits: Limits) -> Bool {
 export pure stalled(box: Outbox, limits: Limits, now: Int) -> Bool {
   box.bytes > 0 and now - box.progress_at >= limits.stall_ns
 }
-
-## Bytes accepted by a `send` of `length` bytes that ran out of time, read from
-## its message, or null when the message does not say so exactly.
-#
-# `NetError.Timeout` has no field for this and the wording is not documented,
-# so every part of it is checked. On null the caller must close the
-# connection: an unknown prefix can be neither resent nor skipped.
-export pure sent_prefix(message: Str, length: Int) -> Int? {
-  let words = message.split(" ")
-  return null when words.len() != 6
-  return null when words[0] != "send:" or words[1] != "sent" or words[3] != "of" or words[5] != "bytes"
-  let sent = words[2].parse_int_decimal() ?? -1
-  let total = words[4].parse_int_decimal() ?? -1
-  return null when total != length or sent < 0 or sent >= length
-  sent
-}

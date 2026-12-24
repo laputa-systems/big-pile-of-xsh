@@ -13,14 +13,17 @@
 ##! that receives a connection closes it, and a second `close`
 ##! reports `Closed` rather than silently succeeding.
 ##!
-##! Authentication: only `AuthenticationOk` (no password) is
-##! accepted in L1. Cleartext, MD5, SASL/SCRAM, GSS and SSPI
-##! requests fail with `PgError.Auth` and close the connection.
-##! TLS is not negotiated in L1: the client sends no SSLRequest,
-##! so a server that requires TLS refuses the connection.
+##! Authentication: no password, or SCRAM-SHA-256 without channel
+##! binding (`src/scram.xsh`). Cleartext, MD5, GSS and SSPI requests
+##! fail with `PgError.Auth` and close the connection.
+##! With `tls` the connection starts with an SSLRequest, and the
+##! certificate has to match the server name. There is no fallback to
+##! an unprotected connection.
 ##!
 ##! Effects are declared per-procedure. `pure` helpers build and
 ##! parse frames without I/O; `proc` helpers do socket I/O.
+
+use src.scram
 
 ## PostgreSQL client errors.
 export error PgError =
@@ -28,6 +31,7 @@ export error PgError =
   Server(severity: Str, code: Str, message: Str, detail: Str?, hint: Str?, position: Int?, schema: Str?, table: Str?, column: Str?, data_type: Str?, constraint: Str?) |
   Io(message: Str) |
   Auth(message: Str) |
+  Tls(message: Str) |
   Closed(message: Str)
 
 ## Column (public).
@@ -50,6 +54,10 @@ export type QueryResult = {command_tag: Str, columns: List[Column], rows: List[R
 ## State reported by the most recent successful ReadyForQuery exchange.
 export enum TransactionStatus { Idle, InTransaction, FailedTransaction }
 
+## How to protect a connection. The certificate has to be valid for `server_name` under
+## the roots of the system, or only under those in the PEM file `ca_certificate`.
+export type Tls = {server_name: Str, ca_certificate: Path? = null}
+
 ## PgConn (public).
 export type PgConn = {
   sock: TcpConnection,
@@ -61,6 +69,7 @@ export type PgConn = {
   backend_pid: Int,
   backend_key: Int,
   closed: Bool,
+  tls: Tls? = null,
 }
 
 ## CstrResult (public).
@@ -105,8 +114,15 @@ export const MAX_REPLY = 67108864
 
 const MESSAGE_COST = 256
 
-# Code of a CancelRequest, sent in place of a protocol version.
+# Codes sent in place of a protocol version.
 const CANCEL_CODE = 80877102
+
+const TLS_CODE = 80877103
+
+# Bound on each step that starts TLS.
+const TLS_TIMEOUT = 10s
+
+const MECHANISM = "SCRAM-SHA-256"
 
 ## The int4 Oid for `int4`.
 export const OID_INT4 = 23
@@ -538,23 +554,23 @@ export pure parse_authentication(body: Bytes) -> Result[Str, PgError] {
   return Ok("ok") when code == 0
 
   if code == 3 {
-    fail .Auth("server requested cleartext password; L1 supports no-password connections only")
+    fail .Auth("server requested cleartext password, which this client never sends")
   }
 
   if code == 5 {
-    fail .Auth("server requested MD5 password; L1 supports no-password connections only")
+    fail .Auth("server requested MD5 password, which this client never sends")
   }
 
   if code == 10 {
-    fail .Auth("server requested SASL/SCRAM; L1 does not implement SCRAM")
+    fail .Auth("server requested a SASL login outside the startup")
   }
 
   if code == 11 {
-    fail .Auth("server requested SASL continue; L1 does not implement SCRAM")
+    fail .Auth("server continued a SASL login that is not under way")
   }
 
   if code == 12 {
-    fail .Auth("server requested SASL final; L1 does not implement SCRAM")
+    fail .Auth("server ended a SASL login that is not under way")
   }
 
   Err(.Auth(f"unsupported authentication request code {code}"))
@@ -789,7 +805,17 @@ pure copy_refusal(extended: Bool) -> Result[Bytes, PgError] {
 }
 
 ## Open a connection with the client encoding UTF8. An error closes it.
-export proc connect(host: Str, port: Int, user: Str, database: Str) -> Result[PgConn, PgError] {
+## `password` is used only when the server asks for SCRAM-SHA-256. With `tls` nothing but
+## the request for TLS goes out before the certificate is checked; `Tls` says why that
+## failed.
+export proc connect(
+  host: Str,
+  port: Int,
+  user: Str,
+  database: Str,
+  password: Str? = null,
+  tls: Tls? = null,
+) -> Result[PgConn, PgError] {
   let connect_result = net.connect(host, port)
   let sock = connect_result ?? {
     return Err(PgError.Io(f"connect to {host}:{port} failed: {.message}"))
@@ -804,20 +830,94 @@ export proc connect(host: Str, port: Int, user: Str, database: Str) -> Result[Pg
     backend_pid: 0,
     backend_key: 0,
     closed: false,
+    tls:,
   )
-  start(conn) ?? { |lost|
+  start(conn, password) ?? { |lost|
     let _ = sock.close()
     return Err(lost)
   }
 }
 
-proc start(opened: PgConn) -> Result[PgConn, PgError] {
+# Asks for TLS and starts it. Exactly one byte is read before the handshake. More of them
+# were sent without protection, so they reach the handshake and make it fail.
+proc secure(sock: TcpConnection, tls: Tls) -> Result[Unit, PgError] {
+  sock.send(bytes.concat([i32_bytes(8)?, i32_bytes(TLS_CODE)?]), timeout: TLS_TIMEOUT) ?? {
+    return Err(PgError.Io(f"send failed: {.message}"))
+  }
+  let answer = sock.recv(1, timeout: TLS_TIMEOUT) ?? { return Err(PgError.Io(f"recv failed: {.message}")) }
+  match answer {
+    b"S" => {}
+    b"N" => fail .Tls("the server does not offer TLS")
+    b"" => fail .Io("connection closed while asking for TLS")
+    else => fail .Tls("the server did not understand the request for TLS")
+  }
+
+  let done = if let roots = tls.ca_certificate {
+    sock.tls_connect(tls.server_name, ca_certificate: roots, timeout: TLS_TIMEOUT)
+  } else {
+    sock.tls_connect(tls.server_name, timeout: TLS_TIMEOUT)
+  }
+  done ?? { return Err(PgError.Tls(f"TLS with {tls.server_name} failed: {.message}")) }
+}
+
+# Where a SCRAM login stands. `proof` is there once the client has answered the challenge,
+# and `proved` is true once the server has shown that it knows the password too.
+type Login = {nonce: Str, proof: scram.Proof?, proved: Bool}
+
+proc begin_login(conn: PgConn, body: Bytes, password: Str?) -> Result[Login, PgError] {
+  fail .Auth("the server asks for a password, and none was given") when password == null
+
+  let offered = utf8_of(body[4..])?.split("\0")
+  fail .Auth(f"the server offers no {MECHANISM} login") unless MECHANISM in offered
+  let fresh = random.secure_bytes(18) ?? { return Err(PgError.Auth(f"no random bytes: {.message}")) }
+  let login = Login(nonce: fresh.base64(), proof: null, proved: false)
+  let first = bytes.from_text(scram.first_message(login.nonce))
+  let parts = [text_bytes(MECHANISM)?, zero_byte()?, i32_bytes(first.len())?, first]
+  send_all(conn, framed_message("p", bytes.concat(parts))?)
+  login
+}
+
+proc start(opened: PgConn, password: Str?) -> Result[PgConn, PgError] {
+  if let tls = opened.tls { secure(opened.sock, tls) }
+
   var conn = opened
+  var login: Login? = null
+  var admitted = false
   send_all(conn, startup_message(conn.user, conn.database, settings: ["client_encoding", "UTF8"])?)
   loop {
     let msg = read_message(conn)?
     match msg.kind {
-      "R" => let _ = parse_authentication(msg.body)?
+      "R" => {
+        let code = be32_signed_at(msg.body, 0)?
+        fail .Auth(f"unexpected authentication request code {code} after the login") when admitted
+
+        if let going = login {
+          if code == 11 and going.proof == null {
+            let proof = scram.prove(password ?? "", going.nonce, utf8_of(msg.body[4..])?) ?? {
+              return Err(PgError.Auth(.message))
+            }
+            send_all(conn, framed_message("p", bytes.from_text(proof.message))?)
+            login = Login(nonce: going.nonce, proof:, proved: false)
+            continue
+          }
+
+          if let proof = going.proof {
+            if code == 12 and ! going.proved {
+              scram.check(utf8_of(msg.body[4..])?, proof) ?? { return Err(PgError.Auth(.message)) }
+              login = Login(nonce: going.nonce, proof:, proved: true)
+              continue
+            }
+          }
+
+          fail .Auth("the server left the login before it proved that it knows the password") unless going.proved
+        } else if code == 10 {
+          login = begin_login(conn, msg.body, password)?
+          continue
+        }
+
+        let _ = parse_authentication(msg.body)?
+        admitted = true
+      }
       "S" => let _ = parse_parameter_status(msg.body)?
       "K" => {
         let key = parse_backend_key_data(msg.body)?
@@ -825,6 +925,8 @@ proc start(opened: PgConn) -> Result[PgConn, PgError] {
         conn.backend_key = key.key
       }
       "Z" => {
+        fail .Auth("the server went on without a login") unless admitted
+
         conn.transaction_status = status_char(msg.body)?
         return Ok(conn)
       }
@@ -963,11 +1065,12 @@ export proc query_params(
 
 ## What `cancel` needs to know. The key is a secret: whoever has it can stop
 ## the requests of its connection.
-export type CancelKey = {host: Str, port: Int, pid: Int, key: Int}
+## With `tls` it goes out over TLS, like the connection it belongs to.
+export type CancelKey = {host: Str, port: Int, pid: Int, key: Int, tls: Tls? = null}
 
 ## The key for `cancel`. It holds no socket, so another worker or process can use it.
 export pure cancel_key(conn: PgConn) -> CancelKey {
-  CancelKey(host: conn.host, port: conn.port, pid: conn.backend_pid, key: conn.backend_key)
+  CancelKey(host: conn.host, port: conn.port, pid: conn.backend_pid, key: conn.backend_key, tls: conn.tls)
 }
 
 ## Ask the server, over a second connection, to stop the request that runs on
@@ -981,13 +1084,16 @@ export proc cancel(target: CancelKey, timeout = 10s) -> Result[Unit, PgError] {
   let sock = net.connect(target.host, target.port, timeout:) ?? {
     return Err(PgError.Io(f"connect to {target.host}:{target.port} failed: {.message}"))
   }
-  let answer = deliver_cancel(sock, cancel_message(target.pid, target.key)?, timeout)
+  let answer = deliver_cancel(sock, target, timeout)
   let _ = sock.close()
   answer
 }
 
 # The server closes the connection, without a reply, after it has acted.
-proc deliver_cancel(sock: TcpConnection, message: Bytes, timeout: Duration) -> Result[Unit, PgError] {
+proc deliver_cancel(sock: TcpConnection, target: CancelKey, timeout: Duration) -> Result[Unit, PgError] {
+  if let tls = target.tls { secure(sock, tls) }
+
+  let message = cancel_message(target.pid, target.key)?
   let _ = sock.send(message, timeout:) ?? { return Err(PgError.Io(f"send failed: {.message}")) }
   let reply = sock.recv(1, timeout:) ?? { return Err(PgError.Io(f"recv failed: {.message}")) }
   fail .Protocol("unexpected reply to a cancel request") unless reply.is_empty()

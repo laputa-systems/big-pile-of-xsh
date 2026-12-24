@@ -34,23 +34,15 @@ feedback index before filing.
 - **Repro:** `print ${1 << 4}` → parse error.
 - **Severity:** low for this lane; medium for bit-level codecs.
 
-## 3. No PBKDF2, SCRAM, or TLS-client primitive (missing-primitive)
+## 3. No PBKDF2 and no TLS client (missing-primitive, resolved)
 
-- **Expected:** SCRAM-SHA-256 needs PBKDF2-HMAC-SHA256 over a
-  password; TLS needs a client handshake on `TcpConnection`.
-- **Observed:** `xsht api` has no pbkdf or scram item (checked again on
-  `fefd5975`, 2026-12-22); `crypto`
-  exposes only HMAC-SHA256 (one-shot) and Ed25519 verify.
-  `TcpConnection` has `tls_accept` (server side) but no
-  `tls_connect` / client handshake. `net` is HTTP-only.
-- **Impact:** SCRAM and TLS are hard-blocked in L1; the client
-  refuses all auth requests with `PgError.Auth` and sends no
-  `SSLRequest`. This is a documented boundary, not a workaround.
-- **Smallest missing pieces (2026-12-22):** one PBKDF2 function and one client
-  handshake. `crypto.hmac_sha256_verify` and `random.secure_bytes` cover the rest.
-  See "What SCRAM and TLS need" in PARITY.md.
-- **Severity:** high for PostgreSQL parity (SCRAM is the
-  default password method in modern servers).
+XSH had neither PBKDF2 nor a client handshake on a `TcpConnection`, so the client refused
+every request for a password and sent no `SSLRequest`.
+[XSH #1353](https://github.com/laputa-systems/xsh/pull/1353) adds
+`crypto.pbkdf2_hmac_sha256` and `TcpConnection.tls_connect`, and both logins use them.
+
+Left: a `Digest` gives its bytes only as text, so `src/scram.xsh` reads them back with
+`digest.base64().base64_decode()`. Expected: a method that returns the bytes. Low.
 
 ## 4. `Bytes` indexing is not allowed; `byte_at` returns `Int?` (ergonomics)
 

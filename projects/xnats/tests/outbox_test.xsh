@@ -71,44 +71,19 @@ test only_a_peer_that_takes_nothing_stalls {
   assert ! outbox.stalled(outbox.advance(box, 6, 59), LIMITS, 1000)
 }
 
-test sent_prefix_accepts_one_exact_wording {
-  assert outbox.sent_prefix("send: sent 0 of 10 bytes", 10) == 0
-  assert outbox.sent_prefix("send: sent 9 of 10 bytes", 10) == 9
-  for message in [
-    "send: sent 10 of 10 bytes",
-    "send: sent 3 of 11 bytes",
-    "send: sent -1 of 10 bytes",
-    "send: sent some of 10 bytes",
-    "send: wrote 3 of 10 bytes",
-    "send: sent 3 of 10 bytes early",
-    "timed out",
-    "",
-  ] {
-    assert outbox.sent_prefix(message, 10) == null, message
-  }
-}
-
-# The runtime reports a partial send only in the text of its error. This fails
-# if a release changes that text or counts wrongly.
-test a_timed_out_send_reports_exactly_what_the_peer_gets {
+# The outbox trusts these counts, so a wrong one would send bytes twice or not at all.
+test send_some_counts_exactly_what_the_peer_gets {
   let listener = net.listen("127.0.0.1", 0)?
   let peer = net.connect("127.0.0.1", listener.port)?
   let conn = listener.accept(timeout: 2 * 1s)?
   let data = bytes.concat([bytes.pack_le(i, 4)? for i in range(65536)])
   var sent = 0
-  var part = data.len()
-  while part == data.len() {
-    match conn.send(data, timeout: 0 * 1ms) {
-      Ok(_) => {}
-      Err(.Timeout as failure) => part = outbox.sent_prefix(failure.message, data.len()) ?? -1
-      Err(failure) => fail failure.message
-    }
-
-    assert part >= 0
+  while let Ok(part) = conn.send_some(data, timeout: 0ms) {
     sent += part
-    assert sent < 256 * 1048576
+    assert part > 0 and sent < 256 * 1048576
   }
 
+  assert conn.send_some(data, timeout: 0ms) is Err(.Timeout {..})
   let _ = conn.close()?
   var received = 0
   loop {

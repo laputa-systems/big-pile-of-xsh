@@ -285,63 +285,22 @@ rejected, although Go and Python accept it.
 
 ## gRPC / HTTP/2 (denominator)
 
-Audited again on 2026-12-22 against XSH `origin/master`
-`b91c6889659985f5b560ac37ddaea509fe7ff306`. All net sources cited here are at that
-commit. `N` stands for `crates/xsh-net/src`, `R` for `src/runtime/eval/lowered_run`.
-The surface that a script sees is the same in the pinned `fefd5975`, except that
-`tls_accept` has since gained a TLS version argument.
+Calls use `Http2Connection` of XSH #1375. The comparison (`dev/oracle xgrpc`)
+runs the client and the server of this lane and those of gRPC for Go, pinned in
+`dev/oracle/go.mod`, in all four pairings, over cleartext and TLS.
 
 | Feature | Status | Evidence |
 |---|---|---|
 | gRPC length-prefixed message framing | done | tests/frame.xsh: roundtrip, compressed and oversized rejection, partial tail |
-| HTTP/2 frame header (9 bytes) | done | tests/frame.xsh: http2_frame_header_roundtrip |
-| HTTP/2 client requests | internal only | `net.start` (`R/module_net.rs:114`), `net.request_many` and `net.download_many` (`src/runtime/eval/modules/net.rs:205,299`) use a client that offers `h2` through TLS ALPN (`N/lib.rs:824-826`). `net.request` and `net.download` (`R/module_net.rs:171,397`), `net.upload` (`N/runtime.rs:335`) and `net.open` (`N/runtime.rs:292`, `N/response_stream.rs:158`) use HTTP/1.1 |
-| Cleartext HTTP/2 client (h2c) | blocker | The only protocol XSH ever sets is `Http1Only` (`N/lib.rs:839-841`). The transport crate already has `Protocol::Http2Only`, which uses prior knowledge on plaintext origins (`h12tiny-client` 0.9.0, `src/lib.rs:225-235,1517-1522`). XSH does not offer it |
-| Several streams, streamed request bodies | blocker | No stream handle. A request body is one complete buffer, `Full<Bytes>` (`N/lib.rs:813`). `HttpStream` has `read` and `close`, `NetJob` has `wait` and `cancel` |
-| Response trailers, and so `grpc-status` | blocker | All three response loops keep data frames and drop the rest: `N/lib.rs:1145`, `N/lib.rs:1378`, `N/response_stream.rs:175`. Neither `NetResponse` (`N/lib.rs:739-754`) nor the script's record (`src/modules/net.rs:388-406`) has a field for trailers |
-| HTTP/2 flow control | hidden | The transport does it. A script only sees `max_body_bytes` and the 256 KiB buffer of `net.open` (`N/response_stream.rs:15,129-138`), which is HTTP/1.1 |
-| HTTP/2 server | blocker | A server gets a raw TCP or TLS stream (`R/module_net_socket.rs:240-278`) and one parser, for HTTP/1.1 heads (`N/request_head.rs:20-53`). `tests/http2_exposure.xsh` shows that it rejects the HTTP/2 preface. The TLS configuration sets no ALPN protocol (`N/tls_server.rs:45-59`), so a client that requires `h2` cannot use it |
-| Cancelling one stream | partial | `NetJob.cancel` drops one request and leaves its siblings alone (`tests/xsh/stdlib/net.xsh:873`). There is no reset reason |
-| HPACK | missing | `xsht api search:hpack` and `search:huffman` find nothing, like `http2`, `h2`, `h2c`, `alpn` and `multiplex` |
-| Unary and streaming RPC, metadata, status, deadlines, compression | not attempted | They need the rows above |
-
-### Would raw TCP be enough for a unary echo?
-
-Yes for a demonstration. `net.listen`, `accept`, `recv`, `send` and the byte tools
-can carry cleartext HTTP/2, and nothing in the runtime prevents it. This is a
-reading of the API, no such server was run. A server for one unary call at a time
-needs, by RFC 9113 and RFC 7541:
-
-- the preface, a SETTINGS exchange with acknowledgements, and answers to PING;
-- HEADERS with CONTINUATION, padding and priority fields, RST_STREAM and GOAWAY;
-- an HPACK decoder with the 61-entry static table, the 257-entry Huffman code and
-  a dynamic table, because the peer chooses the encoding. Dropping a header block
-  without decoding it breaks every later one. The encoder may use plain literals;
-- send windows for the connection and the stream, the peer's initial window and
-  its changes, and WINDOW_UPDATE for received data. An echo below 16 KiB fits in
-  one frame and the first window, but a second one on the connection may not;
-- one loop that serves reads and timers, since `send` blocks and there is no wait
-  on several sockets (FB-6).
-
-The Rust crate that XSH already ships has 3,753 lines for HPACK alone, not
-counting its test directory. The smallest honest XSH version would be a second HTTP/2 stack that
-XSH could never use, slower and less tested than the one it links.
-
-It belongs in XSH. `laputa-h2-futures-lite` 0.4.20-beta.2 is already linked and has
-what gRPC needs (`src/server.rs`, and in `src/share.rs` `send_trailers` 344,
-`send_reset` 355, `trailers` 417, `release_capacity` 532). In order of cost:
-
-1. Return response trailers from `net.start` and `net.open`.
-2. Let a request choose the protocol: automatic, HTTP/1.1, or HTTP/2 with prior
-   knowledge. With step 1 this gives a unary gRPC client over cleartext.
-3. A server that yields streams with request headers, a readable body, a response
-   that takes chunks and trailers, and a reset.
-
-The lane then maps metadata, status and deadlines, and uses `frame.xsh` for
-messages. grpc-go is pinned by commit only and is not in the module cache, so its
-source and modules must be fetched before any comparison. Go 1.27.5 itself serves
-and calls cleartext HTTP/2 with trailers (`http.Protocols.SetUnencryptedHTTP2`),
-which is an offline peer for the transport, not for gRPC.
+| HTTP/2 streams, HPACK, flow control, GOAWAY | in XSH | XSH `tests/xsh/stdlib/net_http2.xsh`, and `net_http2_peer.xsh` against a peer that writes raw frames |
+| Unary call | done | tests/rpc.xsh; both directions against Go |
+| Server streaming, client streaming, two-way streaming | done | the same; 20 two-way calls at once on one connection |
+| Metadata, status, `grpc-message` escapes | done | the same. The caller converts the value of a `-bin` entry to and from base64 |
+| Deadlines and cancellation | done | tests/rpc.xsh: `grpc-timeout` is sent, and a call that runs out resets its stream |
+| Status from an HTTP error or a reset | done | tests/rpc.xsh |
+| TLS with ALPN | done | the comparison. The certificate is checked by XSH, also against a CA file |
+| Compressed messages | missing | a message with the compression flag is refused, and `grpc-encoding` is never offered |
+| Name resolution, load balancing, retries, health checks, reflection | not attempted | they are layers on top of a call |
 
 ## Golden evidence
 
