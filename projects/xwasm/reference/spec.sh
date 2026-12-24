@@ -9,6 +9,8 @@
 # is where dev/oracle unpacked WABT (source/) and put the pinned memory.wast;
 # SUITE-DIRECTORY is the unpacked WebAssembly/testsuite archive.
 set -eu
+# The ledger has the scripts in byte order. A Mac's locale sorts them another way.
+export LC_ALL=C
 out=$1
 oracle=$2
 core=$3

@@ -268,10 +268,14 @@ xgeo)
         export CC
         cc() { "$CC" "$CFLAGS" -static "$@"; }
     else
-        # Clang fuses within an expression on arm64 by default.
-        cc() { command cc "$CFLAGS" "$@"; }
+        # Clang fuses within an expression on arm64 by default. It also turns a sine and a cosine
+        # of one angle into a call of __sincos_stret, whose last bit differs from sin and cos,
+        # the functions XSH calls.
+        cc() { command cc -ffp-contract=off -fno-builtin-sin -fno-builtin-cos "$@"; }
     fi
-    export CFLAGS=-ffp-contract=off
+    CFLAGS=-ffp-contract=off
+    if [ "$target" = aarch64-apple-darwin ]; then CFLAGS="$CFLAGS -fno-builtin-sin -fno-builtin-cos"; fi
+    export CFLAGS
     cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DENABLE_DOCS=OFF -DENABLE_FORMAT=OFF -DENABLE_LINTING=OFF
     cmake --build build -j2 --target h3
     cc -std=c11 -O3 -Ibuild/src/h3lib/include "$project/reference/cells.c" build/lib/libh3.a -lm -o cells
