@@ -96,24 +96,30 @@ proc enqueue(
 # tried again only with `again`, which also applies the stall limit.
 proc flush_peers(start: Live, limits: outbox.Limits, now: Int, again: Bool) -> Live {
   return start when start.out.is_empty()
-  var live = start
+  var state = start.state
+  var out = start.out
   for peer in start.state.conns {
-    if let Ok(box) = live.out.get(peer.id) {
+    if let Ok(box) = out.get(peer.id) {
       continue when box.blocked and ! again
       let flushed = flush(peer.conn, box, now)
-      if ! flushed.ok {
-        live = drop_peer(live, peer)
-      } else if flushed.box.bytes == 0 {
-        live = {state: live.state, out: live.out.remove(peer.id)}
-      } else if outbox.stalled(flushed.box, limits, now) {
-        live = drop_slow(live, peer, flushed.box, "write deadline exceeded")
+      if flushed.ok and flushed.box.bytes == 0 {
+        out = out.remove(peer.id)
+      } else if flushed.ok and ! outbox.stalled(flushed.box, limits, now) {
+        out = out.set(peer.id, flushed.box)
       } else {
-        live = {state: live.state, out: live.out.set(peer.id, flushed.box)}
+        let live = Live(state:, out:)
+        let left = if flushed.ok {
+          drop_slow(live, peer, flushed.box, "write deadline exceeded")
+        } else {
+          drop_peer(live, peer)
+        }
+        state = left.state
+        out = left.out
       }
     }
   }
 
-  live
+  {state: state, out: out}
 }
 
 # What to do after one client frame: the new state, the bytes for this client,
