@@ -39,7 +39,13 @@ for name in hierarchy grid distance coverage; do
     test -s "$out/$name.queries"
     "$out/$name" < "$out/$name.queries" > "$out/$name.expected"
     answer "$name"
-    cmp "$out/$name.expected" "$out/$name.actual"
+    cmp "$out/$name.expected" "$out/$name.actual" || {
+        # Show the first queries that differ and both answers.
+        paste -d '\n' "$out/$name.queries" "$out/$name.expected" "$out/$name.actual" |
+            awk 'NR % 3 == 1 { q = $0 } NR % 3 == 2 { e = $0 }
+                NR % 3 == 0 && $0 "" != e "" { print substr(q, 1, 1500); print "H3:  " substr(e, 1, 1500); print "XSH: " substr($0, 1, 1500); if (++n == 5) exit }'
+        exit 1
+    }
     finish "$name: $(wc -l < "$out/$name.actual") rows identical to H3"
 done
 
