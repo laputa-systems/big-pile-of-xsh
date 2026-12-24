@@ -35,8 +35,8 @@ enum Outcome { Passed, Unsupported(Str), Failed(Str) }
 
 ## A module as the script's later commands see it. A module that could not be
 ## started keeps the reason, so that every assertion on it is counted.
-## `stale` says why its memory, table or globals may differ from the script's:
-## a call stopped in the middle, or an importing module that would have changed them.
+## `stale` says why its memory, table or globals may differ from the script's: an
+## importing module would have changed them.
 type Loaded = {instance: interp.Instance?, reason: Str, stale: Str?}
 
 type Loading = {loaded: Loaded, outcome: Outcome}
@@ -70,6 +70,7 @@ pure trap_named(text: Str) -> interp.Trap? {
     "unreachable" => .Unreachable
     "integer divide by zero" => .IntegerDivideByZero
     "integer overflow" => .IntegerOverflow
+    "invalid conversion to integer" => .InvalidConversionToInteger
     "out of bounds memory access" => .OutOfBoundsMemoryAccess
     "out of bounds table access" => .OutOfBoundsTableAccess
     "undefined element" => .UndefinedElement
@@ -147,6 +148,8 @@ pure act(action: Action, loaded: Loaded) -> Result[Acting, Error] {
             memory: instance.memory,
             fuel: FUEL,
             globals: instance.globals,
+            tables: instance.tables,
+            segments: instance.segments,
           )
           return Ok({result: done, outcome: .Passed})
         }
@@ -157,14 +160,33 @@ pure act(action: Action, loaded: Loaded) -> Result[Acting, Error] {
 
     let args = [value_of(item)? for item in action.args ?? []]
     let done = interp.call(instance, action.field, args, FUEL)
-    if let trap = done.trap {
-      if trap is .Unsupported(_) { return Ok({result: null, outcome: .Unsupported("float instructions")}) }
-    }
-
     return Ok({result: done, outcome: .Passed})
   }
 
   Ok({result: null, outcome: .Unsupported(loaded.reason)})
+}
+
+# Whether a result is the expected value. For some NaN results the script gives a set:
+# a canonical NaN has only the top fraction bit set, an arithmetic one at least that.
+pure agrees(item: Item, value: interp.Value) -> Result[Bool, Error] {
+  if item.value == "nan:canonical" or item.value == "nan:arithmetic" {
+    let canonical = item.value == "nan:canonical"
+    return Ok(
+      match value {
+        interp.F32(bits) => item.type == "f32" and bits.word_and(if canonical { 2147483647 } else { 2143289344 }) == 2143289344,
+        interp.F64(bits) => item.type == "f64" and bits.word_and(
+          if canonical {
+            9223372036854775807
+          } else {
+            9221120237041090560
+          },
+        ) == 9221120237041090560,
+        else => false,
+      },
+    )
+  }
+
+  Ok(value == value_of(item)?)
 }
 
 pure judge(step: Step, result: interp.CallResult) -> Result[Outcome, Error] {
@@ -181,8 +203,13 @@ pure judge(step: Step, result: interp.CallResult) -> Result[Outcome, Error] {
   return Ok(Failed("trapped")) when result.trap != null
   return Ok(Passed) when step.type == "action"
 
-  let want = [value_of(item)? for item in step.expected ?? []]
-  Ok(if result.values == want { Passed } else { Failed("another result") })
+  let want = step.expected ?? []
+  var same = result.values.len() == want.len()
+  if same {
+    for i in range(want.len()) { same = same and agrees(want[i], result.values[i])? }
+  }
+
+  Ok(if same { Passed } else { Failed("another result") })
 }
 
 # A command failed. Its cause may be an earlier command that was unsupported.
@@ -192,16 +219,6 @@ pure excused(outcome: Outcome, stale: Str?) -> Outcome {
   }
 
   outcome
-}
-
-# Whether a call can leave something behind that a later call sees.
-pure changeable(loaded: Loaded) -> Bool {
-  if let instance = loaded.instance {
-    let mutable = [item for item in instance.module.globals if item.mutable]
-    ! instance.module.memories.is_empty() or ! mutable.is_empty()
-  } else {
-    false
-  }
 }
 
 proc replay(name: Str, folder: Path) -> Map[Int] {
@@ -238,11 +255,6 @@ proc replay(name: Str, folder: Path) -> Map[Int] {
 
           named[target] = moved
         }
-      } else if outcome == Unsupported("float instructions") and changeable(loaded) {
-        let stopped = {...loaded, stale: "a call stopped at a float instruction"}
-        if target == current_name { current = stopped }
-
-        named[target] = stopped
       }
     } else if step.module_type == "text" {
       outcome = Unsupported("text format")

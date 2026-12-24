@@ -9,6 +9,8 @@
 # is where dev/oracle unpacked WABT (source/) and put the pinned memory.wast;
 # SUITE-DIRECTORY is the unpacked WebAssembly/testsuite archive.
 set -eu
+# The ledger has the scripts in byte order. A Mac's locale sorts them another way.
+export LC_ALL=C
 out=$1
 oracle=$2
 core=$3
@@ -53,7 +55,7 @@ for name in $ran; do
     spectest-interp "$out/$name/$name.json" > "$out/$name/wabt" || :
     sed -n 's/^[^ ]*\.wast:\([0-9]*\): expected module to be .*/\1/p' "$out/$name/wabt" > "$out/$name/disputed"
     sed "s/^/$name disputed by WABT: line /" "$out/$name/disputed" >> "$out/disputed"
-    echo "$name $(sed -n 's/ tests passed\.$//p' "$out/$name/wabt") $(wc -l < "$out/$name/disputed")"
+    echo "$name $(sed -n 's/ tests passed\.$//p' "$out/$name/wabt") $(($(wc -l < "$out/$name/disputed")))"
 done > "$out/wabt"
 awk '{ split($2, n, "/"); if (n[1] + $3 != n[2] || n[2] == 0) { print "WABT: " $0; exit 1 } }' "$out/wabt"
 status=0

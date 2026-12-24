@@ -56,30 +56,23 @@ func referenceServer(t testing.TB) string {
 	}
 	var lock struct {
 		References []struct {
-			Name   string
-			Digest string `json:"observed_binary_sha256"`
-			Linux  struct {
+			Name  string
+			Build struct {
 				Binaries map[string]struct{ Sha256 string }
-			} `json:"linux_build"`
+			} `json:"pinned_build"`
 		}
 	}
 	if err := json.Unmarshal(raw, &lock); err != nil {
 		t.Fatal(err)
 	}
 	server := lock.References[0]
-	want := server.Digest
-	if runtime.GOOS == "linux" {
-		arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
-		want = server.Linux.Binaries[arch+"-unknown-linux-gnu"].Sha256
-	}
+	target := map[string]string{
+		"linux/amd64":  "x86_64-unknown-linux-gnu",
+		"linux/arm64":  "aarch64-unknown-linux-gnu",
+		"darwin/arm64": "aarch64-apple-darwin",
+	}[runtime.GOOS+"/"+runtime.GOARCH]
+	want := server.Build.Binaries[target].Sha256
 	binary := os.Getenv("NATS_SERVER")
-	if binary == "" && runtime.GOOS == "darwin" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		binary = filepath.Join(home, "go/bin/nats-server")
-	}
 	if binary == "" {
 		binary = filepath.Join(t.TempDir(), "nats-server")
 		build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", binary, "github.com/nats-io/nats-server/v2")

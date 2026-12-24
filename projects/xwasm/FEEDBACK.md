@@ -61,14 +61,28 @@ write a single byte in place. The interpreter keeps memory as
 eight-byte cells in lists (F14); the decoder reads bytes via
 `byte_at` + `?? -1`.
 
-## F5 — No `f32` type; float arithmetic is host-`Float` only — feature
+## F5 — No `f32` type and no bits of a `Float` in one call — feature
 
 No `f32` type, no `Float` remainder (`7.5 % 2.0` → type mismatch),
-and originally no float packing. The encoder now preserves raw constant
-bits with unsigned 32-bit and signed 64-bit packing, but f32/f64 arithmetic,
-truncation and conversion opcodes cannot be executed faithfully, so
-the interpreter traps `Unsupported(opcode)` for them. This is the
-main L3 gap.
+and originally no float packing. With `bytes.pack_float` and
+`bytes.unpack_float` every f32 and f64 instruction now runs exactly:
+`Float` arithmetic is IEEE double arithmetic, infinities and NaN included, and
+packing as `binary32` rounds once more to nearest even, which is exact for one
+operation. Comparisons, signs, rounding and conversions to integers work on the
+bits, because `floor`, `ceil` and `round` return an `Int` and lose a negative zero.
+
+What is missing is the cost. An `Int` becomes a `Float` only through a buffer:
+
+```xsh
+pure number(bits: Int) -> Float {
+  bytes.unpack_float(bytes.pack_signed(bits, 8, "little") ?? b"", 0, "binary64", "little") ?? 0.0
+}
+```
+
+On `6a1d52c9` one call takes about 18,000 callgrind instructions, and the way back as
+many, against about 2,000 for `x + 1.5` in place. An `f64.add` therefore spends about
+100,000 instructions in `src/float.xsh`. A pair of methods, bits to `Float` and back, for
+`binary64` and `binary32`, would remove most of that.
 
 ## F6 — `match` on `Int?` / enum payloads does not narrow — tooling
 
@@ -170,6 +184,10 @@ that read memory made the 800-word sparse workload take 2.2 s instead of
 0.5 s. Loads are now written out inside the loop. Expected: after the call has
 returned and dropped its argument, the store is as cheap as without the call.
 
+On `6a1d52c9` the walk is cheaper but still there. Callgrind instructions per
+iteration of the program below, 1,000 iterations minus none: 18,800 with 10 entries,
+50,600 with 100 and 365,800 with 1,000, about 350 for each entry.
+
 ```xsh
 pure peek(m: Map[Int, List[Int]]) -> Int { m[0][0] }
 pure work(entries: Int, count: Int) -> Int {
@@ -232,6 +250,21 @@ helps this lane only if it provides all of the following:
 The gain for the whole interpreter is limited. An `i64.store` costs about
 123,000 instructions there, of which about 23,000 are the memory update, so an
 ideal buffer saves at most about a fifth. F13 is the larger cost.
+
+## F15 — a record field cannot default to an enum variant — feature
+
+Release `6a1d52c9`. `xsht check` reports `check.record-default`: "record default must
+be a literal or a previously declared immutable literal constant". A plain variant is
+as constant as a number. Expected: accepted.
+
+```xsh
+enum Mode { Active, Passive }
+type Segment = {size: Int, mode: Mode = .Active}
+print Segment(size: 1).size
+```
+
+A new field in `decode.Element` and `decode.Data` is therefore required, and every
+constructor call had to name it.
 
 ## Not deficiencies
 

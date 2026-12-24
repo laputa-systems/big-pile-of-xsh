@@ -38,7 +38,8 @@ export enum Value {
 export type Pair = {key: message.Value, value: Value}
 
 ## A message. `fields` holds present fields by number. `unknown` keeps
-## each unrecognized field as the bytes it arrived in, in order.
+## each unrecognized field as the bytes it arrived in, in order. A MessageSet
+## has only `unknown`, with one item for each type id.
 export type Message = {type_name: Str, fields: Map[Int, Value], unknown: List[Bytes]}
 
 ## Bounds for one decode or encode.
@@ -51,6 +52,10 @@ export const DEFAULT_LIMITS: Limits = Limits(max_bytes: 4194304, max_depth: 100)
 type Tag = {number: Int, wire: Int, size: Int}
 
 type Step = {message: Message, size: Int}
+
+type Item = {type_id: Int?, body: Bytes?, size: Int}
+
+type SetPart = {data: Bytes, is_group: Bool}
 
 pure lift(result) {
   match result {
@@ -76,7 +81,10 @@ pure wire_of(field: schema.Field) -> Int {
 ## The message type called `name`, unless it uses an unsupported encoding.
 export pure type_of(pool: schema.Pool, name: Str) -> Result[schema.MessageType, TypedError] {
   if let Ok(found) = pool.messages.get(name) {
-    fail .UnsupportedType(name:, detail: "message_set_wire_format") when found.message_set
+    if found.message_set and ! found.fields.is_empty() {
+      fail .UnsupportedType(name:, detail: "fields in a MessageSet")
+    }
+
     return Ok(found)
   }
 
@@ -108,7 +116,8 @@ pure word_hex(word: Int) -> Str {
   if let Ok(raw) = bytes.pack_be(word, 4) { raw.hex() } else { "" }
 }
 
-pure zero_of(kind: message.Kind) -> message.Value {
+## The zero of a scalar kind.
+export pure zero_of(kind: message.Kind) -> message.Value {
   match kind {
     message.UInt32 | .UInt64 | .Fixed32 | .Fixed64 => .Unsigned(0, 0)
     message.F32 | .F64 => .Real(0.0)
@@ -120,8 +129,9 @@ pure zero_of(kind: message.Kind) -> message.Value {
   }
 }
 
-# Negative zero is not the default of an implicit-presence float.
-pure is_zero(value: message.Value) -> Bool {
+## Whether a value is the zero of its kind, which a field without presence does
+## not store. Negative zero is not.
+export pure is_zero(value: message.Value) -> Bool {
   match value {
     message.Number(n) => n == 0
     message.EnumValue(n) => n == 0
@@ -272,6 +282,8 @@ pure read_body(
 ) -> Result[Step, TypedError] {
   fail .TooDeep(limit: limits.max_depth) when depth > limits.max_depth
   let own = type_of(pool, start.type_name)?
+  return read_set(start, bodies, group, depth, limits) when own.message_set
+
   var fields = start.fields
   var unknown = start.unknown
   var lists: Map[Int, List[Value]] = {}
@@ -406,6 +418,109 @@ pure read_body(
   Ok(Step(Message(type_name: start.type_name, fields:, unknown:), offset))
 }
 
+# One item of a MessageSet, end tag included. The first type id and the first
+# message count. Null means that one of them is absent.
+pure read_item(data: Bytes, depth: Int, limits: Limits) -> Result[Item, TypedError] {
+  var type_id: Int? = null
+  var body: Bytes? = null
+  var offset = 0
+  while offset < data.len() {
+    let rest = data.slice(offset, data.len() - offset)
+    let tag = read_tag(rest)?
+    if tag.wire == 4 {
+      fail .UnmatchedGroup(number: tag.number) when tag.number != 1
+      return Ok(Item(type_id:, body:, size: offset + tag.size))
+    }
+
+    if tag.wire == 3 {
+      let inner = rest.slice(tag.size, rest.len() - tag.size)
+      offset += tag.size + skip_group(inner, tag.number, depth + 1, limits)?
+      continue
+    }
+
+    let next = lift(wire.decode_field(rest))?
+    match next.field.wire {
+      wire.Varint(_, lo) => if tag.number == 2 and type_id == null { type_id = lo }
+      wire.Payload(found) => if tag.number == 3 and body == null { body = found }
+      else => ()
+    }
+
+    offset += next.size
+  }
+
+  Err(.Wire(error: .Truncated()))
+}
+
+# A MessageSet is a list of items, each with a type id and a message. A field with
+# a length is another way to write one. The messages of one type id follow each
+# other in a single item, which merges them for the reader. Their bytes are not
+# looked at, because extensions are not registered. Other fields stay as they are.
+pure read_set(start: Message, bodies: List[Bytes], group: Int, depth: Int, limits: Limits) -> Result[Step, TypedError] {
+  var items: Map[Int, List[Bytes]] = {}
+  var others: List[Bytes] = []
+  var offset = 0
+  let parts = [
+    @[SetPart(data, is_group: false) for data in start.unknown],
+    @[SetPart(data, is_group: group != 0) for data in bodies],
+  ]
+  for {data, is_group} in parts {
+    offset = 0
+    var is_open = is_group
+    while offset < data.len() {
+      let rest = data.slice(offset, data.len() - offset)
+      let tag = read_tag(rest)?
+      if tag.wire == 4 {
+        fail .UnmatchedGroup(number: tag.number) when ! is_group or tag.number != group
+        offset += tag.size
+        is_open = false
+        break
+      }
+
+      if tag.wire == 3 {
+        let inner = rest.slice(tag.size, rest.len() - tag.size)
+        if tag.number == 1 {
+          let item = read_item(inner, depth + 1, limits)?
+          offset += tag.size + item.size
+          guard let type_id = item.type_id else { continue }
+          guard let body = item.body else { continue }
+          if type_id not in items { items[type_id] = [] }
+          items[type_id] += [body]
+        } else {
+          let size = tag.size + skip_group(inner, tag.number, depth + 1, limits)?
+          others += [rest.slice(0, size)]
+          offset += size
+        }
+
+        continue
+      }
+
+      let next = lift(wire.decode_field(rest))?
+      offset += next.size
+      if let .Payload(body) = next.field.wire {
+        if tag.number > 3 {
+          if tag.number not in items { items[tag.number] = [] }
+          items[tag.number] += [body]
+          continue
+        }
+      }
+
+      others += [rest.slice(0, next.size)]
+    }
+
+    fail .Wire(error: .Truncated()) when is_open
+  }
+
+  let written: List[Bytes] = collect {
+    for {key, value} in items {
+      let head = lift(wire.encode_varint_field(2, 0, key))?
+      let body = lift(wire.encode_length_delimited(3, bytes.concat(value)))?
+      yield bytes.concat([b"\x0b", head, body, b"\x0c"])
+    }
+  }
+
+  Ok(Step(Message(start.type_name, {}, written + others), offset))
+}
+
 # The bodies of a singular message field, merged into its earlier value.
 pure read_repeats(
   pool: schema.Pool,
@@ -477,8 +592,8 @@ pure pair_of(pool: schema.Pool, name: Str, entry: Message) -> Result[Pair, Typed
   Ok(Pair(key:, value: entry.fields.get(2) ?? fallback))
 }
 
-# Fails when a required field is absent at any level.
-pure check_required(pool: schema.Pool, item: Message) -> Result[Unit, TypedError] {
+## Fails when a required field is absent at any level.
+export pure check_required(pool: schema.Pool, item: Message) -> Result[Unit, TypedError] {
   return when ! pool.has_required
 
   let own = type_of(pool, item.type_name)?

@@ -1,0 +1,47 @@
+{}	
+ { "small_number" : "1e2" , "largeNumber" : 18446744073709551615 } 	CGQQ////////////AQ==
+{"smallNumber": 2147483648}	error
+{"smallNumber": 0.5}	error
+{"largeNumber": "-1"}	error
+{"largeNumber": 1.8446744073709551615E+19, "signedNumber": "-9223372036854775808"}	EP///////////wEZAAAAAAAAAIA=
+{"half": "NaN", "full": "-Infinity"}	JQAAwH8pAAAAAAAA8P8=
+{"half": 1e39}	error
+{"half": 0.1, "full": -0}	Jc3MzD0pAAAAAAAAAIA=
+{"rawData": "-_8"}	MgL7/w==
+{"rawData": "+/8="}	MgL7/w==
+{"rawData": "+/8"}	MgL7/w==
+{"rawData": "A"}	error
+{"color": "COLOR_CRIMSON", "colors": [0, "COLOR_RED", 9]}	OAFCAwABCQ==
+{"color": "COLOR_BLUE"}	error
+{"colors": [null]}	error
+{"colors": null, "the text": "\u00e9\n", "flag": false}	SgPDqQpQAA==
+{"the text": "\ud800"}	error
+{"text": "by its name", "flag": null}	SgtieSBpdHMgbmFtZQ==
+{"the text": "a", "text": "b"}	error
+{"names": {"0": "a", "18446744073709551615": "b"}, "children": {"true": {}, "false": {"smallNumber": 1}}}	WgUIABIBYVoOCP///////////wESAWJiBggAEgIIAWIECAESAA==
+{"names": {"1.0": "a"}}	error
+{"children": {"true": null}}	error
+{"at": "2024-02-29T01:00:00.5+01:30", "span": "-1.000000001s"}	agwI+IP/rgYQgMq17gFyFgj///////////8BEP///////////wE=
+{"at": "2023-02-29T00:00:00Z"}	error
+{"at": "0001-01-01T00:00:00+00:01"}	error
+{"span": "315576000001s"}	error
+{"span": "0.1234567890s"}	error
+{"mask": "fooBar.bazQ,a"}	ehIKDWZvb19iYXIuYmF6X3EKAWE=
+{"mask": "foo_bar"}	error
+{"mask": ""}	egA=
+{"record": {"a": null, "b": [1, "x", {}]}, "value": null, "list": [], "values": [null, true]}	ggEmCgcKAWESAggAChsKAWISFjIUCgkRAAAAAAAA8D8KAxoBeAoCKgCKAQIIAJIBAMoBAggAygECIAE=
+{"value": 1e999}	error
+{"any": {}}	mgEA
+{"any": {"value": "1s", "@type": "a.b/google.protobuf.Duration"}}	mgEiChxhLmIvZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uEgIIAQ==
+{"any": {"smallNumber": 1, "@type": "a.b/xgrpc.lanejson.Known"}}	mgEeChhhLmIveGdycGMubGFuZWpzb24uS25vd24SAggB
+{"any": {"@type": "a.b/missing.Type"}}	error
+{"any": {"smallNumber": 1}}	error
+{"count": "0", "ratio": 1, "blob": null}	ogEAqgEFDQAAgD8=
+{"nothing": null}	uAEA
+{"nothing": "NULL_VALUE"}	uAEA
+{"something": 0, "nothing": null}	error
+{"smallNumber": 1,}	error
+{"smallNumber": 01}	error
+{"smallNumber": 1} {}	error
+{"missing": 1}	error
+null	error

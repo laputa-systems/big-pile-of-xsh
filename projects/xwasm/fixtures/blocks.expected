@@ -1,0 +1,14 @@
+block-results() => i32:1, i64:2, i32:3
+block-takes-operands() => i32:102
+block-swaps() => i64:18446744073709551604, i32:11
+branch-drops-what-is-below() => i32:3, i64:4
+branch-out-of-two() => i32:5, i64:6
+branch-if-keeps-values() => i32:1, i32:30
+loop-with-operands() => i32:1597, i32:2584
+loop-drops-extra-values() => i32:77
+if-then() => i32:3, i32:2
+if-else() => i32:120, i32:4294967295
+if-without-else() => i32:5, i32:8
+empty-type() => i32:4
+br-table-with-values() => i32:1, i64:2, i32:5
+return-from-a-block() => i32:6, i64:7

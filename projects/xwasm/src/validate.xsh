@@ -33,6 +33,9 @@ export enum ValidateError {
     GlobalImmutable(Int),
     NotConstant,
     BadStart(Int),
+    DataIndex(Int),
+    ElementIndex(Int),
+    MissingDataCount,
 }
 
 ## Stack entry: a concrete value type or Unknown (any).
@@ -44,10 +47,11 @@ export type Frame = {result: decode.BlockType, height: Int, unreachable: Bool}
 ## Kind of a control frame on the validation stack.
 export enum FrameKind { Func, Block, Loop, If }
 
-## A control frame with its label and end result types.
+## A control frame with the types it takes, its label types and its end result types.
 export type ControlFrame = {
   frame: Frame,
   kind: FrameKind,
+  start_types: List[decode.ValType],
   end_types: List[decode.ValType],
   label_types: List[decode.ValType],
   has_else: Bool,
@@ -106,14 +110,19 @@ pure validate_segments(m: decode.WasmModule) -> Result[Unit, ValidateError] {
   }
 
   for element in m.elements {
-    return Err(TableIndex(element.table)) when element.table >= m.tables.len()
-    check_constant(element.offset, m.globals, m.globals.len(), .I32)
+    if element.mode == .Active {
+      return Err(TableIndex(element.table)) when element.table >= m.tables.len()
+      check_constant(element.offset, m.globals, m.globals.len(), .I32)
+    }
+
     for func in element.funcs {
       return Err(CallIndex(func)) when func >= m.func_types.len()
     }
   }
 
   for segment in m.data {
+    continue when segment.mode != .Active
+
     return Err(MemoryIndex(segment.memory)) when segment.memory >= m.memories.len()
     check_constant(segment.offset, m.globals, m.globals.len(), .I32)
   }
@@ -225,18 +234,14 @@ pure drop_last_frames(fr: List[ControlFrame]) -> List[ControlFrame] {
   fr[..fr.len() - 1]
 }
 
-pure new_frame(
-  kind: FrameKind,
-  bt: decode.BlockType,
-  end_types: List[decode.ValType],
-  label_types: List[decode.ValType],
-  height: Int,
-) -> ControlFrame {
+pure new_frame(kind: FrameKind, bt: decode.BlockType, signature: decode.FuncType, height: Int) -> ControlFrame {
   {
     frame: {result: bt, height: height, unreachable: false},
     kind: kind,
-    end_types: end_types,
-    label_types: label_types,
+    start_types: signature.params,
+    end_types: signature.results,
+    # A branch to a loop starts it again.
+    label_types: if kind == .Loop { signature.params } else { signature.results },
     has_else: false,
   }
 }
@@ -245,6 +250,7 @@ pure with_unreachable(f: ControlFrame) -> ControlFrame {
   {
     frame: {result: f.frame.result, height: f.frame.height, unreachable: true},
     kind: f.kind,
+    start_types: f.start_types,
     end_types: f.end_types,
     label_types: f.label_types,
     has_else: f.has_else,
@@ -255,6 +261,7 @@ pure with_else(f: ControlFrame) -> ControlFrame {
   {
     frame: {result: f.frame.result, height: f.frame.height, unreachable: false},
     kind: f.kind,
+    start_types: f.start_types,
     end_types: f.end_types,
     label_types: f.label_types,
     has_else: true,
@@ -308,10 +315,12 @@ pure pop_vals(
   Ok(cur)
 }
 
-pure block_result(bt: decode.BlockType) -> List[decode.ValType] {
+# The values a block takes and leaves.
+pure block_signature(m: decode.WasmModule, bt: decode.BlockType) -> Result[decode.FuncType, ValidateError] {
   match bt {
-    decode.Empty => []
-    decode.Val(t) => [t]
+    decode.Empty => Ok({params: [], results: []})
+    decode.Val(t) => Ok({params: [], results: [t]})
+    decode.Type(index) => if index < m.types.len() { Ok(m.types[index]) } else { Err(TypeIndex(index)) }
   }
 }
 
@@ -332,7 +341,7 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
   let ft = m.types[ti]
   let body = m.bodies[func]
   var stack: List[StackVal] = []
-  var frames: List[ControlFrame] = [new_frame(.Func, .Empty, ft.results, ft.results, 0)]
+  var frames: List[ControlFrame] = [new_frame(.Func, .Empty, {params: [], results: ft.results}, 0)]
   var pc: Int = 0
   while pc < body.instrs.len() {
     let ins = body.instrs[pc]
@@ -344,17 +353,23 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
       }
       decode.Nop => {}
       decode.Block(bt) => {
-        let results = block_result(bt)
-        frames = frames + [new_frame(.Block, bt, results, results, stack.len())]
+        let signature = block_signature(m, bt)?
+        stack = pop_vals(stack, frames, signature.params)?
+        frames = frames + [new_frame(.Block, bt, signature, stack.len())]
+        stack = push_vals(stack, signature.params)
       }
       decode.Loop(bt) => {
-        let results = block_result(bt)
-        frames = frames + [new_frame(.Loop, bt, results, [], stack.len())]
+        let signature = block_signature(m, bt)?
+        stack = pop_vals(stack, frames, signature.params)?
+        frames = frames + [new_frame(.Loop, bt, signature, stack.len())]
+        stack = push_vals(stack, signature.params)
       }
       decode.If(bt) => {
         stack = pop_expect(stack, frames, .I32)?
-        let results = block_result(bt)
-        frames = frames + [new_frame(.If, bt, results, results, stack.len())]
+        let signature = block_signature(m, bt)?
+        stack = pop_vals(stack, frames, signature.params)?
+        frames = frames + [new_frame(.If, bt, signature, stack.len())]
+        stack = push_vals(stack, signature.params)
       }
       decode.Else => {
         return Err(UnbalancedBlock) when frames.is_empty()
@@ -363,6 +378,7 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
         stack = pop_vals(stack, frames, f.end_types)?
         return Err(StackTypeMismatch) when stack.len() != f.frame.height
         stack = trim_to(stack, f.frame.height)
+        stack = push_vals(stack, f.start_types)
         frames = drop_last_frames(frames) + [with_else(f)]
       }
       decode.End => {
@@ -370,7 +386,8 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
         let f: ControlFrame = frames[-1]
         stack = pop_vals(stack, frames, f.end_types)?
         return Err(StackTypeMismatch) when stack.len() != f.frame.height
-        return Err(StackUnderflow) when f.kind == .If and ! f.has_else and ! f.end_types.is_empty()
+        # Without `else` the values pass through.
+        return Err(StackUnderflow) when f.kind == .If and ! f.has_else and f.start_types != f.end_types
         frames = drop_last_frames(frames)
         if f.kind == .Func {
           return Err(UnbalancedBlock) when pc + 1 < body.instrs.len()
@@ -633,6 +650,43 @@ pure validate_body(m: decode.WasmModule, func: Int) -> Result[Unit, ValidateErro
       decode.F64Nearest => stack = unop(stack, frames, .F64, .F64)?
       decode.F64Sqrt => stack = unop(stack, frames, .F64, .F64)?
       decode.F64Copysign => stack = binop(stack, frames, .F64, .F64)?
+      decode.I32TruncSatF32S => stack = unop(stack, frames, .F32, .I32)?
+      decode.I32TruncSatF32U => stack = unop(stack, frames, .F32, .I32)?
+      decode.I32TruncSatF64S => stack = unop(stack, frames, .F64, .I32)?
+      decode.I32TruncSatF64U => stack = unop(stack, frames, .F64, .I32)?
+      decode.I64TruncSatF32S => stack = unop(stack, frames, .F32, .I64)?
+      decode.I64TruncSatF32U => stack = unop(stack, frames, .F32, .I64)?
+      decode.I64TruncSatF64S => stack = unop(stack, frames, .F64, .I64)?
+      decode.I64TruncSatF64U => stack = unop(stack, frames, .F64, .I64)?
+      decode.MemoryInit(segment) => {
+        return Err(MemoryIndex(0)) when m.memories.is_empty()
+        return Err(MissingDataCount) unless m.has_data_count
+        return Err(DataIndex(segment)) when segment >= m.data.len()
+        stack = pop_vals(stack, frames, [.I32, .I32, .I32])?
+      }
+      decode.DataDrop(segment) => {
+        return Err(MissingDataCount) unless m.has_data_count
+        return Err(DataIndex(segment)) when segment >= m.data.len()
+      }
+      decode.MemoryCopy => {
+        return Err(MemoryIndex(0)) when m.memories.is_empty()
+        stack = pop_vals(stack, frames, [.I32, .I32, .I32])?
+      }
+      decode.MemoryFill => {
+        return Err(MemoryIndex(0)) when m.memories.is_empty()
+        stack = pop_vals(stack, frames, [.I32, .I32, .I32])?
+      }
+      decode.TableInit(segment, table) => {
+        return Err(TableIndex(table)) when table >= m.tables.len()
+        return Err(ElementIndex(segment)) when segment >= m.elements.len()
+        stack = pop_vals(stack, frames, [.I32, .I32, .I32])?
+      }
+      decode.ElemDrop(segment) => return Err(ElementIndex(segment)) when segment >= m.elements.len()
+      decode.TableCopy(to, from) => {
+        return Err(TableIndex(to)) when to >= m.tables.len()
+        return Err(TableIndex(from)) when from >= m.tables.len()
+        stack = pop_vals(stack, frames, [.I32, .I32, .I32])?
+      }
     }
 
     pc = pc + 1

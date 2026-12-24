@@ -133,6 +133,7 @@ pure encode_block_type(bt: decode.BlockType) -> Result[Bytes, EncodeError] {
   match bt {
     decode.Empty => byte_vec([64])?
     decode.Val(v) => val_type_byte(v)
+    decode.Type(index) => leb_s(index)
   }
 }
 
@@ -322,6 +323,21 @@ pure encode_instr(ins: decode.Instr) -> Result[Bytes, EncodeError] {
     decode.F64Nearest => byte_vec([158])?
     decode.F64Sqrt => byte_vec([159])?
     decode.F64Copysign => byte_vec([166])?
+    decode.I32TruncSatF32S => byte_vec([252, 0])?
+    decode.I32TruncSatF32U => byte_vec([252, 1])?
+    decode.I32TruncSatF64S => byte_vec([252, 2])?
+    decode.I32TruncSatF64U => byte_vec([252, 3])?
+    decode.I64TruncSatF32S => byte_vec([252, 4])?
+    decode.I64TruncSatF32U => byte_vec([252, 5])?
+    decode.I64TruncSatF64S => byte_vec([252, 6])?
+    decode.I64TruncSatF64U => byte_vec([252, 7])?
+    decode.MemoryInit(segment) => bytes.concat([byte_vec([252, 8])?, leb_u(segment)?, byte_vec([0])?])
+    decode.DataDrop(segment) => bytes.concat([byte_vec([252, 9])?, leb_u(segment)?])
+    decode.MemoryCopy => byte_vec([252, 10, 0, 0])?
+    decode.MemoryFill => byte_vec([252, 11, 0])?
+    decode.TableInit(segment, table) => bytes.concat([byte_vec([252, 12])?, leb_u(segment)?, leb_u(table)?])
+    decode.ElemDrop(segment) => bytes.concat([byte_vec([252, 13])?, leb_u(segment)?])
+    decode.TableCopy(to, from) => bytes.concat([byte_vec([252, 14])?, leb_u(to)?, leb_u(from)?])
   }
 }
 
@@ -401,36 +417,51 @@ pure encode_globals(globals: List[decode.GlobalDef]) -> Result[Bytes, EncodeErro
   section(6, payload)
 }
 
-# Segments of table 0 use the short form.
+pure element_item(func: Int, expression: Bool) -> Result[Bytes, EncodeError] {
+  if ! expression {
+    leb_u(func)
+  } else if func < 0 {
+    byte_vec([208, 112, 11])
+  } else {
+    bytes.concat([byte_vec([210])?, leb_u(func)?, byte_vec([11])?])
+  }
+}
+
+# Active segments of table 0 use the short form.
 pure encode_elements(elements: List[decode.Element]) -> Result[Bytes, EncodeError] {
   let parts = collect {
     for e in elements {
-      let offset = encode_expr(e.offset)?
-      let funcs = vec_of([leb_u(f)? for f in e.funcs])?
-      if e.table == 0 {
-        yield bytes.concat([byte_vec([0])?, offset, funcs])
-      } else {
-        yield bytes.concat([byte_vec([2])?, leb_u(e.table)?, offset, byte_vec([0])?, funcs])
+      let form = match e.mode {
+        decode.Active => if e.table == 0 { 0 } else { 2 },
+        decode.Passive => 1,
+        decode.Declarative => 3,
       }
+      yield byte_vec([form + (if e.expressions { 4 } else { 0 })])?
+      yield leb_u(e.table)? when form == 2
+      yield encode_expr(e.offset)? when e.mode == .Active
+      yield byte_vec([if e.expressions { 112 } else { 0 }])? when form != 0
+      yield vec_of([element_item(f, e.expressions)? for f in e.funcs])?
     }
   }
 
-  let payload = vec_of(parts)?
-  section(9, payload)
+  section(9, bytes.concat([leb_u(elements.len())?, @parts]))
 }
 
 pure encode_data(segments: List[decode.Data]) -> Result[Bytes, EncodeError] {
   let parts = collect {
     for d in segments {
-      yield bytes.concat([byte_vec([0])?, encode_expr(d.offset)?, leb_u(d.bytes.len())?, d.bytes])
+      let active = d.mode == .Active
+      yield byte_vec([if active { 0 } else { 1 }])?
+      yield encode_expr(d.offset)? when active
+      yield leb_u(d.bytes.len())?
+      yield d.bytes
     }
   }
 
-  let payload = vec_of(parts)?
-  section(11, payload)
+  section(11, bytes.concat([leb_u(segments.len())?, @parts]))
 }
 
-## Encodes a decoded module back to binary form, without custom and data count sections.
+## Encodes a decoded module back to binary form, without custom sections.
 export pure encode(m: decode.WasmModule) -> Result[Bytes, EncodeError] {
   let parts = collect {
     yield byte_vec([0, 97, 115, 109, 1, 0, 0, 0])?
@@ -449,6 +480,8 @@ export pure encode(m: decode.WasmModule) -> Result[Bytes, EncodeError] {
     if let func = m.start { yield section(8, leb_u(func)?)? }
 
     yield encode_elements(m.elements)? unless m.elements.is_empty()
+
+    yield section(12, leb_u(m.data.len())?)? when m.has_data_count
 
     yield encode_code(m.bodies)? unless m.bodies.is_empty()
 

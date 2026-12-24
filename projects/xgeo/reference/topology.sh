@@ -12,7 +12,7 @@ mkdir -p "$out"
 static=
 if [ "$(uname -s)" = Linux ]; then static=-static; fi
 compile() {
-    "${CC:-cc}" $static -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O3 -I"$h3/src/h3lib/include" \
+    "${CC:-cc}" $static -std=c11 -ffp-contract=off -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O3 -I"$h3/src/h3lib/include" \
         "reference/$1.c" "$h3/lib/libh3.a" -lm -o "$out/$1"
 }
 # Print a line with the seconds since the last one.
@@ -39,7 +39,13 @@ for name in hierarchy grid distance coverage; do
     test -s "$out/$name.queries"
     "$out/$name" < "$out/$name.queries" > "$out/$name.expected"
     answer "$name"
-    cmp "$out/$name.expected" "$out/$name.actual"
+    cmp "$out/$name.expected" "$out/$name.actual" || {
+        # Show the first queries that differ and both answers.
+        paste -d '\n' "$out/$name.queries" "$out/$name.expected" "$out/$name.actual" |
+            awk 'NR % 3 == 1 { q = $0 } NR % 3 == 2 { e = $0 }
+                NR % 3 == 0 && $0 "" != e "" { print substr(q, 1, 1500); print "H3:  " substr(e, 1, 1500); print "XSH: " substr($0, 1, 1500); if (++n == 5) exit }'
+        exit 1
+    }
     finish "$name: $(wc -l < "$out/$name.actual") rows identical to H3"
 done
 

@@ -1,7 +1,9 @@
-##! Decode a message with COUNT repetitions of one shape, for the growth test
+##! Decode a message with COUNT repetitions of one shape, or read one as JSON and
+##! write it, for the growth test
 ##! in tests/growth.xsh. Usage: growth.xsh MODE COUNT, from the lane.
 
 use bytes
+use xgrpc.protojson
 use xgrpc.schema
 use xgrpc.typed
 use xgrpc.wire
@@ -44,7 +46,25 @@ pure payload(mode: Str, count: Int) -> Result[Bytes, Error] {
   }
 }
 
+pure json_text(mode: Str, count: Int) -> Result[Str, Error] {
+  let items = range(count)
+  match mode {
+    "json numbers" => Ok(f"{{\"colors\":[{[f"{i}" for i in items].join(",")}]}}")
+    "json objects" => Ok(f"{{\"values\":[{[f"{{\"a\":[{i}]}}" for i in items].join(",")}]}}")
+    "json map" => Ok(f"{{\"names\":{{{[f"\"{i}\":\"x\"" for i in items].join(",")}}}}}")
+    "json escapes" => Ok(f"{{\"text\":\"{"\\\"".repeat(count)?}\"}}")
+    else => Err(error.failure(f"unknown mode {mode}"))
+  }
+}
+
 proc main(mode: Str, count: Str) [fs, error, io] {
+  if mode.starts_with("json ") {
+    let pool = schema.load(p"fixtures/json/lanejson.binpb".read_bytes()?)?
+    let item = protojson.decode(pool, "xgrpc.lanejson.Known", json_text(mode, count as Int)?)?
+    print f"{protojson.encode(pool, item)?.byte_len()}"
+    return
+  }
+
   let pool = schema.load(p"fixtures/typed/lane.binpb".read_bytes()?)?
   let body = payload(mode, count as Int)?
   let is_shape = mode in ["messages", "map", "merged group"]

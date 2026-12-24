@@ -27,16 +27,16 @@ export enum DecodeError {
     BadFuncIndex(Int),
     BadLocalIndex(Int),
     BadMemoryIndex(Int),
-    BadBlockTypeIndex(Int),
     BadTableType(Int),
     BadTableLimits(Int),
     BadElementKind(Int),
     BadDataSegment(Int),
-    BlockTypeIndex(Int),
     MemoryIndexed(Int),
     BadMutability(Int),
     BadSegment(Int),
     BadDataCount(Int, Int),
+    BadPrefixedOpcode(Int),
+    BadElementExpression(Int),
     BadName(Int),
     TooManyLocals(Int),
     SectionMismatch,
@@ -73,8 +73,9 @@ export type Export = {name: Str, kind: ExportKind, index: Int}
 ## Memory limits: flags byte plus minimum (and maximum when flags & 1).
 export type Memory = {flags: Int, min: Int, max: Int}
 
-## Block type: empty, or a single value type.
-export enum BlockType { Empty, Val(ValType) }
+## Block type: empty, a single value type, or the index of a function type that also
+## gives the values a block takes from the stack.
+export enum BlockType { Empty, Val(ValType), Type(Int) }
 
 ## Memory access immediate: alignment exponent and byte offset.
 export type MemArg = {align: Int, offset: Int}
@@ -258,6 +259,21 @@ export enum Instr {
     F64Nearest,
     F64Sqrt,
     F64Copysign,
+    I32TruncSatF32S,
+    I32TruncSatF32U,
+    I32TruncSatF64S,
+    I32TruncSatF64U,
+    I64TruncSatF32S,
+    I64TruncSatF32U,
+    I64TruncSatF64S,
+    I64TruncSatF64U,
+    MemoryInit(Int),
+    DataDrop(Int),
+    MemoryCopy,
+    MemoryFill,
+    TableInit(Int, Int),
+    ElemDrop(Int),
+    TableCopy(Int, Int),
 }
 
 ## One decoded function body: expanded locals and instructions.
@@ -269,11 +285,24 @@ export type TableDef = {flags: Int, min: Int, max: Int}
 ## A global: value type, mutability and initializer without its `End`.
 export type GlobalDef = {vt: ValType, mutable: Bool, init: List[Instr]}
 
-## An active element segment: table, offset expression and function indices.
-export type Element = {table: Int, offset: List[Instr], funcs: List[Int]}
+## When a segment is copied: on start, by an instruction, or never (a declarative
+## element segment).
+export enum SegmentMode { Active, Passive, Declarative }
 
-## An active data segment: memory, offset expression and bytes.
-export type Data = {memory: Int, offset: List[Instr], bytes: Bytes}
+## An element segment: table, offset expression and function indices, -1 for a null
+## reference. Only an active segment has a table and an offset. `expressions` says
+## that the binary form writes each item as an expression.
+export type Element = {
+  table: Int,
+  offset: List[Instr],
+  funcs: List[Int],
+  mode: SegmentMode,
+  expressions: Bool = false,
+}
+
+## A data segment: memory, offset expression and bytes. Only an active segment has
+## a memory and an offset.
+export type Data = {memory: Int, offset: List[Instr], bytes: Bytes, mode: SegmentMode}
 
 ## A fully decoded module.
 export type WasmModule = {
@@ -287,6 +316,7 @@ export type WasmModule = {
   elements: List[Element] = [],
   data: List[Data] = [],
   start: Int? = null,
+  has_data_count: Bool = false,
 }
 
 ## Named read results (XSH has no anonymous record types in signatures).
@@ -600,24 +630,62 @@ pure decode_globals(data: Bytes, start: Int, end: Int) -> Result[List[GlobalDef]
   Ok(globals)
 }
 
-# Kind 0 is an active segment of table 0, kind 2 names its table. The passive,
-# declarative and expression kinds (1, 3 to 7) are unsupported.
-pure decode_element(data: Bytes, pos: Int, end: Int) -> Result[ElementRead, DecodeError] {
-  let kind = read_u(data, pos)?
-  return Err(BadSegment(kind.value)) when kind.value != 0 and kind.value != 2
-
-  let table = if kind.value == 2 { read_u(data, kind.next)? } else { kind }
-  let offset = decode_expr(data, table.next, end)?
-  if kind.value == 2 {
-    let element = byte_at(data, offset.next)?
-    return Err(BadElementKind(element)) when element != 0
+# One function reference: `ref.func INDEX end`, or `ref.null func end` read as -1.
+pure element_expr(data: Bytes, pos: Int) -> Result[LebVal, DecodeError] {
+  let op = byte_at(data, pos)?
+  var read = {value: -1, next: pos + 2}
+  if op == 210 {
+    read = read_u(data, pos + 1)?
+  } else if op == 208 {
+    let heap_type = byte_at(data, pos + 1)?
+    return Err(BadElementExpression(op)) when heap_type != 112
+  } else {
+    return Err(BadElementExpression(op))
   }
 
-  let first = if kind.value == 2 { offset.next + 1 } else { offset.next }
+  return Err(BadElementExpression(op)) when byte_at(data, read.next)? != 11
+
+  Ok({value: read.value, next: read.next + 1})
+}
+
+# Bit 0 of the kind marks a segment that is not copied on start. Bit 1 then tells
+# declarative from passive, and otherwise says that the segment names its table.
+# Bit 2 says that the items are expressions. Kinds 0 and 4 name no item type.
+pure decode_element(data: Bytes, pos: Int, end: Int) -> Result[ElementRead, DecodeError] {
+  let kind = read_u(data, pos)?
+  return Err(BadSegment(kind.value)) when kind.value > 7
+
+  let expressions = kind.value >= 4
+  let form = kind.value % 4
+  let mode = if form == 1 { Passive } else if form == 3 { Declarative } else { Active }
+  let table = if form == 2 { read_u(data, kind.next)? } else { {value: 0, next: kind.next} }
+  var offset = ExprRead([], table.next)
+  if mode == .Active { offset = decode_expr(data, table.next, end)? }
+
+  var first = offset.next
+  if form != 0 {
+    let item = byte_at(data, first)?
+    first += 1
+    if expressions {
+      return Err(BadValType(item)) when item == 111 or item == 99 or item == 100
+      return Err(BadElementKind(item)) when item != 112
+    } else {
+      return Err(BadElementKind(item)) when item != 0
+    }
+  }
+
   let count = read_u(data, first)?
-  let funcs = read_indices(data, count.next, count.value)?
-  let index = if kind.value == 2 { table.value } else { 0 }
-  Ok({element: {table: index, offset: offset.instrs, funcs: funcs.indices}, next: funcs.next})
+  var i = count.next
+  let funcs = collect {
+    for _ in range(count.value) {
+      let read = if expressions { element_expr(data, i)? } else { read_u(data, i)? }
+      yield read.value
+      i = read.next
+    }
+  }
+
+  let element = Element(table: table.value, offset: offset.instrs, funcs:, mode:, expressions:)
+  Ok({element: element, next: i})
 }
 
 pure decode_elements(data: Bytes, start: Int, end: Int) -> Result[List[Element], DecodeError] {
@@ -635,20 +703,22 @@ pure decode_elements(data: Bytes, start: Int, end: Int) -> Result[List[Element],
   Ok(elements)
 }
 
-# Kind 0 is an active segment of memory 0, kind 2 names its memory. Passive
-# segments (kind 1) are unsupported.
+# Kind 0 is an active segment of memory 0, kind 1 a passive one, and kind 2 is
+# active and names its memory.
 pure decode_data_segment(data: Bytes, pos: Int, end: Int) -> Result[DataRead, DecodeError] {
   let kind = read_u(data, pos)?
-  return Err(BadDataSegment(kind.value)) when kind.value != 0 and kind.value != 2
+  return Err(BadDataSegment(kind.value)) when kind.value > 2
 
-  let memory = if kind.value == 2 { read_u(data, kind.next)? } else { kind }
-  let offset = decode_expr(data, memory.next, end)?
+  let memory = if kind.value == 2 { read_u(data, kind.next)? } else { {value: 0, next: kind.next} }
+  var offset = ExprRead([], memory.next)
+  if kind.value != 1 { offset = decode_expr(data, memory.next, end)? }
+
   let size = read_u(data, offset.next)?
   return Err(Truncated(size.next)) when size.value > end - size.next
 
-  let index = if kind.value == 2 { memory.value } else { 0 }
-  let content = data.slice(size.next, size.value)
-  Ok({data: {memory: index, offset: offset.instrs, bytes: content}, next: size.next + size.value})
+  let mode = if kind.value == 1 { Passive } else { Active }
+  let segment = Data(memory.value, offset.instrs, data.slice(size.next, size.value), mode)
+  Ok({data: segment, next: size.next + size.value})
 }
 
 pure decode_data(data: Bytes, start: Int, end: Int) -> Result[List[Data], DecodeError] {
@@ -676,7 +746,7 @@ pure decode_memarg(data: Bytes, pos: Int) -> Result[MemArgRead, DecodeError] {
 }
 
 # A block type is 0x40, a value type, or a type index written as a nonnegative
-# s33. Only the first two are supported.
+# s33. The validator checks the index.
 pure block_type(data: Bytes, pos: Int) -> Result[BlockTypeRead, DecodeError] {
   let b = byte_at(data, pos)?
   if b == 64 {
@@ -686,7 +756,7 @@ pure block_type(data: Bytes, pos: Int) -> Result[BlockTypeRead, DecodeError] {
     Ok({bt: Val(v.vt), next: v.next})
   } else if b < 64 or b >= 128 {
     let index = read_s33(data, pos)?
-    if index.value < 0 { Err(BadBlockType(b)) } else { Err(BadBlockTypeIndex(index.value)) }
+    if index.value < 0 { Err(BadBlockType(b)) } else { Ok({bt: Type(index.value), next: index.next}) }
   } else {
     Err(BadBlockType(b))
   }
@@ -742,12 +812,53 @@ pure mem_instr(data: Bytes, pos: Int, kind: Instr) -> Result[InstrRead, DecodeEr
   Ok({instr: make_mem_instr(kind, m.arg), next: m.next})
 }
 
-# memory.size and memory.grow name a memory; only memory 0 exists here.
+# Instructions name a memory; only memory 0 exists here.
 pure memory_index(data: Bytes, pos: Int) -> Result[Int, DecodeError] {
   let index = read_u(data, pos)?
   return Err(BadMemoryIndex(index.value)) when index.value != 0
 
   Ok(index.next)
+}
+
+# Instructions that start with the byte 0xfc and a u32.
+pure decode_prefixed(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
+  let op = read_u(data, pos)?
+  let next = op.next
+  match op.value {
+    0 => Ok({instr: I32TruncSatF32S, next: next})
+    1 => Ok({instr: I32TruncSatF32U, next: next})
+    2 => Ok({instr: I32TruncSatF64S, next: next})
+    3 => Ok({instr: I32TruncSatF64U, next: next})
+    4 => Ok({instr: I64TruncSatF32S, next: next})
+    5 => Ok({instr: I64TruncSatF32U, next: next})
+    6 => Ok({instr: I64TruncSatF64S, next: next})
+    7 => Ok({instr: I64TruncSatF64U, next: next})
+    8 => {
+      let segment = read_u(data, next)?
+      Ok({instr: MemoryInit(segment.value), next: memory_index(data, segment.next)?})
+    }
+    9 => {
+      let segment = read_u(data, next)?
+      Ok({instr: DataDrop(segment.value), next: segment.next})
+    }
+    10 => Ok({instr: MemoryCopy, next: memory_index(data, memory_index(data, next)?)?})
+    11 => Ok({instr: MemoryFill, next: memory_index(data, next)?})
+    12 => {
+      let segment = read_u(data, next)?
+      let table = read_u(data, segment.next)?
+      Ok({instr: TableInit(segment.value, table.value), next: table.next})
+    }
+    13 => {
+      let segment = read_u(data, next)?
+      Ok({instr: ElemDrop(segment.value), next: segment.next})
+    }
+    14 => {
+      let to = read_u(data, next)?
+      let from = read_u(data, to.next)?
+      Ok({instr: TableCopy(to.value, from.value), next: from.next})
+    }
+    else => Err(BadPrefixedOpcode(op.value))
+  }
 }
 
 pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
@@ -1126,6 +1237,8 @@ pure decode_instr(data: Bytes, pos: Int) -> Result[InstrRead, DecodeError] {
     Ok({instr: F64Sqrt, next: pos + 1})
   } else if op == 166 {
     Ok({instr: F64Copysign, next: pos + 1})
+  } else if op == 252 {
+    decode_prefixed(data, pos + 1)
   } else {
     Err(BadOpcode(op))
   }
@@ -1190,12 +1303,8 @@ pure section_rank(id: Int) -> Int {
 
 # An instruction decoder does not know the module. An index it refused belongs to
 # an unsupported feature when the module defines what it names, and is an error otherwise.
-pure in_module(e: DecodeError, types: Int, memories: Int) -> DecodeError {
-  match e {
-    BadBlockTypeIndex(index) => if index < types { BlockTypeIndex(index) } else { e }
-    BadMemoryIndex(index) => if index < memories { MemoryIndexed(index) } else { e }
-    else => e
-  }
+pure in_module(e: DecodeError, memories: Int) -> DecodeError {
+  if let BadMemoryIndex(index) = e { if index < memories { MemoryIndexed(index) } else { e } } else { e }
 }
 
 ## Decodes a complete module from `data`.
@@ -1270,7 +1379,7 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
     } else if sid == 10 {
       match decode_bodies(data, start, end) {
         Ok(read) => bodies = read
-        Err(e) => return Err(in_module(e, types.len(), memories.len()))
+        Err(e) => return Err(in_module(e, memories.len()))
       }
     } else if sid == 11 {
       segments = decode_data(data, start, end)?
@@ -1295,6 +1404,7 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
       elements: elements,
       data: segments,
       start: start_func,
+      has_data_count: data_count >= 0,
     },
   )
 }
@@ -1302,9 +1412,7 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
 # Names the feature an opcode without a decoder belongs to; null when the
 # specification assigns the byte to none.
 pure opcode_feature(op: Int) -> Str? {
-  if op == 252 {
-    "0xfc instructions (bulk memory, tables, saturating conversions)"
-  } else if op == 253 {
+  if op == 253 {
     "vector instructions"
   } else if op == 37 or op == 38 or op == 28 or (op >= 208 and op <= 210) {
     "reference instructions"
@@ -1362,8 +1470,16 @@ export pure unsupported(e: DecodeError) -> Str? {
       if form == 78 or form == 79 or form == 80 or form == 94 or form == 95 { "garbage collection" } else { null }
     }
     BadOpcode(op) => opcode_feature(op)
+    BadPrefixedOpcode(op) => {
+      if op >= 15 and op <= 17 {
+        "reference instructions"
+      } else if op >= 19 and op <= 22 {
+        "wide arithmetic"
+      } else {
+        null
+      }
+    }
     MemoryIndexed(_) => "multiple memories"
-    BlockTypeIndex(_) => "block types given by a type index"
     BadValType(byte) => type_feature(byte)
     BadBlockType(byte) => type_feature(byte)
     BadTableType(byte) => {
@@ -1371,8 +1487,6 @@ export pure unsupported(e: DecodeError) -> Str? {
     }
     BadLimits(flags) => limits_feature(flags)
     BadTableLimits(flags) => if flags == 4 or flags == 5 { limits_feature(flags) } else { null }
-    BadSegment(kind) => if kind <= 7 { "passive, declarative and expression segments" } else { null }
-    BadDataSegment(kind) => if kind == 1 { "passive, declarative and expression segments" } else { null }
     else => null
   }
 }

@@ -41,7 +41,7 @@
       "provenance": "Assembled by the lane from the spec text. Expected results were computed by hand. See README.md."
     },
     "wat2wasm": {
-      "files": ["calls.wasm", "state.wasm", "numeric.wasm", "memory.wasm", "integers.wasm", "words.wasm", "float_bits.wasm", "work-256.wasm", "work-4096.wasm"],
+      "files": ["calls.wasm", "state.wasm", "numeric.wasm", "memory.wasm", "bulk.wasm", "blocks.wasm", "float.wasm", "integers.wasm", "words.wasm", "float_bits.wasm", "work-256.wasm", "work-4096.wasm"],
       "provenance": "Output of the pinned WABT wat2wasm. dev/oracle xwasm assembles each again and compares the bytes. The *.expected files are wasm-interp output."
     },
     "wast2json": {

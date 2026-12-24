@@ -26,6 +26,7 @@ export pure trap(t: interp.Trap) -> Str {
     interp.Unreachable => "unreachable executed"
     interp.IntegerDivideByZero => "integer divide by zero"
     interp.IntegerOverflow => "integer overflow"
+    interp.InvalidConversionToInteger => "invalid conversion to integer"
     interp.OutOfBoundsMemoryAccess => "out of bounds memory access"
     interp.StackOverflow => "call stack exhausted"
     interp.UndefinedElement => "undefined table index"
@@ -34,7 +35,6 @@ export pure trap(t: interp.Trap) -> Str {
     interp.OutOfBoundsTableAccess => "out of bounds table access"
     interp.FuelExhausted => "fuel exhausted"
     interp.BadArguments => "arguments do not match the function type"
-    interp.Unsupported(op) => f"unsupported opcode {op}"
     else => "invalid module state"
   }
 }
