@@ -1,10 +1,13 @@
 # Parity and qualification
 
+**Accepted 2026-12-25 on XSH `93f6b993`; from here on maintained on demand.** Core: every row below. Local use: `fixtures/agenda.xsh` prints an agenda or the free and busy time of a file. Limits: See [what stays out](#what-stays-out).
+
 The initial denominator is RFC 5545 content lines and VCALENDAR/VEVENT with
 parameters, TEXT escapes, UTC/date-only/floating values and finite recurrence;
-named zones and tzdata are required in I2. The I1 parse and emit row, the I2
-recurrence set row and part of the I2 zone row have external evidence below; I0, I2 to I4 and a tzdata release remain
-open.
+named zones, tzdata and free/busy are required in I2. Every required row below is done and
+compared with libical or, for the tzdata release, with Python's own reader. I0 froze the
+recurrence fields at those of the recurrence row; the rest is listed under
+[what stays out](#what-stays-out).
 
 | Requirement | Status and evidence |
 | --- | --- |
@@ -12,18 +15,53 @@ open.
 | Parameter-free content name/value | Native test uses SUMMARY from RFC 5545 section 3.6.1; raw values retain colons and escapes. Names accept ASCII letters, digits and hyphens. |
 | Bounded parameters and TEXT escapes | Additive `parse_parameterized` parses semicolon-separated parameters with comma-separated values, unquotes quoted values, treats quoted `;`, `:` and `,` as data, and rejects malformed syntax with `InvalidLine`. `decode_text` decodes RFC 5545 `\\`, `\,`, `\;`, `\n` and `\N` and rejects other escapes. The original raw `parse`/`serialize` API is unchanged. `serialize_parameterized` quotes a parameter value only where needed. Limit: no RFC 6868 caret decoding. |
 | VCALENDAR and VEVENT parse and emit | `calendar.parse`, `event`, `emit` and `event_component`. The 14 files in `fixtures/valid` cover DATE, floating, UTC and TZID starts, DTEND, DURATION and neither, METHOD without DTSTART, lowercase names, attendee parameters, TEXT escapes, folds, and unknown properties, parameters and nested components. The 103 files in `fixtures/invalid`, five of them unsupported instead of invalid, are each refused with the error named in `verdicts.txt`. |
-| Named zones from VTIMEZONE | `zones.resolve`, `instant`, `local`, `event_end` and `event_instants` for yearly rules, UNTIL, COUNT, RDATE and single onsets, in windows of at most 31 years. No tzdata release is pinned, so this does not qualify any real zone. |
+| Named zones from VTIMEZONE | `zones.resolve`, `instant`, `local`, `event_end` and `event_instants` for yearly rules, UNTIL, COUNT, RDATE and single onsets, in windows of at most 31 years. |
+| Named zones from tzdata | `tzif.parse`, `changes`, `definition` and `complete`. All 597 zones of the pinned release 2026f, 344 of them distinct, were written as VTIMEZONEs for six windows between 1905 and 2100 and resolved again. Compared below. |
+| Free and busy time | `busy.find` and `busy.component`. Compared with libical on 150 calendars in three windows, below. |
 | Recurrence sets | `occurrences.expand`: daily to yearly RRULE with COUNT, UNTIL, INTERVAL, WKST, BYMONTH, BYMONTHDAY, BYDAY and BYSETPOS, RDATE, EXDATE, RECURRENCE-ID and cancelled instances, for DATE, floating, UTC and VTIMEZONE starts in a UTC window. Compared below. Missing, and refused by name: times of day in rules, BYWEEKNO, BYYEARDAY, rules below DAILY, RSCALE, RDATE periods and RANGE. |
 | Earlier recurrence modules | Additive `timezone` and `recurrence` modules implement explicit-transition timezone resolution and bounded timezone-aware daily, weekly and monthly expansion: required COUNT, INTERVAL, daily/weekly BYDAY with WKST=MO, leap days including 2000 and the nonleap 2100 century boundary, DST gaps (offset before the gap), DST folds (first occurrence) and explicit rejects for unsupported or unsynchronized rules. Monthly expansion skips impossible dates such as the 31st in short months and February 29 in nonleap years without counting them toward COUNT, per RFC 5545 section 3.3.10, and rejects monthly BYDAY with `UnsupportedRule`. |
-| libical differential and timezone fixtures | `dev/oracle xical` matched 174,726 occurrences of generated recurring events, 1,025 parsed fields and both emitted copies of the 14 valid files, the verdicts on 103 invalid files and 6 unchecked ones, and 31,351 converted times in 9 VTIMEZONE definitions. Pinned libical matched 11 serialized content-line cases, including quoted delimiters, multivalued and empty parameters and TEXT escapes, and rejected 5 malformed cases. It also matched 18 synthetic VTIMEZONE recurrence cases with 67 occurrences, including 9 monthly cases covering a 31st, a 30th, nonleap February 29, leap-day intervals across 2024-2032 and the 2096-2104 century boundary, monthly intervals and DST gap/fold transitions. No tzdata baseline selected. |
-| Bounded resources and performance | Content inputs over 1 MiB are rejected by framing, parsing, parameter parsing and TEXT decoding. Recurrence rejects rule text over 1024 bytes, more than 64 timezone transitions, and COUNT or INTERVAL over 1024, and requires COUNT for a finite result. Monthly expansion bounds scanning by COUNT and the civil year range. Calendars are bounded in octets, lines, components and depth, zones in years, changes and RDATE values. One measurement is recorded below; no scaling study. |
+| libical differential and timezone fixtures | `dev/oracle xical` matched 174,726 occurrences of generated recurring events, 1,025 parsed fields and both emitted copies of the 14 valid files, the verdicts on 103 invalid files and 6 unchecked ones, and 31,351 converted times in 9 VTIMEZONE definitions. Pinned libical matched 11 serialized content-line cases, including quoted delimiters, multivalued and empty parameters and TEXT escapes, and rejected 5 malformed cases. It also matched 18 synthetic VTIMEZONE recurrence cases with 67 occurrences, including 9 monthly cases covering a 31st, a 30th, nonleap February 29, leap-day intervals across 2024-2032 and the 2096-2104 century boundary, monthly intervals and DST gap/fold transitions. |
+| Bounded resources and performance | Content inputs over 1 MiB are rejected by framing, parsing, parameter parsing and TEXT decoding. Recurrence rejects rule text over 1024 bytes, more than 128 timezone transitions, and COUNT or INTERVAL over 1024, and requires COUNT for a finite result. Monthly expansion bounds scanning by COUNT and the civil year range. Calendars are bounded in octets, lines, components and depth, zones in years, changes and RDATE values. One measurement is recorded below; no scaling study. |
 
 `xsht api module:time` exposes clock and calendar conversion, and
 `time.to_calendar` offers host-local or UTC conversion.
 Streaming input has not been probed. The `timezone`, `zones`, `rules`, `occurrences` and
 `recurrence` modules are pure functions over bounded Gregorian fields and
-explicit transitions and do not use the `time` module or host zone data. No XSH
-producer defect is claimed here.
+explicit transitions and do not use the `time` module or host zone data. `tzif.complete`
+reads zone files only from the directory it is given. No XSH producer defect is claimed here.
+
+## What stays out
+
+| Left out | Why |
+| --- | --- |
+| BYHOUR, BYMINUTE, BYSECOND, BYWEEKNO, BYYEARDAY, FREQ below DAILY, RDATE periods, RANGE | Not among the fields I0 froze. Each is refused by name. |
+| RSCALE and SKIP (RFC 7529), EXRULE | A later extension and a property RFC 5545 deprecates. Refused by name. |
+| VTODO, VJOURNAL, VALARM times, iTIP scheduling | The denominator is VEVENT. Other components are kept as read. |
+| RFC 6868 caret escapes | An extension; the text stays raw. |
+| Leap seconds | Refused in times. The pinned zone files hold none. |
+| Accounts, servers, a daemon | Excluded by the roadmap. |
+
+## tzdata comparison
+
+`dev/oracle xical` downloads the pinned `tzdata` wheel, which holds the compiled files of IANA
+release 2026f. `reference/tzdata.py` gives each distinct zone to `tzif`, which writes a
+VTIMEZONE for each of six windows of about 30 years. `zones` resolves it, as it would one from a
+file, and converts times around each change and between them. Python's `zoneinfo`, which reads the
+same files with its own code and evaluates their rules itself, gives the expected offsets. All
+204,510 agree. The run also finds every change by scanning, so a change that `tzif` missed would show.
+The two zone files in `fixtures/zoneinfo` must equal those of the release.
+
+Every change is listed as its own component, because some rules have no short form in RFC 5545. Before
+this, 64 changes were allowed in 31 years; Morocco has four a year, so the limit is now 128.
+
+## Free and busy comparison
+
+`reference/freebusy.py` writes 150 calendars with a fixed seed: recurring and single events in
+UTC, in New York and as dates, with every STATUS and TRANSP. `busy` writes a VFREEBUSY for each in
+three windows: two years, some weeks, and a day whose clocks change. libical reads those files, and
+its periods must equal the ones `reference/freebusy.c` joins from libical's own occurrences.
+libical's `icalcomponent_is_busy` counts a tentative event as free. RFC 5545 gives FBTYPE a value
+for it, BUSY-TENTATIVE, so the program reads STATUS and TRANSP itself.
 
 ## Calendar comparison
 
@@ -159,7 +197,7 @@ of 18 of them; both answers are asserted. Among them:
 COUNT=1000000, INTERVAL=1025 and above, and a DURATION whose days and hours together
 exceed 3,660 days are valid. libical expands them and this library refuses them as over
 its limits. BYHOUR, BYMINUTE, BYSECOND, BYWEEKNO, BYYEARDAY, HOURLY rules, RDATE periods, EXRULE and
-RANGE are in the same list and are gaps in this library, not disputes.
+RANGE are in the same list and are left out of this library, not disputes.
 
 ### Three questions the text leaves open
 

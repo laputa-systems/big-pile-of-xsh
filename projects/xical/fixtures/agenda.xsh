@@ -1,8 +1,12 @@
 ##! Print what a calendar file holds between two UTC dates, the second one excluded.
+##! --free-busy writes the busy time of those days as a calendar with a VFREEBUSY instead.
+##! --zoneinfo names a directory of compiled tzdata for the zones the file does not define.
+use busy
 use calendar
 use content
 use occurrences
 use timezone
+use tzif
 use values
 
 pure clock(at: Int) -> Str {
@@ -43,11 +47,27 @@ proc midnight(text: Str) -> Result[Int] {
   Ok(seconds)
 }
 
-cli main(input: Path, from: Str, to: Str) [fs, error] {
-  guard let source = calendar.parse(input.read_bytes()?) else { |error| fail calendar.describe(error) }
-  guard let found = occurrences.expand(source, midnight(from)?, midnight(to)?) else { |error|
-    fail occurrences.describe(error)
+cli main(input: Path, from: Str, to: Str, zoneinfo = "", free_busy = false) [fs, time, error, io] {
+  guard let parsed = calendar.parse(input.read_bytes()?) else { |error| fail calendar.describe(error) }
+  let start = midnight(from)?
+  let end = midnight(to)?
+  var source = parsed
+  if zoneinfo != "" {
+    let last_year = timezone.civil_day(end / 86400).year
+    source = tzif.complete(parsed, fp"{zoneinfo}", last_year) ?? { |error| fail tzif.describe(error) }
   }
+
+  if free_busy {
+    guard let taken = busy.find(source, start, end) else { |error| fail occurrences.describe(error) }
+    let made = busy.component(taken, f"busy-{start}-{end}@{input.name()}", time.now() / 1000000000, start, end)
+    guard let text = calendar.emit(calendar.Calendar([source.components[0], made])) else { |error|
+      fail calendar.describe(error)
+    }
+    io.write_stdout_bytes(bytes.from_text(text))
+    return
+  }
+
+  guard let found = occurrences.expand(source, start, end) else { |error| fail occurrences.describe(error) }
   for occurrence in found {
     guard let text = line(source, occurrence) else { |error| fail calendar.describe(error) }
     print $text

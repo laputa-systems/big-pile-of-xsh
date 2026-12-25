@@ -267,12 +267,13 @@ test a_calendar_with_many_zones_is_expanded {
   assert refusal(many.join("") + twice + events[0]) == "repeated-zone:Z0"
 }
 
-# Two changes a year fit any span up to 248 years, and four a year do not.
-test a_zone_has_at_most_64_changes_in_31_years {
+# Four changes a year fit any span up to 248 years, and six a year do not.
+test a_zone_has_at_most_128_changes_in_31_years {
   let twice = onset("DAYLIGHT", 3, "+0000", "+0100") + onset("STANDARD", 6, "+0100", "+0000")
   let more = onset("DAYLIGHT", 8, "+0000", "+0100") + onset("STANDARD", 10, "+0100", "+0000")
+  let most = onset("DAYLIGHT", 11, "+0000", "+0100") + onset("STANDARD", 12, "+0100", "+0000")
   let daily = event("u", "DTSTART;TZID=M:20110103T090000\r\n")
   let far = 5000000000
-  assert refusal(wrapped(twice) + daily, from: far, to: far + 1) == "0 occurrences"
-  assert refusal(wrapped(twice + more) + daily, from: far, to: far + 1) == "too-many-transitions"
+  assert refusal(wrapped(twice + more) + daily, from: far, to: far + 1) == "0 occurrences"
+  assert refusal(wrapped(twice + more + most) + daily, from: far, to: far + 1) == "too-many-transitions"
 }
