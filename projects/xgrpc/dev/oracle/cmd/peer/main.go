@@ -1,5 +1,7 @@
 // Command peer is an independent gRPC peer for xgrpc: `peer serve` runs the echo
-// service of grpc-go, and `peer call ADDRESS` checks a server that claims to be one.
+// service and the typed Shapes service with grpc-go, `peer call PORT` checks a server that
+// claims to be the first, and `peer shapes PORT` one that claims to be the second.
+// `peer load PORT COUNT` times calls to the first.
 package main
 
 import (
@@ -11,6 +13,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +23,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/encoding/gzip"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -101,6 +106,22 @@ func check(ok bool, format string, args ...any) {
 	}
 }
 
+// load does what fixtures/rpc_load.xsh does: PORT is followed by the number of calls.
+func load(conn *grpc.ClientConn) {
+	count, err := strconv.Atoi(os.Args[3])
+	check(err == nil && count > 0, "how many calls: %v", err)
+	in, out := []byte(strings.Repeat("x", 100)), []byte(nil)
+	times := make([]time.Duration, count)
+	for i := range times {
+		begun := time.Now()
+		err := conn.Invoke(context.Background(), "/echo.Echo/Unary", &in, &out)
+		times[i] = time.Since(begun)
+		check(err == nil && len(out) == 100, "call %d: %v", i, err)
+	}
+	slices.Sort(times)
+	fmt.Println(times[count/2].Microseconds(), times[count*99/100].Microseconds())
+}
+
 func file(name string) string { return os.Getenv("RPC_FILES") + "/" + name }
 
 func main() {
@@ -122,6 +143,7 @@ func main() {
 				{StreamName: "Chat", Handler: chat, ServerStreams: true, ClientStreams: true},
 			},
 		}, nil)
+		registerShapes(server)
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		check(err == nil, "%v", err)
 		fmt.Println(listener.Addr().(*net.TCPAddr).Port)
@@ -138,6 +160,16 @@ func main() {
 	}
 	conn, err := grpc.NewClient("passthrough:///127.0.0.1:"+os.Args[2], grpc.WithTransportCredentials(creds), grpc.WithDefaultCallOptions(grpc.ForceCodec(raw{})))
 	check(err == nil, "%v", err)
+	if os.Args[1] == "load" {
+		load(conn)
+		conn.Close()
+		return
+	}
+	if os.Args[1] == "shapes" {
+		callShapes(conn)
+		conn.Close()
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -158,6 +190,11 @@ func main() {
 	err = conn.Invoke(short, "/echo.Echo/Unary", &in, &out)
 	stop()
 	check(status.Code(err) == codes.DeadlineExceeded, "deadline: %v", err)
+
+	// The server takes no compressed messages and says so.
+	in = []byte("squeeze me")
+	err = conn.Invoke(ctx, "/echo.Echo/Unary", &in, &out, grpc.UseCompressor(gzip.Name))
+	check(status.Code(err) == codes.Unimplemented && strings.Contains(err.Error(), "gzip"), "compressed: %v", err)
 
 	in = []byte("ab")
 	s, err := conn.NewStream(ctx, &grpc.StreamDesc{ServerStreams: true}, "/echo.Echo/Download")

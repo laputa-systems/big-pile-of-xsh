@@ -125,6 +125,18 @@ export pure status_of_reset(code: Int) -> RpcStatus {
   RpcStatus(status, f"the peer reset the stream with HTTP/2 code {code}")
 }
 
+## The status with which a server ends a call whose message it cannot read. `headers` are
+## those of the request. Compressed messages are not supported.
+export pure status_of_frame(problem: frame.FrameError, headers: List[Header]) -> RpcStatus {
+  let encoding = header(headers, "grpc-encoding") ?? "identity"
+  match problem {
+    frame.FrameError.CompressedFlag if encoding == "identity" => RpcStatus(13, "a compressed message without grpc-encoding")
+    frame.FrameError.CompressedFlag => RpcStatus(12, f"messages compressed with {encoding} are not supported")
+    frame.FrameError.MessageTooLarge {limit} => RpcStatus(8, f"the message is longer than {limit} bytes")
+    else => RpcStatus(13, "the message is not framed correctly")
+  }
+}
+
 # The protocol allows eight digits, so a long time is given in seconds.
 pure timeout_text(limit: Int) -> Str {
   if limit <= 99999999 { f"{limit}m" } else { f"{limit / 1000}S" }
@@ -137,6 +149,7 @@ export pure request_headers(metadata: List[Header], timeout_ms: Int? = null) -> 
     entry("te", "trailers"),
     entry("content-type", "application/grpc"),
     entry("user-agent", "xgrpc/0.1"),
+    entry("grpc-accept-encoding", "identity"),
   ]
   let deadline = if let limit = timeout_ms { [entry("grpc-timeout", timeout_text(limit))] } else { [] }
   fixed.extend(deadline).extend(metadata)
@@ -144,7 +157,7 @@ export pure request_headers(metadata: List[Header], timeout_ms: Int? = null) -> 
 
 ## The headers that begin a server's answer.
 export pure response_headers(metadata: List[Header] = []) -> List[Header] {
-  [entry("content-type", "application/grpc")].extend(metadata)
+  [entry("content-type", "application/grpc"), entry("grpc-accept-encoding", "identity")].extend(metadata)
 }
 
 ## What a finished call brought back.

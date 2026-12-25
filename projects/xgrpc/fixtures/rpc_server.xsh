@@ -12,7 +12,7 @@ type Peer = {key: Int, conn: Http2Connection}
 type Call = {
   id: Int,
   path: Str,
-  sent: Str,
+  headers: List[rpc.Header],
   state: rpc.Inbound,
   total: Int,
   out: Bytes,
@@ -116,24 +116,28 @@ cli main(cert = p"", key = p"", secure = false) [fs, net, time, error, io] {
             let started = Call(
               id:,
               path:,
-              sent: rpc.header(headers, "x-sent") ?? "",
+              headers:,
               state: rpc.inbound(),
               total: 0,
               out: b"",
               last: null,
             )
-            if peer.conn.respond(id, 200, headers: rpc.response_headers([rpc.entry("x-seen", started.sent)])) is Ok(_) {
+            if peer.conn.respond(id, 200, headers: rpc.response_headers([rpc.entry("x-seen", rpc.header(headers, "x-sent") ?? "")])) is Ok(_) {
               call = if known { started } else { ended(started, 12, f"unknown method {path}", []) }
             }
           }
           Ok(.Data({id, data, end})) => {
             if let Ok(open) = calls[peer.key].get(id) {
-              if let Ok(next) = rpc.receive(open.state, data, LIMIT) {
-                var current: Call = {...open, state: next.inbound}
-                for message in next.messages { current = take(current, message) }
-                call = if end { close_side(current) } else { current }
-              } else {
-                call = ended(open, 8, "the message is too long", [])
+              match rpc.receive(open.state, data, LIMIT) {
+                Ok(next) => {
+                  var current: Call = {...open, state: next.inbound}
+                  for message in next.messages { current = take(current, message) }
+                  call = if end { close_side(current) } else { current }
+                }
+                Err(problem) => {
+                  let {code, message} = rpc.status_of_frame(problem, open.headers)
+                  call = ended(open, code, message, [])
+                }
               }
             }
           }

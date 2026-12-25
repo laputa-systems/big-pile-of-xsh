@@ -1,9 +1,11 @@
 # xgrpc — Parity Ledger
 
+**Accepted 2026-12-25 on XSH `93f6b993`; from here on maintained on demand.** Core: every row below marked done. Local use: `examples/invoke.xsh` calls any method of a descriptor set from JSON lines, and `examples/shapes_server.xsh` serves a typed one. Limits: Compressed messages wait for XSH.
+
 Frozen denominator for L1 (2026-12-20). Pins: see `reference.lock.json`.
 Normative: protobuf encoding guide; gRPC PROTOCOL-HTTP2.md; RFC 9113 §4.1.
 Status values: `done` (tested), `unsupported` (explicit diagnostic),
-`deferred` (not attempted this slice), `blocker` (needs upstream).
+`excluded` (out of scope, with the reason).
 
 ## L1 — protobuf wire codec (denominator)
 
@@ -17,8 +19,8 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 | uint32/uint64, sint32/sint64 (zigzag) | done | tests/wire.xsh: zigzag_roundtrips |
 | float (binary32) / double (binary64), incl. NaN/±inf/−0.0/subnormals | done | tests/wire.xsh: float_roundtrips, float64_finite_extremes_match_go_oracle, float32_boundaries_and_rounding_match_go_oracle, float_special_bit_patterns; tests/message.xsh: packed_float_boundary_goldens_match_go_oracle |
 | enum (int32 semantics) | done | tests/message.xsh: encode_decode_roundtrip_all_kinds |
-| Nested messages | done (opaque payload) | encode stores payload Bytes; decode returns Message(Bytes). Typed nested decode needs a sub-schema — deferred. |
-| Repeated varints, packed + unpacked | partial | tests/message.xsh: mixed packed and unpacked forms, including descriptors preferring unpacked; Go v1.36.12 oracle |
+| Nested messages | done (opaque payload) | encode stores payload Bytes; decode returns Message(Bytes). Typed nested messages: [below](#typed-messages-from-a-descriptor-set). |
+| Repeated varints, packed + unpacked | done | tests/message.xsh: mixed packed and unpacked forms, including descriptors preferring unpacked; Go v1.36.12 oracle. Every packable kind through `typed`, below |
 | Repeated fixed-width packed fields | done | tests/message.xsh: packed_fixed_width_goldens_match_go_oracle, packed_fixed_decode_ignores_encoding_preference, packed_fixed_rejects_malformed_lengths; Go v1.36.12 oracle |
 | Unknown fields | done (preserved in `Decoded.unknown`) | tests/message.xsh: unknown_fields_are_preserved_not_dropped |
 | Field order freedom | done | tests/message.xsh: field_order_is_not_significant |
@@ -27,7 +29,7 @@ Status values: `done` (tested), `unsupported` (explicit diagnostic),
 | Deterministic encoding | done | encode walks entries in given order; re-encode of decoded message is byte-identical (test) |
 | Descriptor parsing (FileDescriptorProto metadata subset) | done (bounded) | `src/xgrpc/descriptor.xsh` decodes file syntax/name/package, top-level message names and field definitions (name, number, label, type, type_name) through the message codec; tests/descriptor.xsh matches Go descriptorpb v1.36.12 goldens pinned by dev/oracle/descriptor_golden_test.go. Missing/empty names, missing definition keys, invalid field numbers, unknown labels/types, malformed wire fields and unsupported fields are rejected. |
 | FileDescriptorProto decoder, full schema | not extended | `descriptor.decode_file` still rejects nested types, enums, services, options, oneofs and Editions (tests/descriptor.xsh `rejects_unsupported_descriptor_scope`). Use `schema.load` for those. |
-| Code generation from .proto | deferred | L2; no generator framework per campaign rules |
+| Code generation from .proto | excluded | The roadmap allows explicit descriptors instead, and [a descriptor set](#typed-messages-from-a-descriptor-set) gives them; no generator framework |
 | Maps, oneof, presence, evolution in the flat `message` codec | unsupported | Use `typed`, next section. |
 | Well-known types (Timestamp, Duration, wrappers, Any) | done in JSON | See "JSON". On the wire they are plain messages |
 | JSON mapping | done, without extensions | See "JSON" |
@@ -299,8 +301,27 @@ runs the client and the server of this lane and those of gRPC for Go, pinned in
 | Deadlines and cancellation | done | tests/rpc.xsh: `grpc-timeout` is sent, and a call that runs out resets its stream |
 | Status from an HTTP error or a reset | done | tests/rpc.xsh |
 | TLS with ALPN | done | the comparison. The certificate is checked by XSH, also against a CA file |
-| Compressed messages | missing | a message with the compression flag is refused, and `grpc-encoding` is never offered |
-| Name resolution, load balancing, retries, health checks, reflection | not attempted | they are layers on top of a call |
+| Compressed messages | excluded, blocked by XSH | XSH compresses and decompresses files only, so each message would have to pass through the disk ([F-19](FEEDBACK.md#f-19--no-compression-of-bytes-in-memory)). Both sides send `grpc-accept-encoding: identity`. A server ends a compressed call with `UNIMPLEMENTED`, or `INTERNAL` when no encoding was named, as gRPC for Go does; Go's gzip compressor gets that answer from the XSH server |
+| Typed calls | done | `examples/invoke.xsh` and `examples/shapes_server.xsh` against a server and a client written with Go `dynamicpb`: the same JSON from both servers for a call of each kind and an `INVALID_ARGUMENT` |
+| Name resolution, load balancing, retries, health checks, reflection | excluded | they are layers on top of a call |
+
+gRPC's own interoperability runner (C++) is not used: its cases need a server with its test
+service on both ends, and gRPC for Go, the pinned reference, covers the same call kinds,
+metadata, status, deadline and cancellation here.
+
+One measurement: 3,000 unary calls of 100 bytes one after another on a loopback connection,
+Threadripper (Alpine x86_64, busy) with XSH 93f6b993, made with `fixtures/rpc_load.xsh` and
+`peer load`. Median and 99th percentile in microseconds:
+
+| Client | Server | Median | 99th |
+|---|---|---:|---:|
+| Go | Go | 28 | 159 |
+| XSH | Go | 80 | 177 |
+| Go | XSH | 82 | 212 |
+| XSH | XSH | 114 | 293 |
+
+The XSH client took 0.24 s of CPU time for its calls, start included. Peak RSS of the servers was
+19 MB for Go and 25 MB for XSH.
 
 ## Golden evidence
 
@@ -354,7 +375,7 @@ for the independent reference.
 ## Test counts
 
 - `.tools/xsht check projects/xgrpc` — clean.
-- `.tools/xsht test` (from `projects/xgrpc`) — **87 passed, 0 failed**:
-  20 wire, 18 message, 6 frame, 8 descriptor, 23 typed, 8 protojson, 1 growth, 3 http2_exposure
+- `.tools/xsht test` (from `projects/xgrpc`) — **95 passed, 0 failed**:
+  20 wire, 18 message, 6 frame, 8 descriptor, 23 typed, 8 protojson, 1 growth, 8 rpc, 3 http2_exposure
   (`tests/http2_exposure.xsh`: HTTP/2 preface and SETTINGS frame rejected by
   the HTTP/1.1 head parser, HTTP/1.1 gRPC-shaped head accepted).

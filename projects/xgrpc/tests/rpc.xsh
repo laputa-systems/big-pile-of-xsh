@@ -32,6 +32,16 @@ test a_message_over_the_limit_is_refused_from_its_length {
   assert rpc.receive(rpc.inbound(), b"\x01\0\0\0\0", 1000) is Err(.CompressedFlag)
 }
 
+test a_message_that_cannot_be_read_ends_the_call_with_a_status {
+  let gzip = [rpc.entry("grpc-encoding", "gzip")]
+  let compressed: frame.FrameError = .CompressedFlag()
+  assert rpc.status_of_frame(compressed, gzip) == rpc.RpcStatus(12, "messages compressed with gzip are not supported")
+  assert rpc.status_of_frame(compressed, []).code == 13
+  assert rpc.status_of_frame(compressed, [rpc.entry("grpc-encoding", "identity")]).code == 13
+  assert rpc.status_of_frame(.MessageTooLarge(limit: 9), gzip).code == 8
+  assert rpc.header(rpc.response_headers(), "grpc-accept-encoding") == "identity"
+}
+
 test a_status_survives_its_trailers {
   for message in ["", "plain", "100% gone, naïve", "line\nbreak"] {
     let status = rpc.RpcStatus(5, message)
@@ -65,5 +75,46 @@ test every_kind_of_call_over_cleartext { |ctx|
   let check = process.command_argv(ctx.xsh_bin, [xsh, f"{fixtures}/rpc_client.xsh", port])
   let peer = process.spawn_duplex(check, lifetime: 60s)?
   assert (peer.read_stdout_line(64, timeout: 50s)? ?? b"").utf8()?.trim() == "ok"
+  let _ = server.cancel()
+}
+
+# dev/oracle compares the same calls with a server written in Go.
+test typed_calls_print_json { |ctx|
+  let set = f"{ctx.core_dir}/fixtures/typed/lane.binpb"
+  let examples = ctx.core_dir / p"examples"
+  let serve = process.command_argv(ctx.xsh_bin, [f"{ctx.xsh_bin}", f"{examples}/shapes_server.xsh", set])
+  let server = process.spawn_duplex(serve, lifetime: 60s)?
+  let port = (server.read_stdout_line(64, timeout: 10s)? ?? b"").utf8()?.trim()
+  for {method, requests, answers} in [
+    {
+      method: "Watch",
+      requests: r"""{"implicitText":"w","explicitInt":2,"implicitInt":1,"point":{"x":-1,"y":2}}""",
+      answers: [
+        r"""{"name":"w 0","points":[{"x":-1,"y":2}],"center":{"x":-1,"y":2}}""",
+        r"""{"name":"w 1","points":[{"x":-1,"y":2}],"center":{"x":-1,"y":2}}""",
+      ],
+    },
+    {
+      method: "Upload",
+      requests: [r"""{"name":"a","points":[{"x":1,"y":1},{"x":2,"y":2}]}""", r"""{"name":"b"}"""].join("\n"),
+      answers: [r"""{"implicitInt":2,"packed":["2","0"]}"""],
+    },
+    {method: "Get", requests: "{}", answers: []},
+  ] {
+    let path = f"/xgrpc.lane3.Shapes/{method}"
+    let invoke = process.command_argv(ctx.xsh_bin, [f"{ctx.xsh_bin}", f"{examples}/invoke.xsh", set, port, path])
+    let client = process.spawn_duplex(invoke, lifetime: 60s)?
+    let _ = client.write_stdin(bytes.from_text(requests))?
+    client.close_stdin()
+    let printed: List[Str] = collect {
+      while let line = client.read_stdout_line(1000, timeout: 20s)? { yield line as Str }
+    }
+    assert printed == answers, method
+    if answers.is_empty() {
+      let problem = (client.read_stderr(1000, timeout: 5s)? ?? b"") as Str
+      assert problem == "status 3: implicit_text is missing\n"
+    }
+  }
+
   let _ = server.cancel()
 }

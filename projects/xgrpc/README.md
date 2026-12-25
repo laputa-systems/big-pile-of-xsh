@@ -31,7 +31,7 @@ and no code generation. `PARITY.md` has the frozen denominator and the gaps.
   big-endian length) and HTTP/2 9-byte frame headers.
 - `src/xgrpc/rpc.xsh` — metadata, status, deadlines and the messages of a
   call, for both sides, and `call`, which runs one client call to its end.
-- `tests/` — 93 tests: calls between two XSH processes, typed messages and their JSON against Go goldens, golden vectors from the Go protobuf oracle,
+- `tests/` — 95 tests: calls between two XSH processes, typed messages and their JSON against Go goldens, golden vectors from the Go protobuf oracle,
   descriptorpb FileDescriptorProto goldens, roundtrips, packed/unpacked
   equivalence, packed fixed-width goldens and malformed lengths, IEEE
   binary32/binary64 boundary and rounding regressions, negative cases, and
@@ -39,6 +39,9 @@ and no code generation. `PARITY.md` has the frozen denominator and the gaps.
 - `fixtures/rpc_client.xsh`, `fixtures/rpc_server.xsh` — a client and a server
   with a unary call, a stream each way and many two-way calls at once. The
   comparison runs them against gRPC for Go in all four pairings.
+- `examples/invoke.xsh` — calls any method of a descriptor set with JSON messages from
+  standard input and prints the answers as JSON.
+- `examples/shapes_server.xsh` — a small typed service with all four kinds of call.
 - `fixtures/conformance.xsh` — testee for upstream's conformance protocol,
   with Protobuf or JSON as input and output. PARITY.md has the results and says which runner was used.
 - `reference.lock.json` — pins and golden-oracle provenance.
@@ -94,6 +97,14 @@ let answer = reply.messages[0]
 
 For TLS, call `tls_connect` with `alpn: ["h2"]` before `http2_client`. A
 status other than OK is `RpcError.Refused` with its code, message and trailers.
+From the command line, with one JSON message on each line:
+
+```sh
+xsh examples/shapes_server.xsh fixtures/typed/lane.binpb   # prints its port
+echo '{"implicitText":"tri","implicitInt":3,"point":{"x":-1,"y":2}}' |
+    xsh examples/invoke.xsh fixtures/typed/lane.binpb PORT /xgrpc.lane3.Shapes/Get
+```
+
 `call` takes one call at a time. A program with several, and every server,
 takes the events of `next_event` itself and uses the pure half of the module, as
 `fixtures/rpc_server.xsh` does.

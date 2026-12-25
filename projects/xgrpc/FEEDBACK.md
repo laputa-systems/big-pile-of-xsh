@@ -300,3 +300,25 @@ print (pick(b"x") == null)
 The checker knows the narrowed type. The short field has no row that carries it
 to the verifier, which then sees `Bytes?`, and only looks into the fields of a
 literal when the expected type is a plain record.
+
+## F-19 — No compression of bytes in memory
+
+A gRPC message may be compressed on its own. The calls that XSH has work on files:
+
+- `archive.decompress_bytes(source, max_bytes:)` gives `Bytes` with a limit, but reads a file, and
+  not raw DEFLATE or zlib.
+- `compression.transform` knows `gzip`, `zlib` and `deflate-raw`, but goes from file to file and has no
+  limit. The 291,170 bytes of gzip below became a file of 300,000,000.
+
+```xsh
+# head -c 300000000 /dev/zero | gzip > zeros.gz
+compression.transform(source: p"zeros.gz", destination: p"zeros", format: "gzip", decode: true)?
+print f"{p"zeros".metadata()?.size}"
+```
+
+A server would have to write every message to disk and read it back. So xgrpc refuses compressed
+messages, and xcrdt cannot read Automerge's saved documents, whose columns are raw DEFLATE.
+
+- **Expected:** compression and decompression from `Bytes` to `Bytes` for gzip, zlib and raw
+  DEFLATE, with a required or default limit on the result.
+- **Classification:** missing primitive, medium. Seen on `93f6b993`, Linux x86_64.
