@@ -76,6 +76,8 @@ aarch64-apple-darwin unless noted. Integration owner: coordinator.
 | FB-60 | [A regular expression cannot be matched at an offset, and `Regex.find` keeps every match](../projects/xgrpc/FEEDBACK.md): 856 MB for a million matches in 1 MB of text | xgrpc | missing primitive | medium | — | open on `6a1d52c9` |
 | FB-61 | [`Str.parse_float` returns `Infinity` and `NaN`, and `Str.base64_decode` accepts missing padding](../projects/xgrpc/FEEDBACK.md); the contracts of both promise an error | xgrpc | documentation | low | — | open on `6a1d52c9` |
 | FB-62 | [A record literal with a short field that a null check narrowed is refused at run time when an optional record is expected](../projects/xgrpc/FEEDBACK.md), although `xsht check` passes. `payload: payload` runs | XSH tests | bug | low | — | open on `6a1d52c9` |
+| FB-63 | [Compression works on files only](../projects/xgrpc/FEEDBACK.md): no call takes `Bytes`, and raw DEFLATE and zlib are inflated without a limit on the result. 291 KB of gzip became a file of 300 MB | xgrpc, xcrdt | missing primitive | medium | — | open on `93f6b993`. Blocks compressed gRPC messages and Automerge's saved documents |
+| FB-64 | [A handler that returns, behind a statement without a value, is refused at run time](../projects/xpg/FEEDBACK.md), although `xsht check` passes. `let _ =` before the statement avoids it | xpg | bug | low | — | open on `93f6b993` and `5ea434df` |
 
 ### Naming an argument
 
