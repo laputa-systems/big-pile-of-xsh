@@ -29,8 +29,8 @@
       "status": "reference/wasm_tools.sh runs the last release before the pinned commit. Its validator judges the modules of reference/malformed.txt, and its printer reads modules that xwasm encoded again.",
       "binaries": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-musl.tar.gz",
-          "sha256": "91fd5f0ed2cde8a8b180fb5dffffee6f0b058f7169bbaac4042c63dfbda21d86"
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz",
+          "sha256": "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1"
         },
         "aarch64-unknown-linux-gnu": {
           "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-aarch64-linux.tar.gz",
