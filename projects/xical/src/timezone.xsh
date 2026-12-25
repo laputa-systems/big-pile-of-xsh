@@ -28,8 +28,9 @@ export type Transition = {at: Int, from_offset: Int, to_offset: Int}
 ## A synthetic timezone: initial offset plus ordered explicit transitions.
 export type Timezone = {initial_offset: Int, transitions: List[Transition]}
 
-## Maximum explicit transitions accepted in one timezone.
-export const MAX_TRANSITIONS = 64
+## Maximum explicit transitions accepted in one timezone. A zone resolved for 31 years has
+## up to 92 in tzdata 2026f, for Asia/Gaza.
+export const MAX_TRANSITIONS = 128
 
 ## Minimum supported UTC instant in seconds since the Unix epoch.
 export const MIN_UTC = -62135596800

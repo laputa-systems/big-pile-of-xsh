@@ -1,4 +1,7 @@
-"""Verify XSH output and regenerate independent PyArrow streams."""
+"""Verify XSH output and regenerate independent PyArrow streams.
+
+Usage: interop.py [--write | CORPUS], where CORPUS is an unpacked apache/arrow-testing.
+"""
 
 from pathlib import Path
 import sys
@@ -7,6 +10,7 @@ import pyarrow as pa
 
 fixtures = Path(__file__).parent
 write = sys.argv[1:] == ["--write"]
+corpus = None if write or not sys.argv[1:] else Path(sys.argv[1]).resolve()
 
 schema = pa.schema([
     ("id", pa.int32()), ("score", pa.float64()), ("name", pa.string()),
@@ -487,6 +491,8 @@ SAMPLE = {
 def texts(array):
     """The text that show.xsh prints for each value."""
     kind = array.type
+    if isinstance(kind, pa.BaseExtensionType):
+        return texts(array.storage)
     if pa.types.is_dictionary(kind):
         return texts(array.dictionary_decode())
     if pa.types.is_struct(kind):
@@ -739,3 +745,80 @@ with TemporaryDirectory() as directory:
         whole = pa.record_batch([pa.array(["a", "a"]), pa.array(values, pa.int64())], names=["key", "value"])
         done = demo(write_stream([whole]), directory)
         assert done.returncode == 3 and message in done.stderr, done
+
+
+def computed(batch, positions, mask):
+    """What take, filter and min_max of PyArrow give, as show.xsh prints it."""
+    extremes = []
+    for name, values in zip(batch.schema.names, batch.columns):
+        kind = values.type
+        if pa.types.is_integer(kind) or pa.types.is_floating(kind) or pa.types.is_temporal(kind):
+            # min_max has no kernel for durations, so times are compared as the integers they hold.
+            if pa.types.is_temporal(kind):
+                values = values.view(pa.int32() if kind.bit_width == 32 else pa.int64())
+            found = pc.min_max(values)
+            pair = pa.array([found["min"].as_py(), found["max"].as_py()], values.type).view(kind)
+            extremes.append(described([pa.record_batch([pair], names=[name])]))
+        else:
+            extremes.append("-")
+    taken = [batch.take(pa.array(positions, pa.int64())), batch.filter(pa.array(mask, pa.bool_()))]
+    return described(taken) + "\t" + " ".join(extremes)
+
+
+with TemporaryDirectory() as directory:
+    random = Random(13)
+    words_of = lambda items: " ".join("n" if item is None else str(int(item)) for item in items)
+    lines, expected = [], []
+    for name, batches in tables.items():
+        for item in batches[:2]:
+            rows = item.num_rows
+            positions = [None if not rows or random.random() < 0.2 else random.randrange(rows)
+                         for _ in range(random.choice((0, 3, rows + 5)))]
+            mask = [random.choice((True, False, None)) for _ in range(rows)]
+            lines.append("\t".join((b64encode(write_stream([item])).decode(), words_of(positions), words_of(mask))))
+            expected.append(computed(item, positions, mask))
+    source = Path(directory, "computed")
+    source.write_text("\n".join(lines) + "\n")
+    done = subprocess.run(["xsh", "fixtures/show.xsh", "compute", source],
+                          capture_output=True, text=True, cwd=fixtures.parent)
+    assert done.returncode == 0, done.stderr
+    for actual, wanted in zip(done.stdout.splitlines(), expected, strict=True):
+        assert actual == wanted, (actual, wanted)
+    print(f"PyArrow {pa.__version__} and XSH took, filtered and compared the rows of {len(expected)} batches alike")
+
+if corpus:
+    # The integration files hold every type in many versions of the format; the others are
+    # inputs that once broke the C++ reader.
+    found = sorted(path for folder in ("arrow-ipc-file", "arrow-ipc-stream")
+                   for path in (corpus / "data" / folder).rglob("*")
+                   if path.is_file() and not path.name.endswith((".json.gz", ".md")))
+    assert found, corpus
+    data = [path.read_bytes() for path in found]
+    alike = 0
+    refused = {"integration": [], "fuzz": []}
+    reasons = {}
+    unsupported = {
+        "big-endian streams are unsupported", "compressed record batches are unsupported",
+        "invalid IPC continuation marker", "only utf8 dictionaries are supported",
+        "unsupported metadata version", "unsupported type id in schema",
+    }
+    with TemporaryDirectory() as directory:
+        for path, item, (verdict, text) in zip(found, data, values_of(data, directory), strict=True):
+            group = "integration" if "integration" in path.parts else "fuzz"
+            try:
+                batches = read_any(item)
+            except (pa.ArrowException, OSError, UnicodeDecodeError) as problem:
+                assert verdict == "err", (path, str(problem), text[:300])
+                refused[group].append(path)
+                continue
+            if verdict == "ok":
+                assert text == described(batches), path
+                alike += 1
+            else:
+                assert text in unsupported, (path, text)
+                reasons.setdefault((text, group), []).append(path.name)
+    print(f"arrow-testing: PyArrow and XSH refused {sum(map(len, refused.values()))} of {len(found)} files and read {alike} alike; "
+          f"XSH alone refused {sum(map(len, reasons.values()))}")
+    for (reason, group), names in sorted(reasons.items()):
+        print(f"  {len(names)} {group}: {reason}: {' '.join(sorted({name.split('.')[0] for name in names}))}")
+    print(f"  refused by both: {len(refused['fuzz'])} fuzz, {len(refused['integration'])} integration")

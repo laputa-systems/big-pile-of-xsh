@@ -2,7 +2,8 @@
 ##! Usage: xsh reference/replica_probe.xsh SCENARIOS.json
 ##! A scenario has replicas, changes made elsewhere and steps. A step makes a
 ##! change on one replica, delivers changes to it by number, or offers changes
-##! that it may refuse. One JSON line per step reports what the replica holds.
+##! that it may refuse, or writes it to a file or reads it from one. One JSON line
+##! per step reports what the replica holds.
 
 use replica
 
@@ -153,6 +154,14 @@ proc replay(scenario: Scenario) {
       states[at] = state
       held[at] = pending
       print (json.encode(view(state, "", pending.len())?)?)
+    } else if step.kind == "save" {
+      # The replica goes on from what it reads back.
+      let data = replica.save(states[at])?
+      states[at] = replica.load(data)?
+      print (json.encode(view(states[at], data.hex(), held[at].len())?)?)
+    } else if step.kind == "load" {
+      states[at] = replica.load(made[step.changes[0]])?
+      print (json.encode(view(states[at], "", 0)?)?)
     } else if step.kind == "check" {
       let _ = replica.validate(states[at])?
       print (json.encode(replica.show(states[at]))?)

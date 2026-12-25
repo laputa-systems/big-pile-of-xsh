@@ -106,7 +106,7 @@ test reject_malformed_timezones {
   let bad_offset = timezone.Timezone(86400, [])
   assert timezone.validate(bad_offset) is Err(.InvalidOffset)
   let many: List[timezone.Transition] = collect {
-    for index in range(65) {
+    for index in range(timezone.MAX_TRANSITIONS + 1) {
       let from = if index % 2 == 0 { -18000 } else { -14400 }
       let to = if index % 2 == 0 { -14400 } else { -18000 }
       yield timezone.Transition(

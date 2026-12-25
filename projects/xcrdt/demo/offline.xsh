@@ -88,4 +88,8 @@ proc main() [error, io] {
   let last = replica.deliver(ana_both, [settled.change])?.state
   assert replica.objects(last) == replica.objects(settled.state)
   report("Settled", last)
+
+  # Both keep the plan as a file.
+  let kept = replica.load(replica.save(last)?)?
+  assert replica.objects(kept) == replica.objects(last) and replica.heads(kept) == replica.heads(last)
 }

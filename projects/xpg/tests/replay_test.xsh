@@ -4,7 +4,11 @@
 ##! order of replies. `typed_check.xsh` asks the pinned server for the same
 ##! cases where it can produce them.
 
+use src.copy
+
 use src.pg
+
+use src.pool
 
 use src.typed
 
@@ -16,6 +20,8 @@ type Backend = {child: ProcessHandle, dir: Path, conn: pg.PgConn}
 
 # Process 7 with the key 9.
 const KEY = b"\0\0\0\x07\0\0\0\t"
+
+const RAISED = b"SNOTICE\0VNOTICE\0C00000\0Mhalfway\0Hgo on\0\0"
 
 const NOT_UTF8 = b"SERROR\0VERROR\0C22P02\0Mbad \xe9\0\0"
 
@@ -389,4 +395,124 @@ test a_result_needs_its_description_and_its_completion { |ctx|
   assert [r.command_tag for r in pg.query_all(conn, "BEGIN; SELECT")?.results] == ["BEGIN", "SELECT 1"]
   assert pg.query(conn, "SELECT")?.result.rows[0][0] == "3"
   let _ = seen(backend)?
+}
+
+pure tagged(tag: Str, status = b"I") -> Result[Step, pg.PgError] {
+  step("Q", [message("C", pg.text_bytes(tag + "\0")?)?, message("Z", status)?])
+}
+
+test copy_out_gives_the_data_and_what_was_said_meanwhile { |ctx|
+  let backend = replay(
+    ctx,
+    [
+      step(
+        "Q",
+        [
+          message("N", RAISED)?,
+          message("H", b"\0\0\x02\0\0\0\0")?,
+          message("d", b"1\ta\n")?,
+          message("A", b"\0\0\0\x09news\0ready\0")?,
+          message("d", b"2\t\\N\n")?,
+          message("c")?,
+          message("C", b"COPY 2\0")?,
+          ready()?,
+        ],
+      ),
+      executed(1)?,
+      executed(2)?,
+    ],
+  )?
+  let begun = copy.open_out(backend.conn, "COPY t TO STDOUT")?
+  assert begun.columns == 2 and ! begun.binary
+  let piece = copy.read(begun)?
+  assert piece.data == b"1\ta\n2\t\\N\n" and piece.tag == "COPY 2"
+  let conn = piece.copy.conn
+  assert conn.notices == [pg.Notice(severity: "NOTICE", code: "00000", message: "halfway", detail: null, hint: "go on")]
+  assert conn.notifications == [pg.Notification(pid: 9, channel: "news", payload: "ready")]
+  assert_in_step(conn)
+}
+
+test a_copy_out_that_breaks_off_is_an_error { |ctx|
+  let backend = replay(
+    ctx,
+    [
+      step("Q", [message("H", b"\0\0\x01\0\0")?, message("d", b"1\n")?, server_error("ERROR")?, ready()?]),
+      executed(1)?,
+      executed(2)?,
+      step("Q", [message("H", b"\0\0\x01\0\0")?, message("d", b"1\n")?, message("D", b"\0\0")?]),
+    ],
+  )?
+  assert copy.read(copy.open_out(backend.conn, "COPY t TO STDOUT")?) is Err(.Server {code: "55000", ..})
+  assert_in_step(backend.conn)
+  # A row outside a result loses the place in the stream.
+  assert copy.read(copy.open_out(backend.conn, "COPY t TO STDOUT")?) is Err(.Closed {..})
+  assert pg.query(backend.conn, "SELECT 1") is Err(_)
+}
+
+test copy_in_sends_the_data_and_waits_for_the_verdict { |ctx|
+  let backend = replay(
+    ctx,
+    [
+      step("Q", [message("G", b"\0\0\x01\0\0")?]),
+      step("c", [message("C", b"COPY 1\0")?, ready()?]),
+      step("Q", [message("G", b"\0\0\x01\0\0")?]),
+      step("c", [server_error("ERROR")?, ready()?]),
+      step("Q", [message("G", b"\0\0\x01\0\0")?]),
+      step("f", [server_error("ERROR")?, ready()?]),
+      step("Q", [message("I")?, ready()?]),
+    ],
+  )?
+  let first = copy.open_in(backend.conn, "COPY t FROM STDIN")?
+  copy.write(first, b"x".repeat(70000)?)
+  copy.write(first, b"\n")
+  assert copy.finish(first)?.tag == "COPY 1"
+  let second = copy.open_in(backend.conn, "COPY t FROM STDIN")?
+  assert copy.finish(second) is Err(.Server {code: "55000", ..})
+  let third = copy.open_in(backend.conn, "COPY t FROM STDIN")?
+  assert copy.abort(third, "no more")?.transaction_status == .Idle
+  assert seen(backend)?[1..] == ["Q", "d", "d", "d", "c", "Q", "c", "Q", "f", "Q", "X"]
+}
+
+test a_commit_that_rolled_back_is_an_error { |ctx|
+  let backend = replay(
+    ctx,
+    [
+      tagged("BEGIN", status: b"T")?,
+      tagged("COMMIT")?,
+      tagged("BEGIN", status: b"T")?,
+      tagged("ROLLBACK")?,
+      tagged("BEGIN", status: b"T")?,
+      tagged("ROLLBACK")?,
+    ],
+  )?
+  let open = pg.begin(backend.conn)?
+  assert pg.begin(open) is Err(.Protocol {..})
+  let saved = pg.commit(open)?
+  assert saved.transaction_status == .Idle
+  assert pg.commit(pg.begin(saved)?) is Err(.Server {code: "25P02", ..})
+  assert pg.rollback(pg.begin(saved)?)?.transaction_status == .Idle
+}
+
+test a_pool_resets_a_connection_or_drops_it { |ctx|
+  let backend = replay(
+    ctx,
+    [
+      step("Q", [message("I")?, ready()?]),
+      tagged("ROLLBACK")?,
+      tagged("DISCARD ALL")?,
+      step("Q", [message("I")?, ready()?]),
+      tagged("ROLLBACK")?,
+      step("Q", [server_error("ERROR")?, ready()?]),
+    ],
+  )?
+  let target = pool.Target(host: "127.0.0.1", port: 1, user: "xpg", database: "db")
+  let one = pool.take({...pool.create(target, 1), idle: [backend.conn]})?
+  assert pool.take(one.pool) is Err(.Exhausted {size: 1})
+  let back = pool.give(one.pool, one.conn)
+  assert back.idle.len() == 1 and back.out == 0
+  let again = pool.take(back)?
+  let dropped = pool.give(again.pool, again.conn)
+  assert dropped.idle.is_empty() and dropped.out == 0
+  assert pg.query(again.conn, "SELECT 1") is Err(_)
+  assert pool.take(dropped) is Err(.Failed {..})
 }

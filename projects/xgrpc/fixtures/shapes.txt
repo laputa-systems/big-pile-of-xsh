@@ -1,0 +1,5 @@
+Get {"implicitText":"tri","implicitInt":3,"point":{"x":-1,"y":2,"label":"é"}}
+Watch {"implicitText":"w","implicitInt":1,"explicitInt":2,"point":{"x":-1,"y":2}}
+Upload {"name":"a","points":[{"x":1,"y":1},{"x":2,"y":2}]}|{"name":"b"}
+Talk {"explicitText":"","packed":["18446744073709551615"]}|{"choiceState":"STATE_ON"}|{}
+Get {}

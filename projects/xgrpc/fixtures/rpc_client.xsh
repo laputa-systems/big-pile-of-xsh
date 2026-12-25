@@ -7,6 +7,19 @@ use xgrpc.rpc
 
 type Turn = {state: rpc.Inbound, turn: Int}
 
+# The status code that ends a call without an answer.
+proc answer(conn: Http2Connection, id: Int) -> Result[Int, Error] {
+  while true {
+    match conn.next_event(timeout: 5s) {
+      Ok(.Response({id: from, status, headers, end})) if from == id => return Ok(rpc.status_of(headers, status).code) when end
+      Ok(.Trailers({id: from, headers})) if from == id => return Ok(rpc.status_of(headers, 200).code)
+      Ok(.Reset({id: from, code})) if from == id => return Ok(rpc.status_of_reset(code).code)
+      Err(problem) => return Err(problem)
+      else => {}
+    }
+  }
+}
+
 cli main(port: Int, ca = p"", secure = false) [fs, net, env, time, error, io] {
   let sock = net.connect("127.0.0.1", port, timeout: 5s)?
   if secure { sock.tls_connect("localhost", ca_certificate: ca, timeout: 5s, alpn: ["h2"]) }
@@ -40,6 +53,16 @@ cli main(port: Int, ca = p"", secure = false) [fs, net, env, time, error, io] {
   let block = b"u".repeat(30000)?
   let upload = rpc.call(conn, "localhost", "/echo.Echo/Upload", [block for _ in range(100)])?
   assert upload.messages == [b"3000000"]
+
+  # A compressed message is refused, and why depends on whether its encoding was named.
+  for {headers, code} in [
+    {headers: [], code: 13},
+    {headers: [rpc.entry("grpc-encoding", "unheard-of")], code: 12},
+  ] {
+    let id = conn.request("POST", "/echo.Echo/Unary", "localhost", headers: rpc.request_headers(headers), timeout: 5s)?
+    conn.send(id, b"\x01\0\0\0\x01x", end: true, timeout: 5s)
+    assert answer(conn, id)? == code
+  }
 
   # Twenty two-way calls at once, each of twenty turns.
   var turns: Map[Int, Turn] = {}

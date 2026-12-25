@@ -24,7 +24,7 @@ xsh examples/aggregate.xsh count POINTS 9 5
 
 `POINTS` holds a latitude and a longitude in degrees on each line. The output has one `resolution cell count` row for each occupied cell, first at resolution 9 and then at 5.
 
-Not implemented: vertex and directed edge indexes, local IJ coordinates, cells to polygons, areas and edge lengths, and batch interfaces. This is not H3 milestone acceptance: a workload of a million points is unmeasured.
+Not implemented: vertex and directed edge indexes, local IJ coordinates, cells to polygons, areas and edge lengths, and batch interfaces. The roadmap asks for none of them. A million points take about two and a half minutes, 80 times as long as in H3 ([cost](PARITY.md#aggregation-example)).
 
 From this directory, use the root admitted XSH tools and run `xsht check .`, `xsht lint .`, `xsht fmt --check .`, and `xsht test`. See `PARITY.md` for evidence and gaps.
 

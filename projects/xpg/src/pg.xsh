@@ -58,7 +58,14 @@ export enum TransactionStatus { Idle, InTransaction, FailedTransaction }
 ## the roots of the system, or only under those in the PEM file `ca_certificate`.
 export type Tls = {server_name: Str, ca_certificate: Path? = null}
 
-## PgConn (public).
+## A message of the server that is no error, such as that of RAISE NOTICE.
+export type Notice = {severity: Str, code: Str, message: Str, detail: Str?, hint: Str?}
+
+## A message that a NOTIFY sent to a channel this connection listens to.
+export type Notification = {pid: Int, channel: Str, payload: Str}
+
+## A connection. `notices` and `notifications` hold what came with the last request,
+## each at most MAX_NOTICES, the first ones.
 export type PgConn = {
   sock: TcpConnection,
   host: Str,
@@ -70,7 +77,12 @@ export type PgConn = {
   backend_key: Int,
   closed: Bool,
   tls: Tls? = null,
+  notices: List[Notice] = [],
+  notifications: List[Notification] = [],
 }
+
+## Notices and notifications kept for one request. Later ones are dropped.
+export const MAX_NOTICES = 256
 
 ## CstrResult (public).
 export type CstrResult = {value: Str, next: Int}
@@ -706,6 +718,38 @@ export proc exchange(
   Ok(Exchange(reply.conn, reply.messages))
 }
 
+pure notice(body: Bytes) -> Result[Notice, PgError] {
+  if let PgError.Server {severity, code, message, detail, hint, ..} = parse_error_response(body)? {
+    return Ok(Notice(severity:, code:, message:, detail:, hint:))
+  }
+
+  Err(.Protocol("a notice without fields"))
+}
+
+pure notification(body: Bytes) -> Result[Notification, PgError] {
+  let pid = be32_signed_at(body, 0)?
+  let channel = cstr_at(body, 4)?
+  let payload = cstr_at(body, channel.next)?
+  Ok(Notification(pid:, channel: channel.value, payload: payload.value))
+}
+
+## The connection after a message that can come at any time: a notice, a notification
+## or a changed setting. Null for any other message.
+export pure heard(conn: PgConn, msg: WireMessage) -> Result[PgConn?, PgError] {
+  match msg.kind {
+    "S" => Ok(conn)
+    "N" => {
+      return Ok(conn) when conn.notices.len() >= MAX_NOTICES
+      Ok({...conn, notices: conn.notices.push(notice(msg.body)?)})
+    }
+    "A" => {
+      return Ok(conn) when conn.notifications.len() >= MAX_NOTICES
+      Ok({...conn, notifications: conn.notifications.push(notification(msg.body)?)})
+    }
+    else => Ok(null)
+  }
+}
+
 # An Err from here means that the place in the message stream is lost. An
 # error that leaves it known is the `failure` of the reply.
 proc converse(
@@ -715,7 +759,7 @@ proc converse(
   max_reply: Int,
   cancel_after: Duration?,
 ) -> Result[Reply, PgError] {
-  var working = conn
+  var working: PgConn = {...conn, notices: [], notifications: []}
   var messages: List[WireMessage] = []
   var held = 0
   var failure: PgError? = null
@@ -739,8 +783,12 @@ proc converse(
       continue
     }
 
+    if let next = heard(working, msg)? {
+      working = next
+      continue
+    }
+
     match msg.kind {
-      "N" | "S" | "A" => {}
       "R" => let _ = parse_authentication(msg.body)?
       "E" => {
         let error = parse_error_response(msg.body) ?? { |malformed| malformed }
@@ -1061,6 +1109,51 @@ export proc query_params(
 
   fail .Protocol("missing Execute completion") unless complete
   Ok(ExtendedOutcome(conn: done.conn, result: QueryResult(command_tag:, columns:, rows:), suspended:))
+}
+
+## The isolation levels of a transaction.
+export enum Isolation { ReadCommitted, RepeatableRead, Serializable }
+
+## Begin a transaction. A connection that is already in one is refused, because the
+## server would only warn and go on in the open one.
+export proc begin(conn: PgConn, isolation: Isolation = .ReadCommitted, read_only = false) -> Result[PgConn, PgError] {
+  fail .Protocol("a transaction is already open") unless conn.transaction_status == .Idle
+
+  let level = match isolation {
+    ReadCommitted => "READ COMMITTED"
+    RepeatableRead => "REPEATABLE READ"
+    Serializable => "SERIALIZABLE"
+  }
+  let access = if read_only { "READ ONLY" } else { "READ WRITE" }
+  Ok(query(conn, f"BEGIN ISOLATION LEVEL {level} {access}")?.conn)
+}
+
+## Commit. The server answers the COMMIT of a failed transaction with a rollback and no
+## error. That is `Server` with code 25P02 here, so that lost work is not taken for saved.
+export proc commit(conn: PgConn) -> Result[PgConn, PgError] {
+  let done = query(conn, "COMMIT")?
+  if done.result.command_tag == "ROLLBACK" {
+    fail .Server(
+      severity: "ERROR",
+      code: "25P02",
+      message: "the transaction had failed and was rolled back",
+      detail: null,
+      hint: null,
+      position: null,
+      schema: null,
+      table: null,
+      column: null,
+      data_type: null,
+      constraint: null,
+    )
+  }
+
+  Ok(done.conn)
+}
+
+## Roll back, also after an error. Without an open transaction the server only warns.
+export proc rollback(conn: PgConn) -> Result[PgConn, PgError] {
+  Ok(query(conn, "ROLLBACK")?.conn)
 }
 
 ## What `cancel` needs to know. The key is a secret: whoever has it can stop

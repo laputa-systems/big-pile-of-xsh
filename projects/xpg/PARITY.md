@@ -1,5 +1,7 @@
 # xpg parity ledger
 
+**Accepted 2026-12-25 on XSH `93f6b993`; from here on maintained on demand.** Core: the L1 and L2 tables. Local use: `src/main.xsh` runs SQL from a shell, and `examples/report.xsh` writes a report. Limits: The excluded rows give their reasons.
+
 Frozen at L0/L1 plus the bounded L2 extended-query slice, 2026-12-20. Typed
 prepared statements and portals added 2026-12-22. Pins in
 `reference.lock.json`. The 16.16 run covered startup, simple queries, NULL and syntax-error
@@ -68,10 +70,9 @@ packet regression also runs in the ordinary `xsh ../../dev/test.xsh` suite.
 
 | Feature | Status | Reason |
 | --- | --- | --- |
-| Cleartext / MD5 password auth | NOT IMPLEMENTED | `PgError.Auth` boundary; no password primitive needed for MD5 hash (see FEEDBACK) |
+| Cleartext / MD5 password auth | EXCLUDED | Cleartext hands the password to whoever answers, and PostgreSQL has deprecated MD5 passwords since version 18. Both requests fail with `PgError.Auth` before anything is sent. |
 | SCRAM-SHA-256, TLS | done later | See [Login](#login) |
-| Transactions (BEGIN/COMMIT/ROLLBACK control) | NOT IMPLEMENTED | BEGIN and ROLLBACK exercised via simple SQL, no transaction API |
-| COPY, notices-as-events, pooling | NOT IMPLEMENTED | L2/L3 |
+| Transactions, COPY, notices, pooling | done later | See [COPY, notices, transactions and the pool](#copy-notices-transactions-and-the-pool) |
 
 ## Bounded extended-query slice (2026-12-20)
 
@@ -173,13 +174,35 @@ error text that are still not UTF-8 become U+FFFD.
 
 Differences from pgx, on purpose:
 
-- COPY is refused. `COPY ... TO STDOUT` still runs on the server, and its data
-  is dropped.
+- Outside `copy.xsh` COPY is refused. `COPY ... TO STDOUT` still runs on the server, and its
+  data is dropped.
 - A column in text format is refused by `execute`, `open_portal` and `fetch`.
 - `PgError.Server` holds the untranslated severity when the server sends it.
 - `fetch` describes the portal again and refuses other columns than the
   `Portal` holds. A new portal with the same name and equal columns is read
   without an error.
+
+## COPY, notices, transactions and the pool
+
+`reference/copy_steps.json` holds 32 steps: queries, COPY in both directions and COPY that the
+client gives up. `TestCopyTranscript` runs them with pgconn and stores what it saw in the
+table `xpg_copies`: command tags, the size and SHA-256 of the data, errors, notices,
+notifications and the transaction status. `tests/copy_check.xsh` runs the same steps and
+compares the 113 lines. They cover text, CSV and binary format, 20,000 rows each way, a
+row of 1 MB, tabs, line ends and NULL, no rows, data that ends inside a row, bad rows, a check
+and a key that fail, a table that does not exist, COPY inside a transaction, and
+`LISTEN`, `NOTIFY` and `RAISE` with all fields.
+
+The rest has no counterpart in pgx, so the same script checks it on the pinned server alone: another
+statement in place of a COPY or beside one, a long COPY that is stopped early, more than 256 notices,
+the isolation levels, and a COMMIT that the server answers with a rollback. pgx also reports that one as
+an error. `tests/pool_check.xsh` leaves a setting, a prepared statement, a temporary table, a lock, a
+`LISTEN` and a failed transaction on a connection, takes it from the pool again and finds
+none of them. It then has the server end idle and used connections. `tests/replay_test.xsh` holds five offline
+tests of the same calls.
+
+The pool is a value for one thread of control. Nothing waits for a connection: with all of
+them out, `take` fails at once.
 
 ### Many rows
 
@@ -198,7 +221,7 @@ pgx was not measured.
 `TestReport` lets the server alone write the report of `examples/report.xsh`
 for 5,000 orders, and `postgres_check.xsh` compares the seven lines.
 
-## L2 denominator (partial)
+## L2 denominator
 
 | Feature | Status | Evidence |
 | --- | --- | --- |
@@ -209,12 +232,15 @@ for 5,000 orders, and `postgres_check.xsh` compares the seven lines.
 | One-dimensional arrays of those types | PASS (pinned 20devel, pgx transcript) | same; several dimensions and lower bounds other than 1 are refused |
 | Limit on the whole reply of every request | PASS (pinned 20devel) | `reply_limits` in `tests/typed_check.xsh` |
 | Cancel with the backend key, by time limit or from another process | PASS (pinned 20devel, pgx transcript) | `cancel` steps, `cancels` in `tests/typed_check.xsh` |
-| Interval, time, enum, range, composite and other typed codecs | NOT IMPLEMENTED | `execute` and `open_portal` refuse such columns before sending |
+| Interval, time, enum, range, composite and other typed codecs | EXCLUDED: uncommon types | `execute` and `open_portal` refuse such columns before sending |
 | SCRAM-SHA-256 without channel binding | PASS (pinned 20devel) | `tests/login_check.xsh`, `tests/login_test.xsh`, `tests/scram_test.xsh` |
 | TLS with a checked certificate, cancel included | PASS (pinned 20devel, OpenSSL) | `tests/login_check.xsh`, `tests/login_test.xsh` |
-| Channel binding (SCRAM-SHA-256-PLUS), client certificates, SASLprep | NOT IMPLEMENTED | A password that needs SASLprep is refused |
-| Transactions and rollback API | NOT IMPLEMENTED | BEGIN/ROLLBACK issued as simple SQL; status observed only |
-| Notices as events, COPY in/out, pooling | NOT IMPLEMENTED | COPY is refused on every path and the connection stays usable |
+| Channel binding (SCRAM-SHA-256-PLUS), client certificates, SASLprep | EXCLUDED | XSH's TLS gives neither the server's certificate nor a way to send one, and it has no Unicode normalization. TLS always checks the server's certificate. A password that needs SASLprep is refused |
+| Transactions with isolation level, commit and rollback | PASS (pinned 20devel) | `tests/copy_check.xsh`, `tests/replay_test.xsh` |
+| COPY in and out, a piece at a time | PASS (pinned 20devel, pgx transcript) | same |
+| Notices and notifications | PASS (pinned 20devel, pgx transcript) | same; at most 256 of each for one request |
+| Pool with health check and reset | PASS (pinned 20devel) | `tests/pool_check.xsh`, `tests/replay_test.xsh` |
+| Command line | PASS (by hand on 20devel) | `src/main.xsh` |
 
 ### Login
 
@@ -232,8 +258,7 @@ constant-time check, `random.secure_bytes` and `TcpConnection.tls_connect`.
   an unknown CA and a role with 700,000 rounds. `dev/oracle xpg` builds the server with
   OpenSSL and makes a CA and a certificate for each run.
 
-Each remaining item needs an explicit disposition before being marked
-done; none is silently claimed.
+An ORM, migrations, logical replication and a server are outside the lane.
 
 ## Denominator changes
 
@@ -253,3 +278,5 @@ done; none is silently claimed.
   types and named portals with Close moved from excluded to covered.
 - 2026-12-22 (L2 slice): seven more types, arrays, cancellation and a limit on
   every reply moved from excluded to covered.
+- 2026-12-25 (L2): COPY, notices, transactions, the pool and the command line moved from
+  excluded to covered. The rest is excluded with the reason in its row.

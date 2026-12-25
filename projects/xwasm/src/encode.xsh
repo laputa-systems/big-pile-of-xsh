@@ -461,31 +461,55 @@ pure encode_data(segments: List[decode.Data]) -> Result[Bytes, EncodeError] {
   section(11, bytes.concat([leb_u(segments.len())?, @parts]))
 }
 
-## Encodes a decoded module back to binary form, without custom sections.
+pure customs(m: decode.WasmModule, after: Int) -> Result[Bytes, EncodeError] {
+  let parts = [
+    section(0, bytes.concat([leb_u(custom.name.byte_len())?, bytes.from_text(custom.name), custom.content]))?
+    for custom in m.customs
+    if custom.after == after
+  ]
+  Ok(bytes.concat(parts))
+}
+
+## Encodes a decoded module back to binary form. Custom sections keep their places.
 export pure encode(m: decode.WasmModule) -> Result[Bytes, EncodeError] {
   let parts = collect {
     yield byte_vec([0, 97, 115, 109, 1, 0, 0, 0])?
+    yield customs(m, 0)?
     yield encode_types(m.types)? unless m.types.is_empty()
 
+    yield customs(m, 1)?
+    # An empty import section is not written again.
+    yield customs(m, 2)?
     yield encode_func_types(m.func_types)? unless m.func_types.is_empty()
 
+    yield customs(m, 3)?
     yield encode_tables(m.tables)? unless m.tables.is_empty()
 
+    yield customs(m, 4)?
     yield encode_memories(m.memories)? unless m.memories.is_empty()
 
+    yield customs(m, 5)?
     yield encode_globals(m.globals)? unless m.globals.is_empty()
 
+    yield customs(m, 6)?
     yield encode_exports(m.exports)? unless m.exports.is_empty()
 
+    yield customs(m, 7)?
     if let func = m.start { yield section(8, leb_u(func)?)? }
 
+    yield customs(m, 8)?
     yield encode_elements(m.elements)? unless m.elements.is_empty()
 
+    yield customs(m, 9)?
     yield section(12, leb_u(m.data.len())?)? when m.has_data_count
 
+    yield customs(m, 12)?
     yield encode_code(m.bodies)? unless m.bodies.is_empty()
 
+    yield customs(m, 10)?
     yield encode_data(m.data)? unless m.data.is_empty()
+
+    yield customs(m, 11)?
   }
 
   Ok(bytes.concat(parts))

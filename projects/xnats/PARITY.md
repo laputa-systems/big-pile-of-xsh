@@ -1,5 +1,7 @@
 # Parity ledger — xnats (L1)
 
+**Accepted 2026-12-25 on XSH `93f6b993`; from here on maintained on demand.** Core: the client and broker rows below. Local use: `examples/builds.xsh` carries build events between two reporters and followers. Limits: Auth, TLS, JetStream, clustering and MQTT stay out. The target of 100,000 messages a second is not met.
+
 Denominator frozen at L1 (2026-12-20). Goldens: nats-server
 `99d56b4888e14d33fa42bae3cf9cc3e81607291f`, nats.go
 `c1987b6bbd3945da51644f0e176c154b605d4bad` (see `reference.lock.json`).

@@ -12,6 +12,10 @@
     "status": "C library built locally; 11 content-line round trips, 5 malformed rejections, 18 synthetic recurrence cases (67 occurrences), 174,726 occurrences of generated recurring events with 19 refusals, 14 calendars with both emitted copies, 103 invalid calendars and 31,351 VTIMEZONE conversions matched; disagreements are listed in PARITY.md"
   },
   "tzdata": {
-    "status": "Not selected; zones come from VTIMEZONE components in synthetic calendars"
+    "url": "https://pypi.org/project/tzdata/2026.6/",
+    "release": "2026f",
+    "archive": "https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl",
+    "sha256": "0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec",
+    "status": "Compiled files of IANA release 2026f; every zone matched Python's zoneinfo at 204,510 times"
   }
 }

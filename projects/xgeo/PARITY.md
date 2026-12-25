@@ -1,5 +1,7 @@
 # Scoped parity
 
+**Accepted 2026-12-25 on XSH `93f6b993`; from here on maintained on demand.** Core: the functions named in the README. Local use: `examples/aggregate.xsh` counts points per cell. Limits: Vertex and edge indexes, local IJ coordinates, areas and batch interfaces stay out.
+
 Frozen first slice: validate a signed integer as an H3 cell ID and extract its resolution, base cell and active digits. H3 uses resolutions 0–15 and 122 base cells. Invalid mode, reserved or high bits, out-of-range base cells, invalid active/unused digits and deleted pentagon subsequences are rejected.
 
 The independent H3 C library at the locked revision was built locally. `reference/check.c` produced valid results for `85184927fffffff`, `80c3fffffffffff`, `81083ffffffffff` and invalid results for their sampled malformed variants, base cell 122, deleted pentagon direction and zero. Native tests match those validity, resolution and base values; `getIndexDigit` matched the five 1 digits for the resolution-5 cell and the zero digit for the resolution-1 pentagon. Negative signed input is tested separately. This small sample is not exhaustive corpus parity.
@@ -20,13 +22,12 @@ The corpus covers all 122 base cells at resolutions 0–15, each with one bit fl
 
 For the paired comparison, concatenate 26 copies of the ID file. Use identical copies of `reference/inspect.xsh` and `xsht-config.ini` with either the current `src/cell.xsh` or the version at `80a19ba`. Time each process with `/usr/bin/time -l` on macOS, alternating C/old/new and new/old/C for five rounds. Compare every output to the C output. The end-to-end workload includes startup, parsing, decoding and writing all rows. Run `xsht profile reference/inspect.xsh -- "$TMPDIR/ids"` separately.
 
-The rolling divisor removed 51,009 power calculations per corpus. On a busy M5 Max the median paired CPU ratio was 4.14× for baseline over revised XSH. The reference C process still used far fewer instructions. See the performance commit for spread and memory. This comparison covers ID decoding only. Vertex indexes and a million-point geometry workload remain open.
-
+The rolling divisor removed 51,009 power calculations per corpus. On a busy M5 Max the median paired CPU ratio was 4.14× for baseline over revised XSH. The reference C process still used far fewer instructions. See the performance commit for spread and memory. This comparison covers ID decoding only.
 ## Geometry at resolutions 0-15 and great-circle distance
 
 `geo.great_circle_distance_rads`, `_km` and `_m` implement the haversine formula with the same clamping and WGS84 authalic Earth radius (`6371.007180918475` km) as H3. `cell.lat_lng_to_cell(g, resolution)` supports resolutions 0 through 15: it chooses the closest of the 20 icosahedron face centers, projects into face hex2d coordinates scaled by the square root of seven per resolution (rotated for odd resolutions), rounds to IJK, walks up the aperture-7 hierarchy to the base cell lattice, and looks up the base cell and its rotation. Pentagons use H3's rotation that skips the deleted subsequence and its clockwise-offset faces. `CellError.UnsupportedResolution` rejects resolutions below 0 or above 15; `CellError.InvalidLatLng` rejects nonfinite coordinates. `cell.cell_to_lat_lng` accepts a valid ID at any resolution: it walks the digits down from the base cell's home face and IJK position, corrects overage onto the adjacent face (with the pentagon leading-digit rules), and projects back to latitude and longitude. Invalid IDs return `CellError.Invalid`.
 
-Not implemented: vertex and directed edge indexes and batch interfaces. A million-point geometry workload remains unmeasured.
+Not implemented, because the roadmap does not ask for them: vertex and directed edge indexes and batch interfaces.
 
 The geometry tables in `src/cell.xsh` are derived data from the pinned H3 source: face centers and class-II axis azimuths from `faceijk.c`, the face-IJK-to-base-cell table with its rotation counts from `baseCells.c`, the pentagon clockwise-offset faces and the base-cell home face-IJK positions (as encoded indices rather than expected coordinates) from `baseCells.c`, and the face-neighbor translations and rotations from `faceijk.c`. The table extraction is a one-time transcription checked by the corpus below; no generator ships. The algorithms follow `faceijk.c`, `h3Index.c`, `coordijk.h`, `vec3d.h`, `latLng.c` and `constants.h`, whose hashes are recorded in `reference.lock.json`. No H3 source or expected center table is in the production path.
 
@@ -169,6 +170,18 @@ The pairs are every pair of base cells, every pair within two steps of each pent
 ## Aggregation example
 
 `examples/aggregate.xsh` reads points, counts them per cell and sums the counts per parent cell. `reference/aggregate.c` writes 20,000 synthetic points, in clusters that include both poles, the antimeridian and a pentagon, and computes the same rows with H3, taking the parents from the cells and not from the counts. The outputs were byte-identical at resolutions 9 and 5 (23,400 rows), 15 and 0 (20,122), 4 and 4 and 0 and 0 (244). At 9 and 5 the native run took 4.2 s of CPU.
+
+The same comparison with more points, at 9 and 5 on Threadripper (Alpine x86_64) with XSH
+`93f6b993`, one run each on a busy host:
+
+| Points | Rows, identical to H3 | XSH, user time | Peak RSS | H3 C, user time |
+| ---: | ---: | ---: | ---: | ---: |
+| 100,000 | 99,028 | 17.5 s | 60 MB | 0.14 s |
+| 1,000,000 | 832,872 | 147.8 s | 338 MB | 1.81 s |
+
+That is about 0.15 ms a point. The time grows with the points, and the memory with the points and
+occupied cells, because the script reads the whole file. To repeat it, build H3 and
+`reference/aggregate.c` as `dev/oracle xgeo` does and pass the number of points to `generate`.
 
 ## Cost per item
 

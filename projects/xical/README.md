@@ -16,6 +16,9 @@ compute event times from it.
   instants an event starts and ends at.
 - `rules`: parse an RRULE and compute the days each of its periods selects.
 - `occurrences`: expand the events of a calendar within a window of UTC time.
+- `busy`: the busy and tentative time of a calendar within a window, and a VFREEBUSY
+  component that states it.
+- `tzif`: read a compiled tzdata zone and write it as a VTIMEZONE.
 - `timezone` and `recurrence`: the earlier explicit-transition model.
 
 ```xsh
@@ -72,11 +75,17 @@ TZOFFSETFROM must be the offset in force before it; earlier changes are not chec
 for that. Two different changes at one instant are refused at any time up to the
 end of the window. Properties a component should not have, such as EXDATE, are ignored.
 
-A zone covers at most 31 UTC years and 64 changes, and a time outside its years
+A zone covers at most 31 UTC years and 128 changes, and a time outside its years
 is `OutsideWindow`. `zones.definitions` reads the TZIDs of a calendar once, and
 `resolve_defined` takes them, for a caller that resolves many zones. A TZID without a
 VTIMEZONE in the same calendar is
-`MissingZone`: neither the host's zones nor any tzdata release is consulted.
+`MissingZone`: `zones` consults neither the host's zones nor any tzdata release.
+
+`tzif.complete(calendar, directory, last_year)` adds the missing definitions from a directory
+of compiled zones that the caller names, such as `/usr/share/zoneinfo` or an unpacked tzdata
+release. It lists every change in the years the calendar uses the zone, for recurring events
+through `last_year`, so the result says nothing of other years. `fixtures/zoneinfo` holds two
+zones of the pinned release for the tests. A zone the directory lacks is `Missing`, and a damaged file is `Damaged`.
 
 `event_instants` moves the local date by the weeks and days of a DURATION and
 then adds hours, minutes and seconds as elapsed time. Floating and DATE events
@@ -124,14 +133,25 @@ the window; with COUNT it counts from DTSTART.
 The changes of a zone are computed from the year before the first time that names it to
 11 years after the last such time or the end of the window, whichever is later; the RDATEs
 of an event that starts in the zone count too. That span may be 248 years. It is resolved in
-steps of 31 years with at most 64 changes each, so a zone with two changes a year fits
-and one with more than two a year may be refused as `too-many-transitions`. Changes must be at least two days apart.
+steps of 31 years with at most 128 changes each, so a zone with four changes a year fits,
+as Morocco has, and one with more may be refused as `too-many-transitions`. Changes must be at least two days apart.
 
 `fixtures/agenda.xsh` prints an agenda. In this directory:
 
 ```sh
 xsh fixtures/agenda.xsh fixtures/agenda.ics 2024-02-28 2024-03-18
+xsh fixtures/agenda.xsh fixtures/agenda.ics 2024-02-28 2024-03-18 --free-busy
+xsh fixtures/agenda.xsh FILE 2024-02-28 2024-03-18 --zoneinfo /usr/share/zoneinfo
 ```
+
+`--zoneinfo` is for a file that names a zone without defining it.
+
+## Free and busy time
+
+`busy.find(source, from, to)` joins the occurrences of a window into periods that neither
+overlap nor touch. Transparent and cancelled events and those without a length take no time.
+Events with `STATUS:TENTATIVE` are listed apart and may lie inside a busy period.
+`busy.component` writes the result as a VFREEBUSY; its UID and DTSTAMP come from the caller.
 
 ## Earlier modules
 
@@ -159,7 +179,7 @@ folds with the same rules as daily and weekly expansion.
 other backslash sequences are rejected.
 
 Temporal limits: civil years are bounded to 1 through 9999, timezone transitions
-are capped at 64, and offsets must be within ±23:59:59 with strictly increasing
+are capped at 128, and offsets must be within ±23:59:59 with strictly increasing
 transition instants and contiguous from/to offsets. Rule text is capped at 1024
 bytes, `COUNT` at 1024 and `INTERVAL` at 1024. `COUNT` is required so expansion
 is finite, and `DTSTART` must match `BYDAY` when `BYDAY` is present because RFC
@@ -169,9 +189,8 @@ scanning is bounded by the count and the year 9999 limit. Integer rule fields
 require strict decimal notation without leading zeros, and leap seconds are
 rejected. Unsupported RRULE parts (`UNTIL`, `BYSETPOS`, `BYMONTH`, and others),
 other frequencies, monthly `BYDAY` expansion and `WKST` values other than `MO`
-are rejected. The recurrence module takes a rule, a start and a zone; it is not yet
-connected to `calendar`, so RRULE, RDATE, EXDATE and RECURRENCE-ID in a VEVENT are
-kept as written and not expanded.
+are rejected. The recurrence module takes a rule, a start and a zone and knows nothing of
+`calendar`; for the events of a calendar use `occurrences`.
 
 From this directory, with the root's admitted tools on PATH:
 
@@ -184,4 +203,5 @@ xsh ../../dev/test.xsh
 ```
 
 From the repository root, `dev/oracle xical` builds the pinned libical and compares
-it with these modules. See `PARITY.md` for the cases and the disagreements.
+it with these modules, and the zones of the pinned tzdata release with Python's reader. See
+`PARITY.md` for the cases and the disagreements.
