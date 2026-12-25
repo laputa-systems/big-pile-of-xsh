@@ -20,6 +20,7 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 | `src/session.xsh` | Client that reconnects: resubscription, bounded buffer, request timeout, drain |
 | `src/headers.xsh` | Reads and writes header blocks |
 | `src/client_demo.xsh` | Client demo entry point (`cli main demo`) |
+| `examples/builds.xsh` | Build events: `report` publishes them, `follow` prints them and a total for each repository |
 | `probes/` | Compiler-checked L0 probes (recv timeout, accept poll, par-map state, cli main, loopback poll contract) |
 | `tests/frame_test.xsh` | 21 pure parser/encoder tests (spec-derived vectors) |
 | `tests/broker_test.xsh` | 22 pure routing tests: subjects, no echo, queue fairness, fanout, multiple groups, bounded UNSUB limits, UNSUB/connection removal |
@@ -27,6 +28,7 @@ state. See `docs/roadmap.md` (Initial lane 1 — xnats).
 | `tests/outbox_test.xsh` | 7 tests of the queue and of the send progress it relies on |
 | `tests/integration_test.xsh` | 31 tests on loopback: broker subprocess with the XSH client or raw bytes, and the client against scripted servers |
 | `tests/session_test.xsh` | 12 tests of `src/session.xsh` against a broker that stops and starts and against a scripted server, of what INFO sets, and of header blocks |
+| `tests/builds_test.xsh` | The build-event example with a broker, two followers and two reporters |
 | `tests/concurrency_test.xsh` | 3 concurrency regressions: bounded loopback poll contract, shared-listener par-map accept, owner-driven work-list queue |
 
 ## Run
@@ -36,6 +38,14 @@ bin=$(dev/acquire)
 export PATH="$bin:$PATH" XSH_MODULE_PATH='' XSH_PREPARED_CACHE=off
 xsh projects/xnats/src/server.xsh serve 127.0.0.1 0   # prints READY <port>
 xsh projects/xnats/src/client_demo.xsh demo 127.0.0.1 <port>
+```
+
+Build events, with the follower in another shell. `--filter 'builds.*.failed'` shows only failures:
+
+```sh
+xsh projects/xnats/examples/builds.xsh follow 127.0.0.1 <port>
+echo '{"repo":"xsh","job":"test","state":"passed","seconds":41}' |
+    xsh projects/xnats/examples/builds.xsh report 127.0.0.1 <port> --finish
 ```
 
 Options of `serve`: `--max-pending` (bytes, 67108864), `--max-pending-messages`
@@ -83,7 +93,7 @@ peer to read. A peer that falls too far behind is dropped, as nats-server does
 - The same raw bytes to the pinned nats-server and to xnats, compared byte for
   byte: `oracle/protocol_test.go`, with the remaining differences in
   [PARITY.md](PARITY.md#protocol-answers).
-- Native suite: 97 passed, 0 failed, including deterministic queue-group
+- Native suite: 98 passed, 0 failed, including deterministic queue-group
   round-robin, fanout to plain subscribers, multiple independent groups,
   bounded UNSUB limits with already-delivered, repeated-request and queue
   cleanup cases, UNSUB/disconnect member removal, the bounded loopback poll
