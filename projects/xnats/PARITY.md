@@ -244,8 +244,7 @@ a second between the first and the last quarter, while the queue grew past
 `outbox_test::send_some_counts_exactly_what_the_peer_gets` compares that with what
 arrives.
 
-Not covered: TLS connections, more than one stalled peer at a time, and
-fairness among many busy publishers.
+Not covered: TLS connections and fairness among many busy publishers.
 
 ## Load
 
@@ -279,6 +278,25 @@ On 2026-12-22 the broker went from 177, 607, 267 and 821 us per message to 101, 
 130 and 341, one run each and the first on a busier machine. It now remembers the matches of eight subjects and no
 longer builds a text key for each subscription and message. `fixtures/route.xsh`
 went from 1.28 M to 0.89 M instructions a message.
+
+`go test -run '^$' -bench ActivePeers -benchtime=1x` sends every message to 32 or 128
+subscribers, alone or beside eight peers that do not read. Those eight either pass the
+write deadline and are dropped after a proper prefix of the stream, or read again at the
+end and get all 16.9 MB. Every payload, its order and the number of deliveries are checked.
+
+On 2026-12-24 a flush round stopped rebuilding the record around the queue map for each peer
+([#20](https://github.com/laputa-systems/big-pile-of-xsh/issues/20)). Broker totals for 400
+paced messages, the median of five alternating pairs on a busy x86_64 host (load average
+10 to 19). The resumed row first queues 256 messages of 64 KiB. Allocations are one run each:
+
+| Subscribers | User instructions, M | Allocated MB |
+|---|---:|---:|
+| 32 | 5,559 → 5,502 | 370 → 347 |
+| 128 | 28,402 → 27,640 | 2,041 → 1,700 |
+| 128 and 8 that read again | 56,132 → 54,889 | 13,004 → 12,386 |
+
+With one subscriber nothing changed, and with 8 to 12 instructions fell by 0.2 to 0.3%.
+Processor time, throughput, p99 and memory did not differ beyond the noise in any workload.
 
 What limits it now:
 
