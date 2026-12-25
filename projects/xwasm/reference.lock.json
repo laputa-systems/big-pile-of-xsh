@@ -2,9 +2,9 @@
   "schema_version": 1,
   "lane": "xwasm",
   "toolchain": {
-    "release": "release-be6de06694f173768f54a60d178e327a070ff3aa",
-    "sha256_xsh_aarch64_apple_darwin": "291c82e538c00c7fbb86ed71e2c655fdf928df512b4cfc200ae6566a3d92f6cd",
-    "sha256_xsht_aarch64_apple_darwin": "55a9408ce2af56693fe4fcba86b21a58420cfcb07fc387cbf1cd9bc07b4ff76e",
+    "release": "release-93f6b993363e156332401516cb284a055220232c",
+    "sha256_xsh_aarch64_apple_darwin": "452c71d56b673f6c5d3587e6ee2c0911ba37dab3226ce2aba70af8a547e9e0f5",
+    "sha256_xsht_aarch64_apple_darwin": "928f358eb6cef61fe945364a6dea01faed8483e5109030998efa77e988ffc1d8",
     "source": "sources.lock.json at repo root"
   },
   "spec": {

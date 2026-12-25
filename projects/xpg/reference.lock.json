@@ -3,10 +3,10 @@
   "lane": "xpg",
   "captured": "2026-12-20",
   "toolchain": {
-    "xsh": "release-be6de06694f173768f54a60d178e327a070ff3aa",
-    "xsht": "release-be6de06694f173768f54a60d178e327a070ff3aa",
-    "xsh_sha256": "291c82e538c00c7fbb86ed71e2c655fdf928df512b4cfc200ae6566a3d92f6cd",
-    "xsht_sha256": "55a9408ce2af56693fe4fcba86b21a58420cfcb07fc387cbf1cd9bc07b4ff76e",
+    "xsh": "release-93f6b993363e156332401516cb284a055220232c",
+    "xsht": "release-93f6b993363e156332401516cb284a055220232c",
+    "xsh_sha256": "452c71d56b673f6c5d3587e6ee2c0911ba37dab3226ce2aba70af8a547e9e0f5",
+    "xsht_sha256": "928f358eb6cef61fe945364a6dea01faed8483e5109030998efa77e988ffc1d8",
     "note": "Matches root sources.lock.json entries for aarch64-apple-darwin. Use the pair returned by dev/acquire."
   },
   "references": [

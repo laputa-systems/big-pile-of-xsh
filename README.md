@@ -88,8 +88,8 @@ the digest of its output. `dev/oracle LANE` takes each digest from the reference
 ### XMCP workloads
 
 [XMCP](https://github.com/laputa-systems/xmcp) stays in its own repository.
-`sources.lock.json` pins commit `9e8385d3` by archive SHA-256 and size, with the
-XSH release `be6de066` its own lock must name. `dev/acquire-xmcp` downloads that
+`sources.lock.json` pins commit `4c6e6bea` by archive SHA-256 and size, with the
+XSH release `93f6b993` its own lock must name. `dev/acquire-xmcp` downloads that
 archive once into `.work/xmcp`, then verifies and extracts it offline.
 `dev/bench` puts the tree on the module path and runs three scripts from
 [dev/xmcp](dev/xmcp):
