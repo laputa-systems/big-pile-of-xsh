@@ -1,5 +1,7 @@
 # xarrow parity ledger (L1)
 
+**Accepted 2026-12-25 on XSH `93f6b993`; from here on maintained on demand.** Core: every row below that is not excluded. Local use: `demo/group.xsh` groups a stream. Limits: A stream or file is held whole. The largest table tested has 1,000,000 rows and took 471 MB, so the 10,000,000 records that the roadmap names for A3 were not run.
+
 Pins and hashes: `reference.lock.json`. Toolchain from the [root lock](../../sources.lock.json). Normative: Apache Arrow `Columnar.rst` + `format/Schema.fbs` / `format/Message.fbs` / `format/File.fbs` at `76a9290ff3e602f9ce361ba6696f919a0b03583a`.
 
 ## Denominator (frozen at L1)
@@ -23,8 +25,8 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 | 13 | sum (int, overflow-checked) / count_non_null | yes | done | `sum_int64_*`, `column_null_count_and_non_null` |
 | 14 | Empty batch, all-null column, multiple batches | yes | done | `roundtrip_empty_batch`, `roundtrip_all_null_column`, `roundtrip_multiple_batches`, `pyarrow_nullable_sliced_batches` |
 | 15 | Invalid input rejection (bad continuation, truncation, node/buffer mismatch, inconsistent node lengths/null counts/buffer extents, out-of-table metadata field offsets) | yes | done | `read_stream_rejects_*`, `decode_record_batch_rejects_*`, `fb_rejects_*`, `write_rejects_invalid_batch` |
-| 16 | Cross-language stream | yes | partial | PyArrow 26.0.1 reads and validates the XSH streams, including nullable sliced multi-batch primitive streams with empty/all-null batches, multibyte UTF-8 and negative int64. XSH reads both PyArrow fixtures. Tip and arrow-rs unverified. |
-| 17 | arrow-testing corpus | L2 | deferred | Pin recorded; corpus not vendored (needs offline fetch/build decision). |
+| 16 | Cross-language stream | yes | done | PyArrow 26.0.1, the independent implementation the roadmap asks for, reads and validates what XSH writes, and XSH reads what PyArrow writes: [comparison](#other-types-and-the-file-format). arrow-rs and an unreleased Arrow are not built. |
+| 17 | arrow-testing corpus | L2 | done | `dev/oracle xarrow`, [corpus](#arrow-testing-corpus) |
 | 18 | Parquet, unions, compression, intervals, decimals, maps, large and view types | no | excluded | Recorded as L2+ scope, not claimed. |
 | 19 | `date32`; `timestamp` in s, ms, us and ns, with and without a zone | L2 | done | `tests/t_temporal.xsh`, [temporal comparison](#date32-and-timestamp) |
 | 20 | Explicit errors for types and field parameters outside the scope | yes | done | `fixtures/rejected.tsv`, `rejects_malformed_and_unsupported_streams` |
@@ -33,10 +35,12 @@ In scope: primitive `int32`, `int64`, `float64`, `bool`, `utf8`; validity bitmap
 | 23 | list and struct, up to 31 of them around a flat field, sliced, with nulls and unused child values | L2 | done | same |
 | 24 | dictionary-encoded utf8: any index type, deltas, replacement | L2 | read only | same; a write is refused, `types.plain_batch` turns it into strings |
 | 25 | IPC file format | L2 | done | same; the writer names no dictionaries, because it writes none |
+| 26 | filter, take, minimum and maximum | L2 | done | `src/compute.xsh`, `tests/t_compute.xsh`, [comparison](#filter-take-minimum-and-maximum) |
+| 27 | Grouped count, null count, sum and mean | L2 | done | `src/aggregate.xsh`, [comparison](#group-by-demo) |
 
 ## Verification summary
 
-- `xsht check` on the lane is clean (18 files) and all 92 tests pass.
+- `xsht check` on the lane is clean (20 files) and all 98 tests pass.
 - Native tests include five primitive types and nullable fields in the same reference batch.
 - Independent oracle: `fixtures/verify.py` (Python stdlib only, written from the pinned `.fbs`/spec text, not from XSH code) decodes `fixtures/expected_stream.hex` and asserts schema fields, node/buffer metadata, and every body buffer byte (validity bits, int/float encodings, Utf8 offsets/data, bool/int64 extremes). `tests/t_golden.xsh` regenerates the stream with the XSH writer and compares its hex to the checked-in fixture byte-for-byte.
 - `fixtures/interop.py` checks schema and every value, then independently builds a matching batch. The 800-byte reference stream uses an EOS marker and omitted validity buffers. The native golden test compares both schema and values. This exposed an extra union table, incorrect field and alignment offsets, missing empty type vtables, unpadded metadata length and byte-wide boolean storage.
@@ -93,6 +97,21 @@ What the reader refuses and why:
 
 The writer refuses values outside the integer type and finite values too large for float32; other floats are rounded to the nearest float32. NaN is written with one bit pattern.
 
+## arrow-testing corpus
+
+`dev/oracle xarrow` downloads the pinned [arrow-testing](https://github.com/apache/arrow-testing) archive, and `fixtures/interop.py` has XSH and PyArrow read all 319 files under `data/arrow-ipc-file` and `data/arrow-ipc-stream`. The integration files were written by Arrow 0.14.1 to 21.0.0, and the others once broke the C++ reader.
+
+- 44 are read by both with the same values.
+- 149 are refused by both: 133 fuzz inputs, and 16 integration files whose dates or decimals fail PyArrow's full validation.
+- 126 are refused by XSH alone, always for something listed as excluded: 54 for a type, 39 for big-endian data, 10 for V4 metadata, 7 for the framing before 0.15, 8 for compression and 8 for a dictionary of something other than strings. The script fails on any other reason.
+- None that PyArrow refuses is accepted.
+
+## Filter, take, minimum and maximum
+
+`src/compute.xsh` picks rows of any column, nested ones included. A null position gives a null row, a null in a filter mask drops the row, and a position outside the column or a mask of another length is an error. `min_max` takes numbers, dates, times and durations. It skips nulls and NaN, is NaN when a column holds only NaN, is null when it holds only nulls or nothing, and orders `uint64` as unsigned.
+
+The rules are PyArrow's defaults. `fixtures/interop.py` compares `take`, `filter` and `min_max` on 166 batches of the random tables above, with repeated, reordered and null positions. PyArrow has no `min_max` for durations, so times are compared as integers there. It has one for strings and booleans, which xarrow leaves out.
+
 ## Group-by demo
 
 `demo/group.xsh` reads a stream and prints rows, nulls, sum and mean of an integer column for each string of a key column, which may be dictionary-encoded or hold nulls. `fixtures/interop.py` compares it with PyArrow's `group_by` on 42 generated two-batch tables of 0 to 100,000 rows with int8, uint32, int64 and uint64 values: 14,502 groups, every number equal, the mean to the last bit. A sum that overflows is an error where PyArrow wraps around, and so is a uint64 value from 2^63 on.
@@ -130,7 +149,7 @@ The figures below are from before the other types were added; the first table ab
 | `total` | 2,921 M | 100 MB | 974 MB | 63 MB | 2.9 s |
 | `slice` (half) | 4,046 M | 154 MB | 1,445 MB | 67 MB | 4.1 s |
 
-From 1,000 to 10,000 rows encoding costs 230,000 instructions per row of seven cells and decoding 252,000. Allocation grows linearly to 100,000 rows. A 100,000-row run was not counted under callgrind. The same comparison run once at 1,000,000 rows also matched. It took 181 s with an oracle copy whose row list was changed, and its largest process, XSH or Python, peaked at 471 MB. It is not part of `dev/oracle`.
+From 1,000 to 10,000 rows encoding costs 230,000 instructions per row of seven cells and decoding 252,000. Allocation grows linearly to 100,000 rows. A 100,000-row run was not counted under callgrind. The same comparison run once at 1,000,000 rows also matched, the largest table tested. It took 181 s with an oracle copy whose row list was changed, and its largest process, XSH or Python, peaked at 471 MB. It is not part of `dev/oracle`.
 
 Where it goes, for decoding:
 
