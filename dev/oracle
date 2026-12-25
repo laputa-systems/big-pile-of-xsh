@@ -106,7 +106,7 @@ calls() {
     cd "$work"
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=xgrpc-test-ca -keyout ca.key -out ca.pem 2> /dev/null
     certificate ca leaf
-    export RPC_FILES=$work
+    export RPC_FILES=$work RPC_SET=$project/fixtures/typed/lane.binpb
     for RPC_TLS in 0 1; do
         export RPC_TLS
         if [ "$RPC_TLS" = 1 ]; then secure="--secure --ca $work/ca.pem"; own="--secure --cert $work/leaf.pem --key $work/leaf.key"; else secure=; own=; fi
@@ -114,6 +114,7 @@ calls() {
         ./peer serve > serve.port & server=$!
         # The options hold no spaces of their own: $work comes from mktemp.
         (cd "$project" && xsh fixtures/rpc_client.xsh $secure "$(first_line "$work/serve.port")")
+        typed_calls "$(first_line serve.port)" > expected
         kill "$server" && wait "$server" 2> /dev/null || :
         (cd "$project" && exec xsh fixtures/rpc_server.xsh $own) > own.port & server=$!
         listen=$(first_line "$work/own.port")
@@ -122,7 +123,25 @@ calls() {
         kill "$server" && wait "$server" 2> /dev/null || :
         server=
         rm serve.port own.port
+        test "$(wc -l < expected)" -eq 14
     done
+    # The typed server of this lane speaks cleartext only.
+    secure=
+    RPC_TLS=0
+    (cd "$project" && exec xsh examples/shapes_server.xsh "$RPC_SET") > own.port & server=$!
+    listen=$(first_line own.port)
+    ./peer shapes "$listen"
+    typed_calls "$listen" > actual
+    kill "$server" && wait "$server" 2> /dev/null || :
+    server=
+    cmp expected actual
+}
+# Makes typed calls to the Shapes service at port $1 with the XSH client.
+typed_calls() {
+    while read -r method requests; do
+        echo "$method"
+        printf '%s\n' "$requests" | tr '|' '\n' | xsh "$project/examples/invoke.xsh" "$RPC_SET" "$1" "/xgrpc.lane3.Shapes/$method" $secure --host localhost 2>&1 || echo "exit $?"
+    done < "$project/fixtures/shapes.txt"
 }
 first_line() {
     n=0
@@ -164,7 +183,9 @@ xnats)
 xarrow)
     wheel_url=$(target_pin .independent_verification.pyarrow.wheels url)
     wheel_sha=$(target_pin .independent_verification.pyarrow.wheels sha256)
+    corpus_sha=$(pin '.references[1].archive_sha256')
     fetch "$wheel_url" "$wheel_sha"
+    archive apache/arrow-testing "$(pin '.references[1].commit')" "$corpus_sha"
     ;;
 xcrdt)
     package_sha=$(pin .sample_oracle.sha256)
@@ -176,15 +197,20 @@ xgeo)
     ;;
 xical)
     source_sha=$(pin .libical.sha256)
+    zones_sha=$(pin .tzdata.sha256)
     fetch "$(pin .libical.archive)" "$source_sha"
+    fetch "$(pin .tzdata.archive)" "$zones_sha"
     ;;
 xwasm)
     source_sha=$(pin '.oracles[0].archive_sha256')
     memory_sha=$(pin .memory_corpus.sha256)
+    tools_url=$(target_pin '.oracles[1].binaries' url)
+    tools_sha=$(target_pin '.oracles[1].binaries' sha256)
     suite_sha=$(pin .test_suite.archive_sha256)
     archive WebAssembly/wabt "$(pin '.oracles[0].commit')" "$source_sha"
     archive WebAssembly/testsuite "$(pin .test_suite.commit)" "$suite_sha"
     fetch "https://raw.githubusercontent.com/WebAssembly/spec/$(pin .spec.commit)/test/core/memory.wast" "$memory_sha"
+    fetch "$tools_url" "$tools_sha"
     ;;
 xpg)
     source_sha=$(pin '.references[2].archive_sha256')
@@ -245,9 +271,10 @@ xnats)
 xarrow)
     wheel=$work/${wheel_url##*/}
     ln -s "$cache/$wheel_sha" "$wheel"
+    source_tree "$corpus_sha"
     cd "$project"
     python3 fixtures/verify.py fixtures/expected_stream.hex
-    uv run --no-project --python 3.14.11 --with "$wheel" python fixtures/interop.py
+    uv run --no-project --python 3.14.11 --with "$wheel" python fixtures/interop.py "$work/source"
     ;;
 xcrdt)
     mkdir -p node_modules/@automerge/automerge
@@ -316,12 +343,29 @@ xgeo)
     ;;
 xical)
     source_tree "$source_sha"
-    cmake -S source -B build -G Ninja -Wno-dev -DLIBICAL_GOBJECT_INTROSPECTION=OFF -DLIBICAL_GLIB_BUILD_DOCS=OFF -DLIBICAL_GLIB=OFF
+    cmake -S source -B build -G Ninja -Wno-dev -DLIBICAL_GOBJECT_INTROSPECTION=OFF -DLIBICAL_GLIB_BUILD_DOCS=OFF -DLIBICAL_GLIB=OFF -DLIBICAL_JAVA_BINDINGS=OFF
     cmake --build build -j2 --target ical
     cc -Ibuild/src/libical -Isource/src/libical "$project/reference/check.c" -Lbuild/lib -Wl,-rpath,"$work/build/lib" -lical -o check
     ./check
     cc -Ibuild/src/libical -Isource/src/libical "$project/reference/recurrence.c" -Lbuild/lib -Wl,-rpath,"$work/build/lib" -lical -o recurrence
     ./recurrence
+    cc -Ibuild/src/libical -Isource/src/libical "$project/reference/freebusy.c" -Lbuild/lib -Wl,-rpath,"$work/build/lib" -lical -o freebusy
+    mkdir calendars
+    python3.14 -B "$project/reference/freebusy.py" "$project/fixtures/new_york.ics" calendars
+    # Two years, a few weeks, and a single day across a change of the clocks.
+    for window in '1704067200 1767225600' '1710000000 1712000000' '1730592000 1730678400'; do
+        rm -rf written
+        mkdir written
+        ./freebusy $window calendars/*.ics > expected
+        test "$(wc -l < expected)" -gt 200
+        (cd "$project" && xsh reference/read_busy.xsh $window "$work/written" "$work"/calendars/*.ics)
+        ./freebusy $window written/*.ics > actual
+        cmp expected actual
+    done
+    unzip -q "$cache/$zones_sha" 'tzdata/zoneinfo/*' -d release
+    (cd "$project/fixtures/zoneinfo" && find . -type f) > names
+    while read -r name; do cmp "$project/fixtures/zoneinfo/$name" "release/tzdata/zoneinfo/$name"; done < names
+    (cd "$project" && PYTHONTZPATH=$work/release/tzdata/zoneinfo python3.14 -B reference/tzdata.py "$work/release/tzdata/zoneinfo" xsh "$work")
     ;;
 xwasm)
     source_tree "$source_sha"
@@ -365,6 +409,9 @@ xwasm)
     wat2wasm "$project/reference/float_bits.wat" -o float_bits.wasm
     cmp float_bits.wasm "$project/fixtures/float_bits.wasm"
     (cd "$project" && reference/execution.sh "$work/execution" "$work/testsuite")
+    mkdir wasm-tools
+    tar -xf "$cache/$tools_sha" -C wasm-tools --strip-components=1
+    (cd "$project" && PATH="$work/wasm-tools:$PATH" reference/wasm_tools.sh "$work/execution")
     workloads assembled
     (cd "$project" && xsht test tests/integers_test.xsh)
     ;;
