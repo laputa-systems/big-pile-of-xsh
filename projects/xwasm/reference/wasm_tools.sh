@@ -12,7 +12,7 @@ while read -r _ name _; do
     if wasm-tools validate --features="$features" "$malformed/$name.wasm" 2> "$out/message"; then
         echo "$name accepted"
     else
-        test "$?" -eq 1
+        test "$?" -eq 1 || { cat "$out/message" >&2; exit 1; }
         echo "$name rejected"
     fi
 done < reference/malformed.txt > "$out/verdicts"
