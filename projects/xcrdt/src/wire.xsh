@@ -689,6 +689,25 @@ pure read_actor(data: Bytes, pos: Int) -> Result[TextRead, Error] {
   Ok({value: actor.value.hex(), next: actor.next})
 }
 
+## Divide a file into its chunks, by the lengths they state. Chunk types and checksums are
+## for `open` to check.
+export pure split(data: Bytes, limit: Int) -> Result[List[Bytes], Error] {
+  var chunks = []
+  var start = 0
+  while start < data.len() {
+    return Err(error.failure("too many chunks")) when chunks.len() == limit
+    return Err(error.failure("truncated change header")) when data.len() - start < 10
+    return Err(error.failure("invalid change magic")) when data.slice(start, 4) != b"\x85oJ\x83"
+    let length = read_uleb(data, start + 9)?
+    return Err(error.failure("truncated change")) when length.value > data.len() - length.next
+    let end = length.next + length.value
+    chunks += [data[start..end]]
+    start = end
+  }
+
+  Ok(chunks)
+}
+
 ## Read the frame of one uncompressed change of at most `limit` bytes.
 export pure open(data: Bytes, limit: Int) -> Result[Opened, Error] {
   return Err(error.failure("change limit exceeded")) when data.len() > limit

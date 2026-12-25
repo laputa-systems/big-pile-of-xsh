@@ -311,6 +311,25 @@ for (const [number, run] of runs.entries()) {
 }
 assert.equal(at, imported.length);
 
+// Files of changes: XSH reads one made of Automerge's changes, and Automerge
+// loads the one that XSH writes, which holds the same changes.
+const files = runXsh(runs.map(run => ({
+  actors: ["00"],
+  given: [Buffer.concat(shuffle(run.changes).map(change => change.bytes)).toString("base64")],
+  steps: [step({ kind: "load", changes: [0] }), step({ kind: "save" })],
+})));
+for (const [number, run] of runs.entries()) {
+  const [read, written] = files.slice(number * 2, number * 2 + 2);
+  const wanted = view(run.doc);
+  assert.deepEqual(read, { ...wanted, pending: 0 }, `scenario ${number}: file read`);
+  assert.deepEqual({ ...written, change: "" }, read, `scenario ${number}: file read again`);
+  const loaded = A.load(Buffer.from(written.change, "hex"));
+  assert.deepEqual(view(loaded), wanted, `scenario ${number}: file loaded`);
+  const hashes = doc => A.getAllChanges(doc).map(change => A.decodeChange(change).hash).sort();
+  assert.deepEqual(hashes(loaded), hashes(run.doc), `scenario ${number}: changes of the file`);
+}
+assert.equal(files.length, runs.length * 2);
+
 const permutations = items =>
   items.length < 2 ? [items] : items.flatMap((item, i) => permutations(items.toSpliced(i, 1)).map(rest => [item, ...rest]));
 const base64 = bytes => Buffer.from(bytes).toString("base64");
@@ -591,7 +610,7 @@ if (count >= 30) assert.ok(totals.held > 0 && totals.heads > 0 && totals.conflic
 console.log(
   `${count} random document histories matched Automerge 3.6.0: ${totals.changes} changes with ${totals.operations} operations byte for byte, ` +
     `${views.length} states (${totals.heads} with several heads, ${totals.conflicts} with conflicts, ${totals.held} with changes held back, ` +
-    `up to ${totals.objects} objects), ${totals.delivered} deliveries, both imports, ` +
+    `up to ${totals.objects} objects), ${totals.delivered} deliveries, both imports, ${runs.length} files read and written, ` +
     `${contests.length} writes to conflicts (${kept.deletions} of the value shown), ${orders.length} orders of increments past 64 bits, ` +
     `${sparseOrders.length} orders of changes without operations and ${offers.length} crafted changes; ` +
     `of the damaged changes XSH took ${damage.join(" and ")}, and Automerge took and reloaded all of these; the demo printed what Automerge holds`,

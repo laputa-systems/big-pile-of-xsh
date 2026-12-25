@@ -10,6 +10,7 @@ const MAX_CHANGE_BYTES = 16777216
 const MAX_OPERATIONS = 65536
 const MAX_PREDECESSORS = 262144
 const MAX_DELIVERY = 65536
+const MAX_FILE_BYTES = 67108864
 const MAX_ACTORS = 65535
 
 # An operation is known by the number counter * SPAN + index of its actor.
@@ -747,6 +748,24 @@ export pure changes_since(state: State, heads: List[Str]) -> List[Bytes] {
   }
 
   [record.chunk for {value: shelf} in state.changes for {key: hash, value: record} in shelf if hash not in held]
+}
+
+## Write a document as a file: its changes one after another, which Automerge can load.
+export pure save(state: State) -> Result[Bytes, Error] {
+  let chunks = changes_since(state, [])
+  return Err(error.failure("delivery limit exceeded")) when chunks.len() > MAX_DELIVERY
+  let data = bytes.concat(chunks)
+  return Err(error.failure("file limit exceeded")) when data.len() > MAX_FILE_BYTES
+  Ok(data)
+}
+
+## Read a file of changes in any order. Automerge's own `save` writes another form, one
+## compressed document, which is refused; its `getAllChanges` gives the changes.
+export pure load(data: Bytes) -> Result[State, Error] {
+  return Err(error.failure("file limit exceeded")) when data.len() > MAX_FILE_BYTES
+  let {state, pending} = deliver(empty(), wire.split(data, MAX_DELIVERY)?)?
+  return Err(error.failure("missing dependency")) unless pending.is_empty()
+  Ok(state)
 }
 
 ## Check a state that was not made by this module. The changes it holds are

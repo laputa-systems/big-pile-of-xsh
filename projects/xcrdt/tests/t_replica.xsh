@@ -417,3 +417,29 @@ test states_built_wrongly_are_reported {
     assert replica.validate(broken[i]) is Err(_), f"state {i}"
   }
 }
+
+test a_document_is_kept_as_a_file {
+  let base = replica.edit(replica.empty(), ONE, plan(), 0)?
+  let next = replica.edit(base.state, TWO, [.Put(key("count"), .Increment(1))], 0)?
+  let data = replica.save(next.state)?
+  assert replica.show(replica.load(data)?) == replica.show(next.state)
+  assert replica.load(b"")? == replica.empty()
+  # The changes may stand in any order, and more than once.
+  let turned = replica.load(bytes.concat([next.change, base.change, next.change]))?
+  assert replica.objects(turned) == replica.objects(next.state)
+
+  let document = bytes.concat([data[0..8], b"\0", data[9..]])
+  for {key: reason, value: bad} in {
+    ["missing dependency"]: next.change,
+    ["truncated change"]: data[0..data.len() - 1],
+    ["truncated change header"]: bytes.concat([data, b"\x85oJ\x83"]),
+    ["invalid change magic"]: bytes.concat([data, b"0123456789"]),
+    ["unsupported chunk type"]: document,
+  } {
+    if let Err(problem) = replica.load(bad) {
+      assert reason in problem.message, problem.message
+    } else {
+      fail reason
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # xcrdt
 
-An early Automerge-compatible document library in native XSH. It reads and writes Automerge's binary changes for documents of nested maps, lists and text with the plain value types. It does not read or write saved documents, marks or compressed changes, and is not a complete Automerge implementation. PARITY.md says what is compared and what is missing.
+An early Automerge-compatible document library in native XSH. It reads and writes Automerge's binary changes for documents of nested maps, lists and text with the plain value types. It writes a document to a file as its changes, which Automerge loads. It does not read the file that Automerge's own `save` writes, marks or compressed changes, and is not a complete Automerge implementation. PARITY.md says what is compared and what is missing.
 
 ## Modules
 
@@ -8,11 +8,12 @@ An early Automerge-compatible document library in native XSH. It reads and write
 
 - `edit` makes one change from any number of edits on one or more objects. An edit names its place by a path of keys and positions. `Put` writes a value or a new empty map, list or text, deletes, or increments a counter. `Insert` puts values and new objects into a list or text. As in Automerge, an edit that changes nothing makes no operation, and writing the value that a place in conflict already shows deletes the other values there. An edit without operations is an error, but changes without operations made elsewhere are accepted.
 - `deliver` applies changes in any order, with repeats, and returns those that still lack a dependency. `changes_since` returns the changes that a replica with given heads lacks.
+- `save` writes a document as its changes one after another, up to 64 MiB, and `load` reads such a file, whatever the order of its changes.
 - `show` returns the document as plain values, for documents of moderate nesting depth (see Limits), `conflicts` the values at one path, and `objects` every object with all its conflicting values.
 - `decode` and `encode` convert single changes without a history.
 - `validate` checks a state that was built or altered by hand. It applies all its changes again and compares the result, so it also finds a wrong hash and a change whose dependencies do not lead to something it refers to. The other functions trust the state they are given.
 
-`demo/offline.xsh` shows two offline branches of a small plan that exchange changes and converge.
+`demo/offline.xsh` shows two offline branches of a small plan that exchange changes, converge and are saved.
 
 `wire` holds the number, column and frame encoding that `replica` and `change` share.
 
