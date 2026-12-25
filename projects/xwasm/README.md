@@ -10,7 +10,7 @@ multi-memory or WASI (see `PARITY.md` for the denominator and exclusions).
 
 - `src/leb.xsh` — LEB128 unsigned/signed decode + encode.
 - `src/decode.xsh` — every section of the 1.0 format except imports, plus the
-  data count section; custom sections are checked and dropped.
+  data count section. A custom section keeps its name, content and place.
 - `src/float.xsh` — float operations on bit patterns.
 - `src/validate.xsh` — module indices + stack-type validator.
 - `src/interp.xsh` — fuel-bounded reference interpreter
@@ -28,6 +28,7 @@ multi-memory or WASI (see `PARITY.md` for the denominator and exclusions).
 - `reference/malformed.txt` — raw module bytes with WABT's verdict on each.
 - `reference/features.txt` — modules with a newer feature and the name xwasm gives
   it, or `accepted`.
+- `reference/wasm_tools.sh` — compares verdicts and written modules with wasm-tools.
 - `reference/spec.sh` — runs the official core scripts, except the SIMD ones, and
   the memory64 scripts through xwasm and WABT; `reference/spec.expected` is its ledger.
 
@@ -85,7 +86,7 @@ the unsupported ones need imports or 64-bit memories and tables. `PARITY.md` has
 the counts by reason.
 
 The two official memory-limit fixtures match the pinned WABT validator. So do
-the verdicts on 206 raw modules, except for 12 that WABT
+the verdicts on 207 raw modules, except for 12 that WABT
 accepts and xwasm refuses on purpose (`PARITY.md`).
 Pinned WABT also agrees on store, local and alignment validation and both i64
 select outcomes. Structured block/loop/if/else typing, branch/return label
@@ -93,5 +94,6 @@ types and malformed control-flow cases are covered natively, and
 `tests/interp_test.xsh` executes if/else result arms, branches to the
 function label (including zero structured frames), stack-top branch results
 and zero-value loop backedges. `PARITY.md` records the bounded WAT
-differential set accepted and rejected by the pinned WABT build. The SIMD
-scripts and wasm-tools checks remain open in `PARITY.md`.
+differential set accepted and rejected by the pinned WABT build. The validator of
+wasm-tools 1.264.0 agrees on 197 of the 207 raw modules, for listed reasons on the
+others, and its printer reads the modules xwasm writes as it reads the originals.

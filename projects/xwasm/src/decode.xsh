@@ -304,6 +304,10 @@ export type Element = {
 ## a memory and an offset.
 export type Data = {memory: Int, offset: List[Instr], bytes: Bytes, mode: SegmentMode}
 
+## A custom section: its content without the name, and the id of the last section before it
+## that is no custom one, or 0.
+export type Custom = {name: Str, content: Bytes, after: Int}
+
 ## A fully decoded module.
 export type WasmModule = {
   types: List[FuncType],
@@ -317,6 +321,7 @@ export type WasmModule = {
   data: List[Data] = [],
   start: Int? = null,
   has_data_count: Bool = false,
+  customs: List[Custom] = [],
 }
 
 ## Named read results (XSH has no anonymous record types in signatures).
@@ -1331,6 +1336,7 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
   var bodies: List[FuncBody] = []
   var segments: List[Data] = []
   var data_count = -1
+  var customs: List[Custom] = []
   var pos: Int = 8
   var last_id: Int = 0
   while pos < data.len() {
@@ -1344,8 +1350,10 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
     pos = end
     if sid == 0 {
       # A custom section may stand anywhere and only its name is specified.
-      return Err(Truncated(end)) when read_name(data, start)?.next > end
+      let {name, next} = read_name(data, start)?
+      return Err(Truncated(end)) when next > end
 
+      customs += [Custom(name:, content: data[next..end], after: last_id)]
       continue
     }
 
@@ -1405,6 +1413,7 @@ export pure decode(data: Bytes) -> Result[WasmModule, DecodeError] {
       data: segments,
       start: start_func,
       has_data_count: data_count >= 0,
+      customs: customs,
     },
   )
 }

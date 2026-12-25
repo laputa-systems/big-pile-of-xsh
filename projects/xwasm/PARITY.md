@@ -1,5 +1,7 @@
 # xwasm — parity ledger
 
+**Accepted 2026-12-25 on XSH `93f6b993`; from here on maintained on demand.** Core: every required row. Local use: `src/main.xsh` inspects a module. Limits: The unsupported features are listed by name.
+
 Frozen denominator (L0, 2026-12-20). Pins: spec `281d7a72812a99624ab144b791c8349833ec2bb8`,
 WABT `4fdb5de2550cb2816fbeb2c84de5d7b55d469257`, wasm-tools `c42b6f1e79b4aa64cc5fa570d4bcaba3139a5f2c`.
 See `reference.lock.json` for the toolchain lock and oracle availability.
@@ -8,19 +10,19 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
-| Magic/version header, section framing, LEB128 (u/s, overflow + truncation) | yes | partial | Signed extrema and invalid tenth bytes in `tests/leb_probe.xsh` and `tests/integers_test.xsh`. Counts, sizes and indices take at most five bytes and 2^32 - 1; `i32.const` at most five bytes and the s32 range; `i64.const` at most ten bytes. Compared with WABT in [malformed modules](#malformed-modules). |
+| Magic/version header, section framing, LEB128 (u/s, overflow + truncation) | yes | done | Signed extrema and invalid tenth bytes in `tests/leb_probe.xsh` and `tests/integers_test.xsh`. Counts, sizes and indices take at most five bytes and 2^32 - 1; `i32.const` at most five bytes and the s32 range; `i64.const` at most ten bytes. Compared with WABT in [malformed modules](#malformed-modules). |
 | Type section (func types, val types) | yes | done | `tests/decode_test.xsh::decode_add_type` |
 | Function section (type indices) | yes | done | `decode_add_header` |
 | Memory section (limits flags 0/1) | yes | done | `decode_mem_section` |
 | Export section (func/table/mem/global kinds) | yes | done | `decode_add_export` |
 | Code section (locals, all scoped opcodes, memargs) | yes | done | `decode_add_body`, `decode_sum_body` |
 | Table, global, start, element, data and data count sections | yes | done | funcref tables, constant initializers, and active, passive and declarative segments, their items as indices or as `ref.func` and `ref.null func` expressions. The data count section is required before `memory.init` and `data.drop`. `reference/malformed.txt`, `wabt_modules_encode_back_to_the_same_bytes`. |
-| Custom sections | yes | partial | Accepted anywhere when the name is valid; the content is ignored and re-encoding drops them |
+| Custom sections | yes | done | Accepted anywhere when the name is valid. Name, content and place are kept and written again: eight modules with names and producers from wasm-tools come back byte for byte. The content is not read. |
 | Import section | no | excluded | Accepted only when empty |
 | Section order / duplicate / unknown-section rejection | yes | done | `decode_out_of_order`, `decode_duplicate_section`, `decode_unknown_section` |
 | Encoder: decode→encode byte round-trip | yes | done | `tests/encode_test.xsh` (5 round-trips + empty-module decode) |
 | Inspector CLI (`src/main.xsh`) | yes | done | run on all 5 fixtures: `valid` |
-| Cross-check vs WABT / wasm-tools | yes | partial | 68 WAT cases, 206 raw modules, 57 feature cases and the memory maximum cases below. wasm-tools remains open. |
+| Cross-check vs WABT / wasm-tools | yes | done | 68 WAT cases, 207 raw modules, 57 feature cases and the memory maximum cases below. For [wasm-tools](#wasm-tools), the raw modules and 87 written modules. |
 
 ## L2 — validation
 
@@ -29,7 +31,7 @@ See `reference.lock.json` for the toolchain lock and oracle availability.
 | Module indices (types, funcs, bodies, exports, memory limits) | yes | done | `validate_add/sum/mem/div/spin` |
 | Stack-type discipline, control frames, block results | yes | done | `tests/control_flow_test.xsh` covers block/loop/if/else frames, label and end types, exact frame heights, branch/return operand types and unreachable polymorphism; five valid programs plus `tests/body_test.xsh`. `local.get/set/tee` resolve parameter and declared-local types; `select` checks the two operand types and preserves the result type. Memory instructions reject alignment exponents above their natural width (`alignment_*`), including on unreachable paths. |
 | Local/call/branch index checks | yes | done | `unknown_local`, `unknown_local_set`, `unknown_local_tee`, `unknown_local_declared_bound`, `unknown_function`, `unknown_label` cover out-of-range operands. Branches now include the implicit function label (`control_branch_to_function_label`, `control_branch_from_block_to_function_label`) and reject out-of-range depths (`control_branch_index_out_of_range`). |
-| Negative validation cases | yes | partial | Missing operands, extra results, missing end, missing memory, wrong store types and local type mismatches/underflows plus control-flow regressions: if without else, duplicate/stray else, stray end, extra block values, branch/return type and underflow errors, malformed block-type decode, invalid memory alignments including unreachable `i32.load align=8`, and exports of a table or global that does not exist (`table_and_global_exports_need_a_definition`). Bad type index remains open. |
+| Negative validation cases | yes | done | Missing operands, extra results, missing end, missing memory, wrong store types and local type mismatches/underflows plus control-flow regressions: if without else, duplicate/stray else, stray end, extra block values, branch/return type and underflow errors, malformed block-type decode, invalid memory alignments including unreachable `i32.load align=8`, and exports of a table or global that does not exist (`table_and_global_exports_need_a_definition`), and type indices out of range in the function section, blocks and `call_indirect`. |
 | Globals, tables, segments, start function, `br_table`, `call_indirect` | yes | done | Index, type, mutability and constant checks compared with WABT in [malformed modules](#malformed-modules) and the [official scripts](#official-scripts). A constant expression is one `const`; `global.get` and the extended integer forms are refused. |
 
 Local validation resolves the function-type parameters first, then the body's
@@ -61,7 +63,7 @@ See [choose.wat](reference/choose.wat).
 
 ### Malformed modules
 
-[malformed.txt](reference/malformed.txt) holds 206 modules as bytes, for errors
+[malformed.txt](reference/malformed.txt) holds 207 modules as bytes, for errors
 that WAT cannot express. `reference/malformed.sh`, which `dev/oracle xwasm` runs,
 writes each one to a file and gives that file to WABT's `wasm-validate` and to
 xwasm. `tests/malformed_test.xsh` checks the same rows without WABT.
@@ -69,7 +71,7 @@ xwasm. `tests/malformed_test.xsh` checks the same rows without WABT.
 | Verdict | Rows | Meaning |
 |---|---:|---|
 | valid | 61 | Both accept |
-| invalid | 133 | Both reject |
+| invalid | 134 | Both reject |
 | refused | 12 | WABT accepts, xwasm rejects |
 
 The rows cover LEB128 lengths and ranges up to 2^63 - 1 for sizes, counts,
@@ -89,6 +91,23 @@ xwasm refuses these on purpose:
 - integer arithmetic in a constant expression
 - more than 1,000,000 locals in all functions together. A body of seven bytes can
   declare 50,000 locals, so the limit for one function does not bound memory.
+
+### wasm-tools
+
+`reference/wasm_tools.sh`, which `dev/oracle xwasm` runs, uses release 1.264.0, the last one
+before the pinned commit, with only the features xwasm has. Its validator gives the same
+verdict on 197 of the 207 raw modules. The other ten:
+
+- An offset or a memory limit in more than five bytes, and a padded memory index: with
+  64-bit and multiple memories switched off, wasm-tools reads 32-bit numbers and one zero byte.
+- Four element segments that hold expressions: wasm-tools counts them as reference types.
+- 50,000 locals and a parameter, because wasm-tools counts parameters too.
+- 1,050,000 locals in a module, for which wasm-tools has no limit.
+
+Modules that wasm-tools assembled from eight files in `reference/`, with a name and a
+producers section, come back byte for byte. Every raw module xwasm accepts and every
+fixture is written again, and wasm-tools prints the copy as it prints the original. A
+segment that names table 0 loses that name, which is the default.
 
 ### Named features
 
@@ -163,7 +182,7 @@ these exact binaries. These are the two official corpus cases compared.
 
 | Feature | Required | Status | Evidence |
 |---|---|---|---|
-| i32/i64 arithmetic, wrapping, signed/unsigned div/rem traps | yes | partial | Every operation the interpreter supports matches WABT on 14 operand pairs, or 9 values for the unary ones (`numeric` in [execution cases](#execution-cases)). `reference/integers.wat` and `reference/words.wat` hold older boundary cases. |
+| i32/i64 arithmetic, wrapping, signed/unsigned div/rem traps | yes | done | Every operation the interpreter supports matches WABT on 14 operand pairs, or 9 values for the unary ones (`numeric` in [execution cases](#execution-cases)). `reference/integers.wat` and `reference/words.wat` hold older boundary cases. |
 | Control flow: block/loop/br/br_if/br_table/if/else/end/return | yes | done | `sum_to_*` (loop + br_if break), `spin_fuel_exhausted`, plus execution regressions `if_else_result_false_adds_else_arm`, `if_else_result_true_adds_then_arm`, `nested_if_else_matches_arms`, `br_to_function_label_zero_frames`, `br_if_to_function_label_zero_frames`, `br_to_function_label_from_block`, `br_result_takes_stack_top`, `br_if_result_takes_stack_top`, `loop_backedge_keeps_zero_values`. Blocks with operands or several results, given by a type index: 14 results in [blocks.wat](reference/blocks.wat). |
 | Memory load/store (i32/i64/f32/f64, sub-byte widths, offset) | yes | done | All 14 loads and 9 stores match WABT at 14 addresses each: aligned, across words and chunks, the last address that fits, one past it, and sums above 2^32, which trap instead of wrapping. `memory` in [execution cases](#execution-cases). |
 | Calls (nested, depth-capped) | yes | done | `reference/calls.wat`: recursion, mutual recursion, argument order, memory shared both ways between caller and callee, writes kept after a trap. The depth cap of 64 callers is lower than WABT's, so only unbounded recursion is compared. |

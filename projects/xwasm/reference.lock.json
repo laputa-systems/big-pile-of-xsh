@@ -25,7 +25,22 @@
       "name": "wasm-tools",
       "repo": "https://github.com/bytecodealliance/wasm-tools",
       "commit": "c42b6f1e79b4aa64cc5fa570d4bcaba3139a5f2c",
-      "status": "not available locally; no wasm-tools binary found. Not built offline. Blocker recorded in PARITY.md."
+      "release": "1.264.0",
+      "status": "reference/wasm_tools.sh runs the last release before the pinned commit. Its validator judges the modules of reference/malformed.txt, and its printer reads modules that xwasm encoded again.",
+      "binaries": {
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-musl.tar.gz",
+          "sha256": "91fd5f0ed2cde8a8b180fb5dffffee6f0b058f7169bbaac4042c63dfbda21d86"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-aarch64-musl.tar.gz",
+          "sha256": "b7551210450ec5be8b5b43d2ec9d5168d3b0bf11559ff00feb322a932206d21b"
+        },
+        "aarch64-apple-darwin": {
+          "url": "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-aarch64-macos.tar.gz",
+          "sha256": "d62e818727b3ee2d7c90835ab8cf6f0c5aea3eb14e02ea883dc8332b8ee6a3f1"
+        }
+      }
     },
     {
       "name": "wasmtime",

@@ -17,6 +17,8 @@ cli main(path: Path) [fs, error] {
       print f"exports: {m.exports.len()}"
       for item in m.exports { print f"export {item.name} index={item.index}" }
 
+      for custom in m.customs { print f"custom {custom.name} {custom.content.len()} bytes" }
+
       match validate.validate_module(m) {
         Ok(_) => print "valid"
         Err(e) => if let feature = validate.unsupported(e) { print f"unsupported: {feature}" } else { print "invalid" }
