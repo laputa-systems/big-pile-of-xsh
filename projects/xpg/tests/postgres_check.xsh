@@ -1,5 +1,7 @@
 use examples.report
 use src.pg
+use tests.copy_check
+use tests.pool_check
 use tests.read_rows
 use tests.typed_check
 
@@ -100,6 +102,8 @@ proc main(...argv: List[Str]) {
   let _ = pg.close(reused.conn)?
   print "PostgreSQL batch, typed columns, UTF-8, NULL, bound parameters, bounded extended query, rollback and recovery passed"
   typed_check.check(port)
+  copy_check.check(port)
+  pool_check.check(port)
   read_rows.check(port, 10000)
   let expected = pg.query(pg.connect("127.0.0.1", port, "xpg", "postgres")?, "SELECT line FROM xpg_report ORDER BY n")?
   assert report.lines(port, 5000)? == [row[0] ?? "" for row in expected.result.rows]

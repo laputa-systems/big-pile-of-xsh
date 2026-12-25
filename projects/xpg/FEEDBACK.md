@@ -174,6 +174,21 @@ let flat: List[Str?] = ["a"]
 print f"{flat == ["a"]}"
 ```
 
+## 14. A handler that returns, behind a statement without a value, is refused at run time (bug, low)
+
+`xsht check` passes and running fails with `compact.indexed-build`, "implicit discard has no
+executable value contract". `let _ = may(x) ?? { ... }` runs. Seen on `93f6b993` and still on
+`5ea434df`, Linux x86_64. `copy.xsh` had this shape once and now binds the result.
+
+```xsh
+error E = Bad(message: Str)
+proc may(x: Int) -> Result[Unit, E] { fail .Bad("no") when x < 0 }
+proc f(x: Int) -> Result[Unit, E] {
+  may(x) ?? { |lost| return Err(lost) }
+}
+let _ = f(1)
+```
+
 ## Not deficiencies (verified working)
 
 - `net.connect` / `net.listen` / `TcpConnection.recv|send`,

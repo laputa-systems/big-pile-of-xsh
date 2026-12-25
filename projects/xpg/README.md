@@ -1,19 +1,14 @@
 # xpg — PostgreSQL native client (XSH)
 
 Native XSH client for the PostgreSQL frontend/backend protocol
-(version 3.0). L1 vertical slice: startup handshake (no
-password), simple `Query`, text-format results, error
-propagation, and clean `Terminate` — all against a mock backend
-that speaks the wire protocol on loopback.
+(version 3.0): logins with SCRAM-SHA-256 and TLS, simple and prepared statements
+with typed values, portals, transactions, COPY in both directions, notices,
+cancellation, and a small pool.
 
-**Interoperability status:** simple query, NULL and error recovery
-passed against disposable PostgreSQL 16.16 and pinned 20devel servers.
-The 20devel run also matched pinned pgx on multiple command results,
-UTF-8, empty text, NULL, transaction rollback and recovery. A bounded
-unnamed extended-query slice with nullable text parameter binding is
-implemented and covered by the mock suite; `tests/postgres_check.xsh`
-and the pgx oracle also cover bound quotes, NULL, typed parameter
-errors and connection reuse. See `PARITY.md`.
+**Interoperability status:** `dev/oracle xpg` builds the pinned PostgreSQL 20devel
+and compares this client with pinned pgx on the same server. A first version also
+passed on PostgreSQL 16.16. The native suite needs no server: a mock backend and
+canned replies play that part. See `PARITY.md`.
 
 ## Layout
 
@@ -21,11 +16,16 @@ errors and connection reuse. See `PARITY.md`.
 | --- | --- |
 | `src/pg.xsh` | Client library: wire codec, `connect`, `query`, `query_all`, `query_params`, `close`, typed text converters. |
 | `src/typed.xsh` | Named prepared statements, typed binary values and bounded portals, on top of `pg.xsh`. |
+| `src/copy.xsh` | COPY in and out, a piece at a time. |
+| `src/pool.xsh` | A pool of connections that are reset between users. |
+| `src/main.xsh` | Command line: runs SQL and prints the rows as COPY would. |
 | `src/mock_server.xsh` | Dev-only mock backend: canned synthetic replies, `AuthenticationOk` only, simple and bounded extended query, `SELECT auth_md5` sentinel that requests MD5. |
 | `examples/report.xsh` | A small report over a temporary table, with a prepared statement and a portal. |
 | `tests/integration.xsh` | Native protocol and mock-backed tests. |
 | `tests/postgres_check.xsh` | Scoped real-server check against a disposable trust-authenticated server. |
 | `tests/typed_check.xsh` | Runs `reference/typed_steps.json` and compares the transcript with pgx. `postgres_check.xsh` calls it. |
+| `tests/copy_check.xsh` | Runs `reference/copy_steps.json` and compares the transcript with pgx. `postgres_check.xsh` calls it. |
+| `tests/pool_check.xsh` | Reset, limit and dead connections of the pool on a real server. `postgres_check.xsh` calls it. |
 | `tests/replay_test.xsh` | Checks with canned replies that errors leave the connection in step or closed. `replay_server.xsh` plays them. |
 | `tests/typed_test.xsh` | Offline codec tests with byte values from the pinned server. |
 | `tests/read_rows.xsh` | Reads many rows by portal and compares their digest with pgx. |
@@ -143,6 +143,39 @@ proc main(...argv: List[Str]) {
 - `PgError.Server` now also has the detail, hint, position, schema, table,
   column, data type and constraint fields, each null when the server sent none.
 
+## Transactions, COPY and the pool
+
+```xsh
+use src.copy
+
+use src.pg
+
+proc load(conn: pg.PgConn, rows: Bytes) -> Result[pg.PgConn, pg.PgError] {
+  let open = pg.begin(conn, isolation: .Serializable)?
+  let started = copy.open_in(open, "COPY items FROM STDIN")?
+  copy.write(started, rows)
+  pg.commit(copy.finish(started)?.conn)
+}
+```
+
+- `begin` refuses a connection that is already in a transaction. `commit` fails with
+  `Server` code 25P02 when the server rolled back instead, as it does after an error.
+- `copy.open_out` and `read` give the data in pieces of about 64 KiB, whatever the size of the
+  table, and `copy.open_in`, `write` and `finish` take it. `stop` and `abort` end a COPY
+  early. The data stays in the format the statement names; nothing decodes it.
+- `conn.notices` and `conn.notifications` hold what came with the last request, at most 256
+  of each. Nothing waits for a notification: send a request, such as an empty query, to
+  collect them.
+- `pool.take` checks a connection with an empty query and `pool.give` resets it with `ROLLBACK`
+  and `DISCARD ALL`. With all connections out, `take` returns `Exhausted`.
+
+`src/main.xsh` runs SQL from a shell. Its password comes from `PGPASSWORD`:
+
+```sh
+xsh src/main.xsh 'SELECT 1, NULL' --port PORT --user xpg
+xsh src/main.xsh 'COPY items FROM STDIN' --port PORT --user xpg < items.tsv
+```
+
 ## Limits and cancellation
 
 Every request keeps at most `pg.MAX_REPLY` (64 MiB) of replies. Each message
@@ -189,8 +222,8 @@ An error leaves the connection in step with the server or closes it.
 refuse rows that the server did not describe or did not complete.
 
 The client sends and expects UTF-8, so do not change `client_encoding`.
-`COPY` is refused with a `Protocol` error, but the server has then already
-run a `COPY ... TO STDOUT`.
+Outside `copy.xsh`, `COPY` is refused with a `Protocol` error, but the server has then
+already run a `COPY ... TO STDOUT`.
 
 ## Login
 
@@ -210,7 +243,7 @@ let conn = pg.connect("10.0.0.5", 5432, "app", "shop", password:, tls:)?
 - A password outside printable ASCII is refused, because it would need SASLprep.
 - Errors hold neither the password nor a key.
 
-## What works (L1 plus bounded extended slice)
+## Protocol coverage
 
 - Startup handshake with `user`/`database`, protocol 3.0.
 - Login without a password or with SCRAM-SHA-256, see [Login](#login).
@@ -232,12 +265,10 @@ let conn = pg.connect("10.0.0.5", 5432, "app", "shop", password:, tls:)?
 
 ## Deliberately not implemented
 
-COPY (refused, and the connection stays usable), codecs for interval, time,
-ranges, enums, composite types and arrays of several dimensions, transactions beyond observing
-`ReadyForQuery` status, cleartext and MD5 authentication, channel binding,
-client certificates, connection pooling. See `PARITY.md` for the frozen
-denominator and `FEEDBACK.md` for XSH deficiencies found while
-building the slice.
+Codecs for interval, time, ranges, enums, composite types and arrays of several
+dimensions, cleartext and MD5 authentication, channel binding, client certificates and
+SASLprep. There is no ORM, migration tool or replication client. `PARITY.md` gives the
+reasons, and `FEEDBACK.md` the XSH deficiencies found on the way.
 
 ## Running
 
