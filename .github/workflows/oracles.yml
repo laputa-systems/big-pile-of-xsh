@@ -42,14 +42,14 @@ jobs:
         os: [ubuntu-26.04, ubuntu-26.04-arm]
         lane: [xnats, xarrow, xgrpc, xpg, xwasm, xcrdt, xical, xgeo]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@v7.0.0
         with:
           go-version: 1.27.5
           cache: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: astral-sh/setup-uv@v10.3.3
         with:
           version: 0.14.0
           enable-cache: false
@@ -91,14 +91,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@v7.0.0
         with:
           go-version: 1.27.5
           cache: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: astral-sh/setup-uv@v10.3.3
         with:
           version: 0.14.0
           enable-cache: false
